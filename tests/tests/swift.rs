@@ -3058,6 +3058,76 @@ struct MetaOldNewtype(String);
 #[deprecated]
 struct MetaOldTuple(String, u32);
 
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+struct MetaOldPlain {
+    value: u32,
+}
+
+// Fields, payloads and generic arguments that name a deprecated type.
+// <https://github.com/specta-rs/specta/pull/659>
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+struct MetaUsesOld {
+    plain: MetaOldPlain,
+    optional: Option<MetaOldPlain>,
+    list: Vec<MetaOldPlain>,
+    map: std::collections::HashMap<String, MetaOldPlain>,
+    generic: MetaOldStruct<MetaOldPlain>,
+    tagged: MetaOldTagged<String>,
+    #[specta(inline)]
+    inline: MetaOldPlain,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+struct MetaUsesOldNewtype(MetaOldPlain);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+struct MetaUsesOldTuple(u32, Option<MetaOldPlain>);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+enum MetaUsesOldExternal {
+    Newtype(MetaOldPlain),
+    Tuple(MetaOldPlain, u32),
+    Struct { value: Vec<MetaOldPlain> },
+    Unit,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind")]
+#[allow(deprecated)]
+enum MetaUsesOldInternal {
+    Struct { value: MetaOldPlain },
+    Unit,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t", content = "c")]
+#[allow(deprecated)]
+enum MetaUsesOldAdjacent {
+    Newtype(MetaOldPlain),
+    Struct { value: MetaOldPlain },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(untagged)]
+#[allow(deprecated)]
+enum MetaUsesOldUntagged {
+    Newtype(MetaOldPlain),
+    Struct { value: MetaOldPlain },
+}
+
 /// Deprecated types and members must not make the generated code warn, so the
 /// output stays clean for projects that build with warnings as errors.
 #[test]
@@ -3077,7 +3147,14 @@ fn swift_deprecated_members_compile_without_warnings() {
         .register::<MetaOldTree>()
         .register::<MetaOldStruct<String>>()
         .register::<MetaOldNewtype>()
-        .register::<MetaOldTuple>();
+        .register::<MetaOldTuple>()
+        .register::<MetaUsesOld>()
+        .register::<MetaUsesOldNewtype>()
+        .register::<MetaUsesOldTuple>()
+        .register::<MetaUsesOldExternal>()
+        .register::<MetaUsesOldInternal>()
+        .register::<MetaUsesOldAdjacent>()
+        .register::<MetaUsesOldUntagged>();
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
     std::fs::create_dir_all(&root).unwrap();
@@ -3102,6 +3179,27 @@ fn swift_deprecated_members_compile_without_warnings() {
             output.status.success(),
             "the generated Swift ({name}) warned:\n{}",
             String::from_utf8_lossy(&output.stderr)
+        );
+
+        // Code that names a deprecated type itself is still warned.
+        let user = temp.path().join(format!("{name}User.swift"));
+        std::fs::write(
+            &user,
+            "func user(_ value: MetaUsesOld) -> MetaOldPlain { value.plain }\n",
+        )
+        .unwrap();
+        let output = Command::new("swiftc")
+            .arg("-typecheck")
+            .arg(&bindings)
+            .arg(&user)
+            .output()
+            .expect("swiftc should be runnable");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success()
+                && stderr.contains(&format!("{name}User.swift:1:"))
+                && stderr.contains("'MetaOldPlain' is deprecated"),
+            "user code naming a deprecated type ({name}) did not warn:\n{stderr}"
         );
     }
 }

@@ -572,7 +572,10 @@ fn push_deprecated(
 }
 
 /// Render a field's docs and deprecation ahead of its property declaration.
-fn push_field_metadata(out: &mut String, field: &Field) {
+///
+/// `names_deprecated` is [`field_names_deprecated`]: the property's type names a
+/// deprecated type, which warns unless the declaration is silenced.
+fn push_field_metadata(out: &mut String, field: &Field, names_deprecated: bool) {
     push_docs(out, "    ", &field.docs);
     push_deprecated(
         out,
@@ -580,6 +583,82 @@ fn push_field_metadata(out: &mut String, field: &Field) {
         field.deprecated.as_ref(),
         "This field is deprecated",
     );
+    out.push_str(silence_deprecations(names_deprecated));
+}
+
+/// Whether a type names a deprecated type, directly or in a generic argument.
+fn names_deprecated_type(types: &Types, ty: &DataType) -> bool {
+    match ty {
+        DataType::Primitive(_)
+        | DataType::Generic(_)
+        | DataType::Reference(Reference::Opaque(_)) => false,
+        DataType::List(list) => names_deprecated_type(types, &list.ty),
+        DataType::Map(map) => {
+            names_deprecated_type(types, map.key_ty())
+                || names_deprecated_type(types, map.value_ty())
+        }
+        DataType::Nullable(inner) => names_deprecated_type(types, inner),
+        DataType::Struct(strct) => fields_name_deprecated_type(types, &strct.fields),
+        DataType::Enum(enm) => enm
+            .variants
+            .iter()
+            .any(|(_, variant)| fields_name_deprecated_type(types, &variant.fields)),
+        DataType::Tuple(tuple) => tuple
+            .elements
+            .iter()
+            .any(|element| names_deprecated_type(types, element)),
+        DataType::Intersection(elements) => elements
+            .iter()
+            .any(|element| names_deprecated_type(types, element)),
+        DataType::Reference(Reference::Named(reference)) => {
+            types
+                .get(reference)
+                .is_some_and(|ndt| ndt.deprecated.is_some())
+                || match &reference.inner {
+                    NamedReferenceType::Inline { dt, .. } => names_deprecated_type(types, dt),
+                    NamedReferenceType::Reference { generics, .. } => generics
+                        .iter()
+                        .any(|(_, generic)| names_deprecated_type(types, generic)),
+                    NamedReferenceType::Recursive(_) => false,
+                }
+        }
+    }
+}
+
+fn fields_name_deprecated_type(types: &Types, fields: &Fields) -> bool {
+    match fields {
+        Fields::Unit => false,
+        Fields::Unnamed(fields) => fields.fields.iter().any(|field| {
+            field
+                .ty
+                .as_ref()
+                .is_some_and(|ty| names_deprecated_type(types, ty))
+        }),
+        Fields::Named(fields) => fields.fields.iter().any(|(_, field)| {
+            field
+                .ty
+                .as_ref()
+                .is_some_and(|ty| names_deprecated_type(types, ty))
+        }),
+    }
+}
+
+/// Whether a field's declaration warns because its type names a deprecated
+/// type. Nothing warns inside a deprecated declaration, so a deprecated field,
+/// or a field of a deprecated type (`in_deprecated`), never does.
+fn field_names_deprecated(types: &Types, field: &Field, in_deprecated: bool) -> bool {
+    !in_deprecated
+        && field.deprecated.is_none()
+        && field
+            .ty
+            .as_ref()
+            .is_some_and(|ty| names_deprecated_type(types, ty))
+}
+
+/// Whether the generated functions that touch a field must be silenced: the
+/// field is deprecated or names a deprecated type.
+fn field_needs_silence(types: &Types, field: &Field, in_deprecated: bool) -> bool {
+    field.deprecated.is_some() || field_names_deprecated(types, field, in_deprecated)
 }
 
 /// Swift warns wherever a deprecated declaration is used, including inside the
@@ -602,12 +681,18 @@ fn fields_deprecated(fields: &Fields) -> bool {
     }
 }
 
-/// Whether an enum's generated codec names a deprecated case or payload field.
-fn enum_has_deprecations(e: &Enum) -> bool {
+/// Whether an enum's generated codec names a deprecated case, payload field or
+/// type. Nothing warns inside a deprecated enum (`in_deprecated`) but its
+/// deprecated members, which the codec still names.
+fn enum_has_deprecations(types: &Types, e: &Enum, in_deprecated: bool) -> bool {
     e.variants
         .iter()
         .filter(|(_, variant)| !variant.skip)
-        .any(|(_, variant)| variant.deprecated.is_some() || fields_deprecated(&variant.fields))
+        .any(|(_, variant)| {
+            variant.deprecated.is_some()
+                || fields_deprecated(&variant.fields)
+                || !in_deprecated && fields_name_deprecated_type(types, &variant.fields)
+        })
 }
 
 /// A variant's docs, with the docs of its tuple fields folded in as a list:
@@ -1019,6 +1104,7 @@ pub fn export_type(
                     e,
                     generic_scope.clone(),
                     &name,
+                    silence_deprecations(enum_has_deprecations(types, e, ndt.deprecated.is_some())),
                 )?;
                 result.push_str(&codable_impl);
             }
@@ -1614,7 +1700,7 @@ fn struct_to_swift(
                     // absent on deserialize; Swift's closest representation
                     // is an Optional property.
                     let optional_marker = optional_suffix(field, ty);
-                    push_field_metadata(&mut result, field);
+                    push_field_metadata(&mut result, field, false);
                     result.push_str(&format!(
                         "    public let field{}: {}{}\n",
                         i, field_type, optional_marker
@@ -1642,9 +1728,14 @@ fn struct_to_swift(
                 return Ok("    public init() {}\n".to_string());
             }
 
+            let in_deprecated = owner.is_some_and(|owner| owner.deprecated.is_some());
             let mut result = String::new();
             for field in &live {
-                push_field_metadata(&mut result, field.field);
+                push_field_metadata(
+                    &mut result,
+                    field.field,
+                    field_names_deprecated(types, field.field, in_deprecated),
+                );
                 result.push_str(&format!(
                     "    {} {}: {}\n",
                     property_declaration(types, owner, field.field),
@@ -1652,8 +1743,10 @@ fn struct_to_swift(
                     field.property_type
                 ));
             }
-            let silence =
-                silence_deprecations(live.iter().any(|field| field.field.deprecated.is_some()));
+            let silence = silence_deprecations(
+                live.iter()
+                    .any(|field| field_needs_silence(types, field.field, in_deprecated)),
+            );
 
             // A hand-written codec needs its `CodingKeys` spelled out: the
             // compiler only synthesises them alongside a synthesised codec.
@@ -2091,9 +2184,14 @@ fn newtype_struct_body(
     let property_type = datatype_to_swift(swift, format, types, original, generic_scope.clone())?;
     let decode_type = element_decode_type(swift, format, types, &element, generic_scope)?;
 
-    let silence = silence_deprecations(field.deprecated.is_some());
+    let in_deprecated = owner.deprecated.is_some();
+    let silence = silence_deprecations(field_needs_silence(types, field, in_deprecated));
     let mut body = String::new();
-    push_field_metadata(&mut body, field);
+    push_field_metadata(
+        &mut body,
+        field,
+        field_names_deprecated(types, field, in_deprecated),
+    );
     body.push_str(&format!(
         "    {} value: {property_type}\n\n",
         property_declaration(types, Some(owner), field)
@@ -2132,10 +2230,11 @@ fn sequence_struct_body(
     generic_scope: Vec<Generic>,
 ) -> Result<String, Error> {
     let elements = wire_elements(struct_name, fields, false)?;
+    let in_deprecated = owner.deprecated.is_some();
     let silence = silence_deprecations(
         elements
             .iter()
-            .any(|element| element.field.deprecated.is_some()),
+            .any(|element| field_needs_silence(types, element.field, in_deprecated)),
     );
 
     let mut body = String::new();
@@ -2144,7 +2243,11 @@ fn sequence_struct_body(
     for element in &elements {
         let property_type =
             element_property_type(swift, format, types, element, generic_scope.clone())?;
-        push_field_metadata(&mut body, element.field);
+        push_field_metadata(
+            &mut body,
+            element.field,
+            field_names_deprecated(types, element.field, in_deprecated),
+        );
         body.push_str(&format!(
             "    {} {}: {property_type}\n",
             property_declaration(types, Some(owner), element.field),
@@ -2314,7 +2417,7 @@ fn enum_to_swift(
         };
 
         // Every live variant renders exactly one `case` below.
-        if enum_name.is_some() {
+        if let Some(ndt) = named {
             push_docs(&mut result, "    ", &variant_docs(variant));
             push_deprecated(
                 &mut result,
@@ -2322,6 +2425,14 @@ fn enum_to_swift(
                 variant.deprecated.as_ref(),
                 "This variant is deprecated",
             );
+            // A case carrying a wrapper struct names the wrapper, whose own
+            // properties are silenced instead.
+            result.push_str(silence_deprecations(
+                ndt.deprecated.is_none()
+                    && variant.deprecated.is_none()
+                    && wrapper_fields(e, original_variant_name, variant).is_none()
+                    && fields_name_deprecated_type(types, &variant.fields),
+            ));
         }
 
         match &variant.fields {
@@ -2480,7 +2591,11 @@ fn generate_enum_structs(
                     datatype_to_swift(swift, format, types, ty, generic_scope.clone())?;
                 let optional_marker = keyed_optional_suffix(field, ty, field_rust_nullable(field));
                 let swift_field_name = swift.naming.convert_field(original_field_name);
-                push_field_metadata(&mut result, field);
+                push_field_metadata(
+                    &mut result,
+                    field,
+                    field_names_deprecated(types, field, !deprecation.is_empty()),
+                );
                 result.push_str(&format!(
                     "    public let {}: {}{}\n",
                     swift_field_name, field_type, optional_marker
@@ -2666,9 +2781,18 @@ fn generate_enum_codable_impl(
     e: &specta::datatype::Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
+    silence: &str,
 ) -> Result<String, Error> {
     if is_untagged(e) {
-        return generate_untagged_enum_codable(swift, format, types, e, generic_scope, enum_name);
+        return generate_untagged_enum_codable(
+            swift,
+            format,
+            types,
+            e,
+            generic_scope,
+            enum_name,
+            silence,
+        );
     }
 
     // Internal and adjacent tagging name the variant in a tag field; external
@@ -2705,11 +2829,21 @@ fn generate_enum_codable_impl(
                 e,
                 generic_scope,
                 enum_name,
+                silence,
             );
         }
     };
 
-    generate_tagged_enum_codable(swift, format, types, e, generic_scope, enum_name, tag_key)
+    generate_tagged_enum_codable(
+        swift,
+        format,
+        types,
+        e,
+        generic_scope,
+        enum_name,
+        tag_key,
+        silence,
+    )
 }
 
 /// Generate the `Codable` conformance for an internally or adjacently tagged
@@ -2722,6 +2856,7 @@ fn generate_tagged_enum_codable(
     generic_scope: Vec<Generic>,
     enum_name: &str,
     tag_key: &str,
+    silence: &str,
 ) -> Result<String, Error> {
     let mut result = String::new();
 
@@ -2745,8 +2880,6 @@ fn generate_tagged_enum_codable(
     result.push_str("        init?(stringValue: String) { self.stringValue = stringValue }\n");
     result.push_str("        init?(intValue: Int) { nil }\n");
     result.push_str("    }\n\n");
-
-    let silence = silence_deprecations(enum_has_deprecations(e));
 
     // Generate init(from decoder:)
     result.push_str(silence);
@@ -2981,6 +3114,7 @@ fn generate_external_enum_codable(
     e: &specta::datatype::Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
+    silence: &str,
 ) -> Result<String, Error> {
     let mut result = String::new();
 
@@ -3030,8 +3164,6 @@ fn generate_external_enum_codable(
         .filter(|(_, variant)| !variant.skip && is_external_unit_variant(variant))
         .map(|(name, _)| name.as_ref())
         .collect();
-
-    let silence = silence_deprecations(enum_has_deprecations(e));
 
     // Generate init(from decoder:)
     result.push_str(silence);
@@ -3358,9 +3490,9 @@ fn generate_untagged_enum_codable(
     e: &Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
+    silence: &str,
 ) -> Result<String, Error> {
     let wrapper_arguments = generic_arguments(&generic_scope);
-    let silence = silence_deprecations(enum_has_deprecations(e));
     let mut decode = String::new();
     let mut encode = String::new();
 
