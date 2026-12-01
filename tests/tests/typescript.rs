@@ -329,9 +329,12 @@ fn typescript_export_serde_errors() {
             ("serde", Box::new(specta_serde::Format) as Box<dyn Format>),
             ("serde_phases", Box::new(specta_serde::PhasesFormat)),
         ] {
-            if let Err(err) = format.map_type(&types, &dt) {
+            let result = format
+                .map_types(&types)
+                .and_then(|mapped| format.map_type(&mapped, &dt).map(drop));
+            if let Err(err) = result {
                 failures.push(format!(
-                    "{name} ({mode}) [map_type]: expected export to succeed, got '{err}'"
+                    "{name} ({mode}) [format]: expected export to succeed, got '{err}'"
                 ));
             }
         }
@@ -1152,6 +1155,26 @@ fn typescript_module_prefixed_root_has_no_empty_prefix() {
         .unwrap();
     assert!(rendered.contains("export type RootType = string"));
     assert!(!rendered.contains("export type _RootType"));
+}
+
+// `specta_serde`'s `map_type` runs its mapping before checking whether the
+// datatype is a registered declaration, so it also maps bodies that
+// `map_types` already formatted. It must keep returning them unchanged.
+#[test]
+fn map_type_returns_formatted_declaration_bodies_unchanged() {
+    for (mode, format, _, types) in phase_collections()
+        .into_iter()
+        .filter(|(mode, ..)| *mode != "raw")
+    {
+        let mapped = format.map_types(&types).unwrap();
+        for ndt in mapped.into_unsorted_iter() {
+            let Some(ty) = &ndt.ty else { continue };
+            let result = format
+                .map_type(&mapped, ty)
+                .unwrap_or_else(|err| panic!("{mode}: {} failed to map: {err}", ndt.name));
+            assert_eq!(result.as_ref(), ty, "{mode}: {}", ndt.name);
+        }
+    }
 }
 
 #[test]

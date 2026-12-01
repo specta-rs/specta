@@ -146,6 +146,9 @@ pub enum Phase {
 /// This formatter validates the graph for unified export and applies serde
 /// container, variant, and field behavior that affects the exported shape, such
 /// as renames, tagging, defaults, flattening, and compatible conversion attrs.
+/// As [`specta::Format::map_type`] requires, `map_type` expects the graph that
+/// [`map_types`](specta::Format::map_types) returned, and skips the
+/// declarations `map_types` already validated.
 ///
 /// When a single safe type can contain both directions, this formatter widens
 /// the shared shape. For example, conditional serialization makes a field
@@ -203,29 +206,32 @@ impl specta::Format for Format {
         types: &'a Types,
         dt: &'a DataType,
     ) -> Result<Cow<'a, DataType>, FormatError> {
-        if datatype_is_registered_definition(types, dt) {
-            return Ok(Cow::Owned(dt.clone()));
-        }
-
         // A primitive carries no attributes or children, so neither the
         // validation walk nor the phase rewrite can change it.
         if matches!(dt, DataType::Primitive(_)) {
             return Ok(Cow::Borrowed(dt));
         }
 
-        validate::validate_datatype_for_mode(dt, types, validate::ApplyMode::Unified)?;
+        let mapped = prefer_registered_definition(types, dt, || {
+            validate::validate_datatype_in_validated_graph(
+                dt,
+                types,
+                validate::ApplyMode::Unified,
+            )?;
 
-        let mut dt = dt.clone();
-        rewrite_datatype_for_phase(
-            &mut dt,
-            PhaseRewrite::Unified,
-            types,
-            &HashMap::new(),
-            &HashSet::new(),
-            None,
-        )?;
+            let mut dt = dt.clone();
+            rewrite_datatype_for_phase(
+                &mut dt,
+                PhaseRewrite::Unified,
+                types,
+                &HashMap::new(),
+                &HashSet::new(),
+                None,
+            )?;
+            Ok(dt)
+        })?;
 
-        Ok(Cow::Owned(dt))
+        Ok(Cow::Owned(mapped))
     }
 }
 
@@ -536,40 +542,72 @@ impl specta::Format for PhasesFormat {
     }
 
     fn map_type(&'_ self, types: &Types, dt: &DataType) -> Result<Cow<'_, DataType>, FormatError> {
-        if datatype_is_registered_definition(types, dt) {
+        // Phase wrappers only exist as split declaration bodies built by
+        // `map_types`, so under the `Format` contract one reaching here is
+        // registered and `prefer_registered_definition` would return it as is.
+        if let DataType::Enum(wrapper) = dt
+            && is_phase_wrapper(wrapper)
+        {
             return Ok(Cow::Owned(dt.clone()));
         }
 
-        let mut selected = select_phase_datatype(dt, types, Phase::Serialize);
+        let mapped = prefer_registered_definition(types, dt, || {
+            let mut selected = select_phase_datatype(dt, types, Phase::Serialize);
 
-        // Only the serialize phase is selected and rewritten here, so
-        // validation must treat deserialize-only shapes (e.g. a
-        // `#[serde(flatten, skip_serializing)]` field, dropped by the
-        // serialize rewrite) as unreachable.
-        validate::validate_datatype_for_mode_shallow(
-            &selected,
-            types,
-            validate::ApplyMode::Phases,
-            Phase::Serialize,
-        )?;
+            // Only the serialize phase is selected and rewritten here, so
+            // validation must treat deserialize-only shapes (e.g. a
+            // `#[serde(flatten, skip_serializing)]` field, dropped by the
+            // serialize rewrite) as unreachable.
+            validate::validate_datatype_for_mode_shallow(
+                &selected,
+                types,
+                validate::ApplyMode::Phases,
+                Phase::Serialize,
+            )?;
 
-        rewrite_datatype_for_phase(
-            &mut selected,
-            PhaseRewrite::Serialize,
-            types,
-            &HashMap::new(),
-            &HashSet::new(),
-            None,
-        )?;
+            rewrite_datatype_for_phase(
+                &mut selected,
+                PhaseRewrite::Serialize,
+                types,
+                &HashMap::new(),
+                &HashSet::new(),
+                None,
+            )?;
+            Ok(selected)
+        })?;
 
-        Ok(Cow::Owned(selected))
+        Ok(Cow::Owned(mapped))
+    }
+}
+
+/// Runs `map` on `dt`, but returns `dt` unchanged when it matches a
+/// declaration in `types`, which in a graph from `map_types` is already
+/// formatted.
+///
+/// Finding a match compares `dt` with every declaration, so it only happens
+/// when the answer can change the result: when `map` failed or changed `dt`.
+/// That means `map` also runs on already-formatted declaration bodies, and its
+/// result is discarded for them, so it must not panic on one.
+///
+/// Callers return the result as `Cow::Owned`, never `Cow::Borrowed`: exporters
+/// read `Borrowed` as "unchanged, so format the children too".
+fn prefer_registered_definition(
+    types: &Types,
+    dt: &DataType,
+    map: impl FnOnce() -> Result<DataType, Error>,
+) -> Result<DataType, Error> {
+    match map() {
+        Ok(mapped) if mapped == *dt => Ok(mapped),
+        _ if datatype_is_registered_definition(types, dt) => Ok(dt.clone()),
+        mapped => mapped,
     }
 }
 
 fn datatype_is_registered_definition(types: &Types, dt: &DataType) -> bool {
-    types
-        .into_unsorted_iter()
-        .any(|ndt| ndt.ty.as_ref() == Some(dt))
+    // Exporters usually pass a declaration's body straight out of `types`, so
+    // look for that exact body before comparing `dt` with every declaration.
+    let bodies = || types.into_unsorted_iter().filter_map(|ndt| ndt.ty.as_ref());
+    bodies().any(|ty| std::ptr::eq(ty, dt)) || bodies().any(|ty| ty == dt)
 }
 
 /// Rewrites a [`DataType`] to the requested directional shape for [`PhasesFormat`].

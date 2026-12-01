@@ -115,6 +115,7 @@ pub fn validate_for_mode(types: &Types, mode: ApplyMode) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn validate_datatype_for_mode(
     dt: &DataType,
     types: &Types,
@@ -124,6 +125,28 @@ pub(crate) fn validate_datatype_for_mode(
         dt,
         types,
         &mut ValidationVisits::default(),
+        &mut ValidationPath::new("<top-level>"),
+        mode,
+        true,
+        None,
+        FlattenDirections::LIVE,
+    )
+}
+
+/// Validates `dt` on the assumption that every declaration in `types` already
+/// passed [`validate_for_mode`] in `mode`.
+pub(crate) fn validate_datatype_in_validated_graph(
+    dt: &DataType,
+    types: &Types,
+    mode: ApplyMode,
+) -> Result<(), Error> {
+    inner(
+        dt,
+        types,
+        &mut ValidationVisits {
+            graph_validated: true,
+            ..ValidationVisits::default()
+        },
         &mut ValidationPath::new("<top-level>"),
         mode,
         true,
@@ -158,7 +181,11 @@ struct ValidationVisits {
     active_root: ValidationSet<(Reference, FlattenDirections)>,
     candidates: Vec<(Reference, FlattenDirections)>,
     completed: Option<ValidationSet<(Reference, FlattenDirections)>>,
-    generic_context: bool,
+    inexact_key: bool,
+    /// Set when every declaration in `types` already passed
+    /// [`validate_for_mode`], which walks each one with both flatten directions
+    /// live, so a closed reference reached live needs no second walk.
+    graph_validated: bool,
 }
 
 impl ValidationVisits {
@@ -175,15 +202,26 @@ impl ValidationVisits {
         env: Option<&GenericEnv<'_>>,
         directions: FlattenDirections,
     ) -> bool {
-        // Only closed, ordinary references have context-independent bodies and
-        // reset their diagnostic path to the declaration name. Inline bodies,
-        // recursive placeholders, and all generic contexts retain the original
-        // per-root algorithm, including its bounded substitution fallback.
+        // Only closed, ordinary references have context-independent bodies, so
+        // only their visits are reused across roots. Every other visit is keyed
+        // by `exact_reference_key`, which resolves the generics in scope, so the
+        // cycle guard only skips a visit identical to one already walked in
+        // this root. When that key falls back to its syntactic form, two
+        // different visits can share it, and `finish_root` then reuses none of
+        // the root's visits.
         let closed = matches!(&reference.inner, NamedReferenceType::Reference { generics, .. } if generics.is_empty())
             && env.is_none_or(|env| !env.has_bindings);
-        self.generic_context |= !closed;
+        if closed && self.graph_validated && directions == FlattenDirections::LIVE {
+            return false;
+        }
         let reusable = self.completed.is_some() && closed;
-        let key = (resolved_reference_key(reference, env), directions);
+        let key = match exact_reference_key(reference, env) {
+            Some(key) => (key, directions),
+            None => {
+                self.inexact_key = true;
+                (Reference::Named(reference.clone()), directions)
+            }
+        };
         if reusable
             && self
                 .completed
@@ -203,16 +241,17 @@ impl ValidationVisits {
     }
 
     fn finish_root(&mut self) {
-        // A bounded generic-key fallback elsewhere in this root could have
-        // influenced its cycle guard. Do not promote any of that root's visits.
-        if !self.generic_context
+        // A syntactic key fallback elsewhere in this root could have let its
+        // cycle guard skip a visit that was never walked. Do not promote any of
+        // that root's visits.
+        if !self.inexact_key
             && let Some(completed) = &mut self.completed
         {
             completed.extend(self.candidates.drain(..));
         }
         self.candidates.clear();
         self.active_root.clear();
-        self.generic_context = false;
+        self.inexact_key = false;
     }
 }
 
@@ -1600,15 +1639,17 @@ const RESOLVED_KEY_NODE_BUDGET: usize = 256;
 /// Builds the `checked_references` memo key for a named reference: the
 /// reference with its generic arguments resolved through `env`, so the same
 /// syntactic reference reached under different substitutions gets distinct
-/// keys (and identical substitutions still dedupe). Falls back to the
-/// syntactic reference when there is nothing to resolve or the node budget is
-/// exhausted.
+/// keys (and identical substitutions still dedupe). Returns `None` when the
+/// node budget is exhausted, and callers fall back to the syntactic reference.
 ///
 /// Termination: every key is either a syntactic reference occurring in the
 /// finite type graph, or a reference whose resolved arguments are trees of at
 /// most [`RESOLVED_KEY_NODE_BUDGET`] nodes built from clones of graph nodes -
 /// a finite set either way, so a walk deduped on these keys terminates.
-fn resolved_reference_key(reference: &NamedReference, env: Option<&GenericEnv<'_>>) -> Reference {
+fn exact_reference_key(
+    reference: &NamedReference,
+    env: Option<&GenericEnv<'_>>,
+) -> Option<Reference> {
     let mut resolved = reference.clone();
 
     if env.is_some() {
@@ -1623,15 +1664,18 @@ fn resolved_reference_key(reference: &NamedReference, env: Option<&GenericEnv<'_
             // the key must resolve that content too or two instantiations of
             // the same inline reference would collide.
             NamedReferenceType::Inline { dt, .. } => resolve_generics_for_key(dt, env, &mut budget),
+            // A recursive placeholder has no body to walk (see
+            // `named_reference_ty`), so sharing its key with another visit
+            // can't skip any validation.
             NamedReferenceType::Recursive(_) => true,
         };
 
         if !ok {
-            return Reference::Named(reference.clone());
+            return None;
         }
     }
 
-    Reference::Named(resolved)
+    Some(Reference::Named(resolved))
 }
 
 /// Resolves [`DataType::Generic`] placeholders in `dt` (in place) through the
@@ -2524,7 +2568,8 @@ fn validate_internally_tag_enum_datatype(
             )),
         },
         DataType::Reference(Reference::Named(reference)) => {
-            let key = resolved_reference_key(reference, env);
+            let key = exact_reference_key(reference, env)
+                .unwrap_or_else(|| Reference::Named(reference.clone()));
             if !seen.insert(key.clone()) {
                 return Ok(());
             }
@@ -2700,5 +2745,107 @@ fn named_reference_ty<'a>(reference: &'a NamedReference, types: &'a Types) -> Op
         NamedReferenceType::Inline { dt, .. } => Some(dt),
         NamedReferenceType::Reference { .. } => types.get(reference)?.ty.as_ref(),
         NamedReferenceType::Recursive(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use specta::{
+        Types,
+        datatype::{
+            DataType, Field, Generic, GenericDefinition, List, NamedDataType, Primitive, Struct,
+        },
+    };
+
+    use super::{ApplyMode, FlattenDirections, ValidationPath, ValidationVisits, inner};
+
+    fn walk_root(
+        dt: &DataType,
+        types: &Types,
+        visits: &mut ValidationVisits,
+    ) -> Result<(), crate::Error> {
+        let result = inner(
+            dt,
+            types,
+            visits,
+            &mut ValidationPath::new("<root>"),
+            ApplyMode::Unified,
+            true,
+            None,
+            FlattenDirections::LIVE,
+        );
+        visits.finish_root();
+        result
+    }
+
+    // A generic argument bigger than `RESOLVED_KEY_NODE_BUDGET` makes every
+    // `Flatten<T>` reached through `Outer<T>` share one syntactic key, so the
+    // first root's cycle guard skips `Flatten<Vec<Big>>` inside `Closed`. That
+    // root must not mark `Closed` as checked, or a later root would skip it
+    // too and accept the sequence flatten.
+    #[test]
+    fn syntactic_key_fallback_does_not_reuse_the_roots_visits() {
+        let t = Generic::new("T".into());
+        let generic = |name: &'static str, types: &mut Types, ty: DataType| {
+            NamedDataType::new(name, types, |_, ndt| {
+                ndt.generics = Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
+                ndt.ty = Some(ty);
+            })
+        };
+
+        let mut types = Types::default();
+        let mut payload = Field::new(t.clone().into());
+        payload.attributes.insert("serde:field:flatten", true);
+        let flatten = generic(
+            "Flatten",
+            &mut types,
+            Struct::named().field("payload", payload).build(),
+        );
+        let outer = generic(
+            "Outer",
+            &mut types,
+            Struct::named()
+                .field(
+                    "inner",
+                    Field::new(
+                        flatten
+                            .reference(vec![(t.clone(), t.clone().into())])
+                            .into(),
+                    ),
+                )
+                .build(),
+        );
+
+        let big = (0..300)
+            .fold(Struct::named(), |strct, i| {
+                strct.field(format!("f{i}"), Field::new(Primitive::str.into()))
+            })
+            .build();
+        let outer_of = |arg| DataType::from(outer.reference(vec![(t.clone(), arg)]));
+
+        let closed = NamedDataType::new("Closed", &mut types, |_, ndt| {
+            ndt.ty = Some(
+                Struct::named()
+                    .field("bad", Field::new(outer_of(List::new(big.clone()).into())))
+                    .build(),
+            );
+        });
+        let closed: DataType = closed.reference(vec![]).into();
+
+        let first = Struct::named()
+            .field("ok", Field::new(outer_of(big.clone())))
+            .field("closed", Field::new(closed.clone()))
+            .build();
+        let second = Struct::named().field("closed", Field::new(closed)).build();
+
+        let mut visits = ValidationVisits::batch();
+        walk_root(&first, &types, &mut visits)
+            .expect("the shared fallback key skips the invalid instantiation");
+        let err = walk_root(&second, &types, &mut visits)
+            .expect_err("`Closed` flattens a sequence")
+            .to_string();
+        assert!(err.contains("Flatten.payload"), "{err}");
     }
 }

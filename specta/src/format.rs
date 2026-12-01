@@ -24,6 +24,12 @@ pub trait Format {
 
     /// Map an individual [`DataType`] with access to the surrounding [`Types`].
     ///
+    /// `types` must be the collection returned by [`map_types`](Format::map_types)
+    /// for the same graph, not the collection that was passed into it. Formats
+    /// may rely on this to skip work `map_types` already did, such as
+    /// validating the declarations `dt` references, so passing any other
+    /// collection can silently accept datatypes the format would reject.
+    ///
     /// Returns [`Cow::Borrowed`] when no changes are needed, or
     /// [`Cow::Owned`] when the formatter produces a transformed datatype.
     fn map_type<'a>(
