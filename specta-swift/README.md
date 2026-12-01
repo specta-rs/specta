@@ -189,6 +189,12 @@ enum Shape {
 }
 ```
 
+A case whose payload contains its own enum (`Box<Shape>`, or another type that
+holds a `Shape`) is marked `indirect`. A struct that contains itself through
+other structs (`next: Option<Box<Node>>`) stores that property behind a
+generated `@Indirect` property wrapper, which keeps the property's type.
+Arrays and dictionaries need neither.
+
 ## Configuration
 
 ### Naming Conventions
