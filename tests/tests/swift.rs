@@ -3544,7 +3544,7 @@ struct RecursiveUsesGenVec {
 /// whether it holds the enum directly, through its `…Data` wrapper struct or
 /// through another named type. Heap-backed collections need no `indirect`.
 /// A struct that contains itself through structs alone has no case to mark, so
-/// that property is stored behind `@Indirect`.
+/// that property is stored behind `@SpectaIndirect`.
 /// <https://github.com/specta-rs/specta/pull/659>
 #[test]
 fn swift_recursive_types_round_trip() {
@@ -3670,19 +3670,19 @@ fn swift_recursive_types_round_trip() {
             "indirect case holder(",
             "indirect case pair(",
             "    case many(",
-            "    @Indirect public private(set) var next: RecursiveNode",
-            "    @Indirect public private(set) var field1: RecursiveTuple",
-            "    @Indirect public private(set) var value: RecursiveNewtype",
+            "    @SpectaIndirect public private(set) var next: RecursiveNode",
+            "    @SpectaIndirect public private(set) var field1: RecursiveTuple",
+            "    @SpectaIndirect public private(set) var value: RecursiveNewtype",
             // One property per cycle of structs is boxed, preferring an `Option`.
-            "    @Indirect public private(set) var b: RecursiveB",
+            "    @SpectaIndirect public private(set) var b: RecursiveB",
             "    public let a: RecursiveA",
             "    public let child: RecursiveEnum",
             "indirect case a(RecursiveWrap",
             "indirect case a(RecursiveViaWrap",
             "    public let b: RecursiveWrap<RecursiveViaEnum",
-            "    @Indirect public private(set) var next: RecursiveEither<RecursiveThroughEither",
+            "    @SpectaIndirect public private(set) var next: RecursiveEither<RecursiveThroughEither",
             "    public let w: RecursiveGenVec<RecursiveUsesGenVec",
-            "    @Indirect public private(set) var r: Result<RecursiveThroughResult",
+            "    @SpectaIndirect public private(set) var r: Result<RecursiveThroughResult",
         ] {
             let case = phase_rename(case, &phase_split_types(&exported), "Serialize");
             assert!(
@@ -4000,4 +4000,39 @@ fn swift_skipped_tuple_variant_field_round_trip() {
             "{mode}: {err}"
         );
     }
+}
+
+/// A user type may be called `Indirect`: the generated wrapper is
+/// `SpectaIndirect`, so the names cannot collide.
+/// <https://github.com/specta-rs/specta/pull/659>
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct Indirect {
+    next: Option<Box<Indirect>>,
+}
+
+#[test]
+fn swift_user_type_named_indirect() {
+    let cases = [(
+        "indirect",
+        Indirect {
+            next: Some(Box::new(Indirect { next: None })),
+        },
+        "Indirect(next: Indirect(next: nil))",
+    )];
+    let exported = Swift::default()
+        .export(
+            &Types::default().register::<Indirect>(),
+            specta_serde::Format,
+        )
+        .unwrap();
+    assert!(
+        exported.contains("    @SpectaIndirect public private(set) var next: Indirect?\n"),
+        "{exported}"
+    );
+    let checks = round_trip_checks(&exported, &cases);
+    run_swift(
+        &exported,
+        &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+    );
 }

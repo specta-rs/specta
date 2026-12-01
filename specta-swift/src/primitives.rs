@@ -1745,12 +1745,12 @@ pub(crate) struct Owner<'a> {
 }
 
 /// How a struct declares the stored property at the declared `index`. One
-/// that closes a cycle of structs is stored behind the generated `@Indirect`
+/// that closes a cycle of structs is stored behind the generated `@SpectaIndirect`
 /// wrapper, as a Swift value type cannot contain itself.
 fn property_declaration(owner: Option<Owner<'_>>, index: usize) -> &'static str {
     match owner {
         Some(owner) if owner.recursion.is_boxed_field(owner.ndt, index) => {
-            "@Indirect public private(set) var"
+            "@SpectaIndirect public private(set) var"
         }
         _ => "public let",
     }

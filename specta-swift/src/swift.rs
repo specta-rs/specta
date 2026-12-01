@@ -259,7 +259,7 @@ impl Swift {
         }
 
         // A struct that contains itself stores that property behind the
-        // `Indirect` property wrapper.
+        // `SpectaIndirect` property wrapper.
         if recursion.needs_helper() {
             result.push_str(INDIRECT_HELPER);
         }
@@ -301,7 +301,10 @@ fn validate_type_names(
 ) -> Result<(), Error> {
     let mut names = HashMap::<String, String>::new();
     if recursion.needs_helper() {
-        names.insert("Indirect".into(), "the generated Indirect helper".into());
+        names.insert(
+            "SpectaIndirect".into(),
+            "the generated SpectaIndirect helper".into(),
+        );
     }
 
     for ndt in types.into_sorted_iter() {
@@ -714,10 +717,10 @@ public enum JSONValue: __PROTOCOLS__ {
 
 "#;
 
-const INDIRECT_HELPER: &str = r#"// MARK: - Indirect Helper
+const INDIRECT_HELPER: &str = r#"// MARK: - SpectaIndirect Helper
 /// Stores a property out of line, so a struct can contain itself.
 @propertyWrapper
-public enum Indirect<Value> {
+public enum SpectaIndirect<Value> {
     indirect case wrapped(Value)
 
     public init(wrappedValue: Value) {
@@ -730,9 +733,9 @@ public enum Indirect<Value> {
     }
 }
 
-extension Indirect: Sendable where Value: Sendable {}
-extension Indirect: Equatable where Value: Equatable {}
-extension Indirect: Hashable where Value: Hashable {}
+extension SpectaIndirect: Sendable where Value: Sendable {}
+extension SpectaIndirect: Equatable where Value: Equatable {}
+extension SpectaIndirect: Hashable where Value: Hashable {}
 
 "#;
 
