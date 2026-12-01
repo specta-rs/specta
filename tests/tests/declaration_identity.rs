@@ -676,3 +676,75 @@ fn a_panicking_newer_version_restores_the_older_declaration() {
             .is_ok()
     );
 }
+
+struct CaughtPanicPayload;
+
+impl Type for CaughtPanicPayload {
+    fn definition(_: &mut Types) -> DataType {
+        panic!("boom");
+    }
+}
+
+#[derive(Type)]
+#[specta(collect = false, identity(key = "test::nested", version = 2))]
+struct NestedV2 {
+    next: CaughtPanicPayload,
+}
+
+struct CatchNestedV2;
+
+impl Type for CatchNestedV2 {
+    fn definition(types: &mut Types) -> DataType {
+        let result = panic::catch_unwind(AssertUnwindSafe(|| NestedV2::definition(types)));
+        assert!(result.is_err());
+        <bool as Type>::definition(types)
+    }
+}
+
+#[derive(Type)]
+#[specta(collect = false, identity(key = "test::nested", version = 1))]
+struct NestedV1 {
+    next: CatchNestedV2,
+}
+
+#[test]
+fn a_caught_nested_panic_keeps_the_outer_build() {
+    let mut types = Types::default();
+    let reference = named_reference(NestedV1::definition(&mut types));
+
+    assert_eq!(types.len(), 1);
+    assert_eq!(exported_name(&types, &reference), "NestedV1");
+    assert!(
+        specta_typescript::Typescript::default()
+            .export(&types, specta_serde::Format)
+            .is_ok()
+    );
+}
+
+#[derive(Type, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "SameName")]
+#[specta(collect = false)]
+struct RenameA {
+    a: bool,
+}
+
+#[derive(Type, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "SameName")]
+#[specta(collect = false)]
+struct RenameB {
+    b: u32,
+}
+
+#[test]
+fn renamed_types_keep_distinct_identities() {
+    let mut types = Types::default();
+    types.register_mut::<RenameA>();
+    types.register_mut::<RenameB>();
+
+    assert_eq!(types.len(), 2);
+    assert!(
+        specta_typescript::Typescript::default()
+            .export(&types, specta_serde::Format)
+            .is_err()
+    );
+}

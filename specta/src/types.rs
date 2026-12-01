@@ -109,6 +109,40 @@ impl Slot {
     pub(crate) fn is_done(&self) -> bool {
         matches!(self, Self::Done { .. })
     }
+
+    /// Offers `done` as the definition to restore if this build (or an
+    /// enclosing one) panics.
+    ///
+    /// The fallback chain mirrors the builds that were superseded. A completed
+    /// definition replaces the first building slot whose version it reaches, and
+    /// otherwise settles at the deepest point that keeps every newer build ahead
+    /// of it.
+    pub(crate) fn offer_fallback(&mut self, done: &Slot) {
+        let Self::Building { version, fallback } = self else {
+            return;
+        };
+        if done.version() >= *version {
+            return;
+        }
+
+        match fallback.as_deref_mut() {
+            None => *fallback = Some(Box::new(done.clone())),
+            Some(Self::Done {
+                version: current, ..
+            }) => {
+                if done.version() > *current {
+                    *fallback = Some(Box::new(done.clone()));
+                }
+            }
+            Some(existing @ Self::Building { .. }) => {
+                if done.version() >= existing.version() {
+                    *fallback = Some(Box::new(done.clone()));
+                } else {
+                    existing.offer_fallback(done);
+                }
+            }
+        }
+    }
 }
 
 /// Collection of named datatypes that can be exported together.
@@ -1178,7 +1212,7 @@ impl Types {
             Keep,
             Insert,
             /// Remember a completed definition for a build that may panic.
-            Fallback(Box<Slot>),
+            OfferFallback,
         }
 
         self.roots.extend(other.roots.iter().cloned());
@@ -1205,19 +1239,7 @@ impl Types {
                     (false, true) if incoming.version() >= existing.version() => Action::Insert,
                     // A lower version would be superseded by the build in
                     // progress, so keep it in case that build panics.
-                    (false, true) => {
-                        let Slot::Building { fallback, .. } = existing else {
-                            unreachable!("checked the existing slot is building")
-                        };
-                        let better = fallback
-                            .as_deref()
-                            .is_none_or(|fallback| incoming.version() > fallback.version());
-                        if better {
-                            Action::Fallback(Box::new(incoming.clone()))
-                        } else {
-                            Action::Keep
-                        }
-                    }
+                    (false, true) => Action::OfferFallback,
                 },
             };
 
@@ -1228,9 +1250,9 @@ impl Types {
                     self.len = self.len - usize::from(was_done) + 1;
                     self.types.insert(id.clone(), incoming.clone());
                 }
-                Action::Fallback(fallback) => {
-                    if let Some(Slot::Building { fallback: slot, .. }) = self.types.get_mut(id) {
-                        *slot = Some(fallback);
+                Action::OfferFallback => {
+                    if let Some(slot) = self.types.get_mut(id) {
+                        slot.offer_fallback(incoming);
                     }
                 }
             }

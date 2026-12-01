@@ -117,7 +117,7 @@ External types
 - `ipnetwork021` - [ipnetwork](https://docs.rs/ipnetwork) 0.21.x
 - `mac_address1` - [mac_address](https://docs.rs/mac_address) 1.x
 - `bit-vec010` - [bit-vec](https://docs.rs/bit-vec) 0.10.x
-- `bson1` - [bson](https://docs.rs/bson) 1.x. Its `Bson`, `Document` and `JavaScriptCodeWithScope` differ from 2.x/3.x; using both reports a duplicate-name error.
+- `bson1` - [bson](https://docs.rs/bson) 1.x. Its `Bson`, `Document` and `JavaScriptCodeWithScope` differ from 2.x/3.x; using both reports a duplicate-name error. This describes 1.x's default `decimal128`: enabling bson1's own `decimal128` feature changes the wire shape and is not modelled.
 - `bson2` - [bson](https://docs.rs/bson) 2.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
 - `bson3` - [bson](https://docs.rs/bson) 3.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
 - `bytes1` - [bytes](https://docs.rs/bytes) 1.x

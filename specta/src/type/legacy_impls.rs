@@ -618,8 +618,15 @@ macro_rules! bson_bodies {
     impl Type for BsonRegex {
         fn definition(types: &mut Types) -> DataType {
             Struct::named()
-                .field("$regex", Field::new(str::definition(types)))
-                .field("$options", Field::new(str::definition(types)))
+                .field(
+                    "$regularExpression",
+                    Field::new(
+                        Struct::named()
+                            .field("pattern", Field::new(str::definition(types)))
+                            .field("options", Field::new(str::definition(types)))
+                            .build(),
+                    ),
+                )
                 .build()
         }
     }

@@ -236,10 +236,10 @@ impl NamedDataType {
                 if existing.is_done() {
                     types.len -= 1;
                 }
-                let fallback = match existing {
-                    Slot::Done { .. } => Some(Box::new(existing.clone())),
-                    Slot::Building { fallback, .. } => fallback.clone(),
-                };
+                // Keep the exact slot this build supersedes: a Done is
+                // restored if this build panics, and a Building lets the
+                // enclosing build continue and publish its own result.
+                let fallback = Some(Box::new(existing.clone()));
                 types
                     .types
                     .insert(id.clone(), Slot::Building { version, fallback });

@@ -84,7 +84,7 @@ ipnetwork021 = ["dep:ipnetwork"]
 mac_address1 = ["dep:mac_address"]
 ## [bit-vec](https://docs.rs/bit-vec) 0.10.x
 bit-vec010 = ["dep:bit-vec"]
-## [bson](https://docs.rs/bson) 1.x. Its `Bson`, `Document` and `JavaScriptCodeWithScope` differ from 2.x/3.x; using both reports a duplicate-name error.
+## [bson](https://docs.rs/bson) 1.x. Its `Bson`, `Document` and `JavaScriptCodeWithScope` differ from 2.x/3.x; using both reports a duplicate-name error. This describes 1.x's default `decimal128`: enabling bson1's own `decimal128` feature changes the wire shape and is not modelled.
 bson1 = ["dep:bson1", "std"]
 ## [bson](https://docs.rs/bson) 2.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
 bson2 = ["dep:bson2", "std"]
