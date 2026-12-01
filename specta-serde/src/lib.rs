@@ -542,6 +542,15 @@ impl specta::Format for PhasesFormat {
     }
 
     fn map_type(&'_ self, types: &Types, dt: &DataType) -> Result<Cow<'_, DataType>, FormatError> {
+        // Phase wrappers only exist as split declaration bodies built by
+        // `map_types`, so under the `Format` contract one reaching here is
+        // registered and `prefer_registered_definition` would return it as is.
+        if let DataType::Enum(wrapper) = dt
+            && is_phase_wrapper(wrapper)
+        {
+            return Ok(Cow::Owned(dt.clone()));
+        }
+
         let mapped = prefer_registered_definition(types, dt, || {
             let mut selected = select_phase_datatype(dt, types, Phase::Serialize);
 
@@ -595,9 +604,10 @@ fn prefer_registered_definition(
 }
 
 fn datatype_is_registered_definition(types: &Types, dt: &DataType) -> bool {
-    types
-        .into_unsorted_iter()
-        .any(|ndt| ndt.ty.as_ref() == Some(dt))
+    // Exporters usually pass a declaration's body straight out of `types`, so
+    // look for that exact body before comparing `dt` with every declaration.
+    let bodies = || types.into_unsorted_iter().filter_map(|ndt| ndt.ty.as_ref());
+    bodies().any(|ty| std::ptr::eq(ty, dt)) || bodies().any(|ty| ty == dt)
 }
 
 /// Rewrites a [`DataType`] to the requested directional shape for [`PhasesFormat`].
