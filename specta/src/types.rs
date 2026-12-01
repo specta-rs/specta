@@ -1165,9 +1165,9 @@ impl Types {
 
     /// Merges types from another collection into this one.
     ///
-    /// Entries are merged by identity. A completed entry beats one that is
-    /// still being built, a higher keyed version beats a lower one, and `self`
-    /// wins a tie.
+    /// Entries are merged by identity. A placeholder from `other` is never
+    /// imported, a completed entry beats one still being built, a higher keyed
+    /// version beats a lower one, and `self` wins a tie.
     pub fn extend(&mut self, other: &Self) {
         self.roots.extend(other.roots.iter().cloned());
         for (id, incoming) in &other.types {
@@ -1175,17 +1175,17 @@ impl Types {
                 None => (true, false),
                 Some(existing) => {
                     let replace = match (existing.is_done(), incoming.is_done()) {
-                        // A completed definition is never replaced by one that is
-                        // still being built: the build belongs to the other
-                        // collection and will not publish into this one.
-                        (true, false) => false,
+                        // A build belongs to the collection that started it and
+                        // will never publish into this one, so importing a
+                        // placeholder would strand the entry.
+                        (_, false) => false,
                         // A completed definition replaces an in-progress one at
                         // the same or a higher version. A lower version is
                         // superseded by the build already in progress.
                         (false, true) => incoming.version() >= existing.version(),
-                        // Both are in the same state, so the higher version
-                        // wins. Equal versions keep `self`.
-                        _ => incoming.version() > existing.version(),
+                        // Both are complete, so the higher version wins and an
+                        // equal version keeps `self`.
+                        (true, true) => incoming.version() > existing.version(),
                     };
                     (replace, existing.is_done())
                 }

@@ -2,19 +2,45 @@
 //! name. They used to merge silently when the identity was the Rust path; each
 //! `impl Type` now has its own identity.
 
-use specta::{
-    Types,
-    datatype::{NamedDataType, Struct},
-};
+use specta::{Type, Types, datatype::NamedDataType};
 
-fn duplicate_types() -> Types {
-    let mut types = Types::default();
-    for _ in 0..2 {
-        NamedDataType::new("Duplicate", &mut types, |_, ndt| {
-            ndt.ty = Some(Struct::named().build());
-        });
+/// Two expansions of the same `macro_rules!` branch. They share a name, module
+/// and (for the repetition case) source location, so they used to merge.
+fn duplicate_types(same_shape: bool) -> Types {
+    fn twins(types: &mut Types, same_shape: bool) {
+        macro_rules! collect {
+            ($($field:ty),* $(,)?) => {{
+                $({
+                    #[derive(Type)]
+                    #[specta(collect = false)]
+                    struct Local {
+                        value: $field,
+                    }
+
+                    let _ = <Local as Type>::definition(types);
+                })*
+            }};
+        }
+
+        if same_shape {
+            collect!(u32, u32)
+        } else {
+            collect!(bool, u32)
+        }
     }
+
+    let mut types = Types::default();
+    twins(&mut types, same_shape);
     types
+}
+
+fn assert_duplicate_error<T, E: std::fmt::Display>(result: Result<T, E>) {
+    let error = result.err().expect("expected a duplicate-name error");
+    let message = error.to_string();
+    assert!(
+        message.to_lowercase().contains("duplicate"),
+        "expected a duplicate-name error, got: {message}"
+    );
 }
 
 /// Two hidden entries with the same name, such as the `inline` implementations
@@ -47,128 +73,119 @@ fn elm_project() -> tempfile::TempDir {
 
 #[test]
 fn every_exporter_rejects_duplicate_declaration_names() {
-    assert!(
-        specta_typescript::Typescript::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_swift::Swift::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_go::Go::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_kotlin::Kotlin::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_java::Java::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_csharp::CSharp::new()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_python::Python::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_rust::Rust::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_zod::Zod::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_valibot::Valibot::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_effect::Effect::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_jsonschema::JsonSchema::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_openapi::OpenApi::default()
-            .export(&duplicate_types(), specta_serde::Format)
-            .is_err()
-    );
-    assert!(
-        specta_rescript::ReScript::default()
-            .export(&duplicate_types())
-            .is_err()
-    );
+    for same_shape in [false, true] {
+        let types = duplicate_types(same_shape);
 
-    let project = elm_project();
-    let result = specta_elm::Elm::init(duplicate_types(), project.path())
-        .expect("elm project")
-        .export(specta_elm::exporter::SingleFile("Types"));
-    assert!(result.is_err());
+        assert_duplicate_error(
+            specta_typescript::Typescript::default().export(&types, specta_serde::Format),
+        );
+        assert_duplicate_error(specta_swift::Swift::default().export(&types, specta_serde::Format));
+        assert_duplicate_error(specta_go::Go::default().export(&types, specta_serde::Format));
+        assert_duplicate_error(
+            specta_kotlin::Kotlin::default().export(&types, specta_serde::Format),
+        );
+        assert_duplicate_error(specta_java::Java::default().export(&types, specta_serde::Format));
+        assert_duplicate_error(specta_csharp::CSharp::new().export(&types, specta_serde::Format));
+        assert_duplicate_error(
+            specta_python::Python::default().export(&types, specta_serde::Format),
+        );
+        assert_duplicate_error(specta_rust::Rust::default().export(&types, specta_serde::Format));
+        assert_duplicate_error(specta_zod::Zod::default().export(&types, specta_serde::Format));
+        assert_duplicate_error(
+            specta_valibot::Valibot::default().export(&types, specta_serde::Format),
+        );
+        assert_duplicate_error(
+            specta_effect::Effect::default().export(&types, specta_serde::Format),
+        );
+        assert_duplicate_error(
+            specta_jsonschema::JsonSchema::default().export(&types, specta_serde::Format),
+        );
+        assert_duplicate_error(
+            specta_openapi::OpenApi::default().export(&types, specta_serde::Format),
+        );
+        assert_duplicate_error(specta_rescript::ReScript::default().export(&types));
+
+        let project = elm_project();
+        assert_duplicate_error(
+            specta_elm::Elm::init(types, project.path())
+                .expect("elm project")
+                .export(specta_elm::exporter::SingleFile("Types")),
+        );
+    }
 }
 
 #[test]
 fn every_exporter_ignores_duplicate_hidden_entries() {
-    assert!(specta_typescript::Typescript::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_swift::Swift::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_go::Go::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_kotlin::Kotlin::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_java::Java::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_csharp::CSharp::new()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_python::Python::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_rust::Rust::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_zod::Zod::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_valibot::Valibot::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_effect::Effect::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_jsonschema::JsonSchema::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_openapi::OpenApi::default()
-        .export(&hidden_duplicate_types(), specta_serde::Format)
-        .is_ok());
-    assert!(specta_rescript::ReScript::default()
-        .export(&hidden_duplicate_types())
-        .is_ok());
+    assert!(
+        specta_typescript::Typescript::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_swift::Swift::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_go::Go::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_kotlin::Kotlin::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_java::Java::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_csharp::CSharp::new()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_python::Python::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_rust::Rust::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_zod::Zod::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_valibot::Valibot::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_effect::Effect::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_jsonschema::JsonSchema::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_openapi::OpenApi::default()
+            .export(&hidden_duplicate_types(), specta_serde::Format)
+            .is_ok()
+    );
+    assert!(
+        specta_rescript::ReScript::default()
+            .export(&hidden_duplicate_types())
+            .is_ok()
+    );
 
     let project = elm_project();
     assert!(

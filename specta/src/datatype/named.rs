@@ -26,6 +26,16 @@ pub fn inline<R>(types: &mut Types, func: impl FnOnce(&mut Types) -> R) -> R {
     }
 }
 
+/// Opaque identity of a named declaration.
+///
+/// Clones of a [`NamedDataType`] keep the same id, and separate declarations
+/// never compare equal, even when they share a name, module and source
+/// location. The value is process-local: it is not stable across runs and must
+/// not be persisted or shown to users.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DeclarationId(pub(crate) NamedId);
+
 /// Named datatype with its own export identity.
 ///
 /// Exporters commonly render these as top-level declarations, such as
@@ -61,6 +71,12 @@ pub struct NamedDataType {
 }
 
 impl NamedDataType {
+    /// Returns this declaration's identity.
+    #[doc(hidden)]
+    pub fn declaration_id(&self) -> DeclarationId {
+        DeclarationId(self.id.clone())
+    }
+
     /// Constructs a new named datatype and register it into the [`Types`] collection.
     #[track_caller]
     pub fn new(
@@ -205,6 +221,7 @@ impl NamedDataType {
         // version is already known. A higher version replaces even a completed
         // definition: references already point at the key, so they resolve to
         // whichever definition ends up in the slot.
+        let mut replaced = None;
         let build = match types.types.get(&id) {
             None => {
                 types.types.insert(id.clone(), Slot::Building { version });
@@ -214,6 +231,7 @@ impl NamedDataType {
                 if existing.is_done() {
                     types.len -= 1;
                 }
+                replaced = Some(existing.clone());
                 types.types.insert(id.clone(), Slot::Building { version });
                 true
             }
@@ -241,12 +259,24 @@ impl NamedDataType {
             types.has_const_params = prev_has_const_params;
             if let Err(payload) = result {
                 // A nested build may have replaced this slot with its own, and
-                // it owns that entry now.
+                // it owns that entry now. Otherwise restore the definition this
+                // build superseded, so references handed out for it keep
+                // resolving.
                 if matches!(
                     types.types.get(&id),
                     Some(Slot::Building { version: owner }) if *owner == version
                 ) {
-                    types.types.remove(&id);
+                    match replaced {
+                        Some(previous) => {
+                            if previous.is_done() {
+                                types.len += 1;
+                            }
+                            types.types.insert(id.clone(), previous);
+                        }
+                        None => {
+                            types.types.remove(&id);
+                        }
+                    }
                 }
                 panic::resume_unwind(payload);
             };

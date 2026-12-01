@@ -107,8 +107,8 @@ use std::{
 use specta::{
     FormatError, Types,
     datatype::{
-        DataType, Enum, Field, Fields, NamedDataType, NamedReference, NamedReferenceType,
-        Primitive, Reference, Struct, Tuple, UnnamedFields, Variant,
+        DataType, DeclarationId, Enum, Field, Fields, NamedDataType, NamedReference,
+        NamedReferenceType, Primitive, Reference, Struct, Tuple, UnnamedFields, Variant,
     },
 };
 
@@ -864,14 +864,13 @@ struct SplitGeneratedTypes {
     deserialize: Box<NamedDataType>,
 }
 
+/// Identity of one declaration in a [`Types`] graph.
+///
+/// Name, module and source location are not unique: two expansions of the same
+/// `macro_rules!` branch can share all three. The declaration id distinguishes
+/// them, and cloning a graph keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct TypeIdentity {
-    name: String,
-    module_path: String,
-    file: &'static str,
-    line: u32,
-    column: u32,
-}
+struct TypeIdentity(DeclarationId);
 
 #[derive(Default)]
 struct FlattenedKeys {
@@ -887,14 +886,7 @@ impl FlattenedKeys {
 
 impl TypeIdentity {
     fn from_ndt(ty: &specta::datatype::NamedDataType) -> Self {
-        let location = ty.location;
-        Self {
-            name: ty.name.to_string(),
-            module_path: ty.module_path.to_string(),
-            file: location.file(),
-            line: location.line(),
-            column: location.column(),
-        }
+        Self(ty.declaration_id())
     }
 }
 

@@ -98,10 +98,13 @@ impl JsonSchema {
     }
 
     /// Export the schema document as a pretty-printed JSON string.
+    ///
+    /// Object keys are sorted so the output does not depend on whether a
+    /// dependency enabled `serde_json`'s `preserve_order` feature.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
-        let mut value = self.export_value(types, format)?;
-        sort_json_keys(&mut value);
-        Ok(serde_json::to_string_pretty(&value)?)
+        Ok(serde_json::to_string_pretty(
+            &self.export_value(types, format)?,
+        )?)
     }
 
     /// Export the schema document as a [`serde_json::Value`].
@@ -236,12 +239,9 @@ impl JsonSchema {
 
     /// Export `T` as a pretty-printed root schema document.
     pub fn export_type<T: Type>(&self, format: impl Format) -> Result<String, Error> {
-        // `serde_json` key order depends on whether a transitive dependency
-        // enables `preserve_order`, so sort before serialising to keep the
-        // output stable across feature unification.
-        let mut value = self.export_type_value::<T>(format)?;
-        sort_json_keys(&mut value);
-        serde_json::to_string_pretty(&value).map_err(Error::from)
+        Ok(serde_json::to_string_pretty(
+            &self.export_type_value::<T>(format)?,
+        )?)
     }
 
     /// Export the schema document as a [`serde_json::Value`] with a root `$ref` into the definitions.
@@ -283,9 +283,9 @@ impl JsonSchema {
         format: impl Format,
         definition: impl AsRef<str>,
     ) -> Result<String, Error> {
-        let mut value = self.export_ref_value(types, format, definition)?;
-        sort_json_keys(&mut value);
-        Ok(serde_json::to_string_pretty(&value)?)
+        Ok(serde_json::to_string_pretty(
+            &self.export_ref_value(types, format, definition)?,
+        )?)
     }
 
     /// Export the schema document to a single JSON file.

@@ -486,3 +486,193 @@ fn serde_phases_see_the_keyed_winner() {
         0
     );
 }
+
+fn phased_twin_types(types: &mut Types) {
+    // Two expansions with the same name, module and source location, both of
+    // which serde splits into phases. Their split declarations must not collapse
+    // even though their identity metadata is identical.
+    macro_rules! collect {
+        ($($field:ty),* $(,)?) => {{
+            $({
+                #[derive(Type, serde::Serialize, serde::Deserialize)]
+                #[specta(collect = false)]
+                struct Local {
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    value: $field,
+                }
+
+                let _ = <Local as Type>::definition(types);
+            })*
+        }};
+    }
+
+    collect!(Option<u32>, Option<String>)
+}
+
+#[test]
+fn serde_phases_do_not_collapse_macro_twins() {
+    use specta::Format;
+
+    let mut types = Types::default();
+    phased_twin_types(&mut types);
+
+    let mapped = specta_serde::PhasesFormat
+        .map_types(&types)
+        .expect("phases format");
+    assert_eq!(
+        mapped
+            .into_unsorted_iter()
+            .filter(|ndt| ndt.ty.is_some() && ndt.name == "Local_Serialize")
+            .count(),
+        2
+    );
+}
+
+fn keyed_types() -> Types {
+    let mut types = Types::default();
+    types.register_mut::<KeyV1>();
+    types.register_mut::<KeyV2>();
+    types
+}
+
+fn assert_winner_only(label: &str, output: &str) {
+    let output_lower = output.to_lowercase();
+    assert!(
+        output_lower.contains("keyv2"),
+        "{label} lost the winner:\n{output}"
+    );
+    assert!(
+        !output_lower.contains("keyv1"),
+        "{label} kept the superseded name:\n{output}"
+    );
+}
+
+#[test]
+fn every_exporter_renders_the_keyed_winner() {
+    let types = keyed_types();
+
+    let output = specta_typescript::Typescript::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("typescript", &output);
+
+    let output = specta_swift::Swift::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("swift", &output);
+
+    let output = specta_go::Go::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("go", &output);
+
+    let output = specta_kotlin::Kotlin::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("kotlin", &output);
+
+    let output = specta_java::Java::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("java", &output);
+
+    let output = specta_csharp::CSharp::new()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("csharp", &output);
+
+    let output = specta_python::Python::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("python", &output);
+
+    let output = specta_rust::Rust::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("rust", &output);
+
+    let output = specta_zod::Zod::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("zod", &output);
+
+    let output = specta_valibot::Valibot::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("valibot", &output);
+
+    let output = specta_effect::Effect::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("effect", &output);
+
+    let output = specta_jsonschema::JsonSchema::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("jsonschema", &output);
+
+    let output = specta_openapi::OpenApi::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert_winner_only("openapi", &output);
+
+    let output = specta_rescript::ReScript::default().export(&types).unwrap();
+    assert_winner_only("rescript", &output);
+
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join("src")).unwrap();
+    std::fs::write(
+        project.path().join("elm.json"),
+        r#"{
+  "type": "application",
+  "source-directories": ["src"],
+  "elm-version": "0.19.1",
+  "dependencies": { "direct": {}, "indirect": {} },
+  "test-dependencies": { "direct": {}, "indirect": {} }
+}"#,
+    )
+    .unwrap();
+    specta_elm::Elm::init(types, project.path())
+        .unwrap()
+        .export(specta_elm::exporter::SingleFile("Types"))
+        .unwrap();
+    let output = std::fs::read_to_string(project.path().join("src/Types.elm")).unwrap();
+    assert_winner_only("elm", &output);
+}
+
+struct PanicWithoutRegistering;
+
+impl Type for PanicWithoutRegistering {
+    fn definition(_: &mut Types) -> DataType {
+        panic!("boom");
+    }
+}
+
+#[derive(Type)]
+#[specta(collect = false, identity(key = "test::restore", version = 1))]
+struct RestoreV1 {
+    a: bool,
+}
+
+#[derive(Type)]
+#[specta(collect = false, identity(key = "test::restore", version = 2))]
+struct RestoreV2 {
+    next: PanicWithoutRegistering,
+}
+
+#[test]
+fn a_panicking_newer_version_restores_the_older_declaration() {
+    let mut types = Types::default();
+    let older = named_reference(RestoreV1::definition(&mut types));
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| RestoreV2::definition(&mut types)));
+    assert!(result.is_err());
+
+    assert_eq!(types.len(), 1);
+    assert_eq!(exported_name(&types, &older), "RestoreV1");
+    assert!(
+        specta_typescript::Typescript::default()
+            .export(&types, specta_serde::Format)
+            .is_ok()
+    );
+}

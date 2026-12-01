@@ -117,7 +117,7 @@ External types
 - `ipnetwork021` - [ipnetwork](https://docs.rs/ipnetwork) 0.21.x
 - `mac_address1` - [mac_address](https://docs.rs/mac_address) 1.x
 - `bit-vec010` - [bit-vec](https://docs.rs/bit-vec) 0.10.x
-- `bson1` - [bson](https://docs.rs/bson) 1.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
+- `bson1` - [bson](https://docs.rs/bson) 1.x. Its `Bson`, `Document` and `JavaScriptCodeWithScope` differ from 2.x/3.x; using both reports a duplicate-name error.
 - `bson2` - [bson](https://docs.rs/bson) 2.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
 - `bson3` - [bson](https://docs.rs/bson) 3.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
 - `bytes1` - [bytes](https://docs.rs/bytes) 1.x
@@ -126,7 +126,7 @@ External types
 - `bytesize2` - [bytesize](https://docs.rs/bytesize) 2.x
 - `glam034` - [glam](https://docs.rs/glam) 0.34.x
 - `tokio1` - [tokio](https://docs.rs/tokio) 1.x
-- `url1` - [url](https://docs.rs/url) 1.x
+- `url1` - [url](https://docs.rs/url) 1.x. This pulls in `idna` 0.1, which is affected by RUSTSEC-2024-0421; prefer `url2` when possible.
 - `url2` - [url](https://docs.rs/url) 2.x
 - `either1` - [either](https://docs.rs/either) 1.x
 - `error-stack08` - [error-stack](https://docs.rs/error-stack) 0.8.x

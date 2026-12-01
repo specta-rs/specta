@@ -496,26 +496,21 @@ impl_ndt!(
 impl_ndt!(mac_address::MacAddress as str = inline);
 
 // The bson implementation bodies are identical across the supported majors, so
-// they share one macro. These named types have the same wire shape in every
-// major and share one keyed identity: `oid::ObjectId`, `Timestamp`, `Binary`,
-// `Regex`, `JavaScriptCodeWithScope`, `DbPointer`, `Document` and `Bson`.
-// Enabling several majors exports one declaration, supplied by the highest one
-// enabled. A type available in only some majors is added by that major's block.
+// they share one macro. These named types share one keyed identity because their
+// wire shape matches in every major: `oid::ObjectId`, `Timestamp`, `Binary`,
+// `Regex` and `DbPointer`.
+//
+// `Bson`, `Document` and `JavaScriptCodeWithScope` are keyed only across 2.x and
+// 3.x. In bson 1.x a `Bson` value serializes through its extended-document form:
+// `DateTime` becomes a relaxed RFC 3339 string and `Decimal128` becomes
+// `{"$numberDecimalBytes": ...}` when the `decimal128` feature is off, while 2.x
+// and 3.x always use the canonical `{"$date": {"$numberLong": ...}}` and
+// `{"$numberDecimal": ...}` forms. Enabling 1.x alongside 2.x or 3.x therefore
+// registers two declarations for those three names, and using both reports the
+// exporter's duplicate-name error.
 #[cfg(any(feature = "bson1", feature = "bson2", feature = "bson3"))]
-macro_rules! bson_impls {
-    ($bson:ident, $version:literal) => {
-    impl_ndt!(
-        @identity_version $version;
-        $bson::oid::ObjectId as BsonObjectId = named;
-        $bson::Timestamp as BsonTimestamp = named;
-        $bson::Binary as BsonBinary = named;
-        $bson::Regex as BsonRegex = named;
-        $bson::JavaScriptCodeWithScope as BsonJavaScriptCodeWithScope = named;
-        $bson::DbPointer as BsonDbPointer = named;
-        $bson::Document as PrimitiveMap<String, $bson::Bson> = named;
-        $bson::Bson as Bson = named;
-    );
-
+macro_rules! bson_bodies {
+    ($bson:ident) => {
     impl_ndt!(
         $bson::Decimal128 as BsonDecimal128 = inline;
         $bson::DateTime as BsonDateTime = inline;
@@ -778,7 +773,44 @@ macro_rules! bson_impls {
             })
         }
     }
+    };
+}
 
+#[cfg(any(feature = "bson1", feature = "bson2", feature = "bson3"))]
+macro_rules! bson_impls {
+    ($bson:ident, $version:literal, all) => {
+        impl_ndt!(
+            @identity_version $version;
+            $bson::oid::ObjectId as BsonObjectId = named;
+            $bson::Timestamp as BsonTimestamp = named;
+            $bson::Binary as BsonBinary = named;
+            $bson::Regex as BsonRegex = named;
+            $bson::JavaScriptCodeWithScope as BsonJavaScriptCodeWithScope = named;
+            $bson::DbPointer as BsonDbPointer = named;
+            $bson::Document as PrimitiveMap<String, $bson::Bson> = named;
+            $bson::Bson as Bson = named;
+        );
+
+        bson_bodies!($bson);
+    };
+
+    ($bson:ident, $version:literal, basic) => {
+        impl_ndt!(
+            @identity_version $version;
+            $bson::oid::ObjectId as BsonObjectId = named;
+            $bson::Timestamp as BsonTimestamp = named;
+            $bson::Binary as BsonBinary = named;
+            $bson::Regex as BsonRegex = named;
+            $bson::DbPointer as BsonDbPointer = named;
+        );
+
+        impl_ndt!(
+            $bson::JavaScriptCodeWithScope as BsonJavaScriptCodeWithScope = named;
+            $bson::Document as PrimitiveMap<String, $bson::Bson> = named;
+            $bson::Bson as Bson = named;
+        );
+
+        bson_bodies!($bson);
     };
 }
 
@@ -786,14 +818,14 @@ macro_rules! bson_impls {
 #[cfg_attr(docsrs, doc(cfg(feature = "bson1")))]
 const _: () = {
     use bson1 as bson;
-    bson_impls!(bson, 1);
+    bson_impls!(bson, 1, basic);
 };
 
 #[cfg(feature = "bson2")]
 #[cfg_attr(docsrs, doc(cfg(feature = "bson2")))]
 const _: () = {
     use bson2 as bson;
-    bson_impls!(bson, 2);
+    bson_impls!(bson, 2, all);
 
     impl_ndt!(
         bson::Uuid as str = inline;
@@ -804,7 +836,7 @@ const _: () = {
 #[cfg(feature = "bson3")]
 #[cfg_attr(docsrs, doc(cfg(feature = "bson3")))]
 const _: () = {
-    bson_impls!(bson, 3);
+    bson_impls!(bson, 3, all);
 
     impl_ndt!(
         bson::Uuid as str = inline;
@@ -1884,6 +1916,20 @@ mod bson_major_tests {
 
     #[test]
     fn several_majors_export_one_declaration() {
+        let bson_location = |types: &Types| {
+            types
+                .into_unsorted_iter()
+                .find(|ndt| ndt.name == "Bson")
+                .unwrap()
+                .location
+        };
+
+        let v2 = Types::default().register::<bson2::Bson>();
+        let v3 = Types::default().register::<bson::Bson>();
+        let v2_location = bson_location(&v2);
+        let v3_location = bson_location(&v3);
+        assert_ne!(v2_location, v3_location);
+
         let types = Types::default()
             .register::<bson::Bson>()
             .register::<bson2::Bson>();
@@ -1891,8 +1937,29 @@ mod bson_major_tests {
         let declarations = types
             .into_unsorted_iter()
             .filter(|ndt| ndt.ty.is_some() && ndt.name == "Bson")
+            .collect::<Vec<_>>();
+        assert_eq!(declarations.len(), 1);
+        assert_eq!(declarations[0].location, v3_location);
+    }
+}
+
+#[cfg(all(test, feature = "bson1", feature = "bson3"))]
+mod bson1_major_tests {
+    use crate::Types;
+
+    #[test]
+    fn bson1_and_3_keep_separate_declarations() {
+        // bson 1's `Bson`, `Document` and `JavaScriptCodeWithScope` have a
+        // different wire shape, so they do not share the 2.x/3.x key.
+        let types = Types::default()
+            .register::<bson::Bson>()
+            .register::<bson1::Bson>();
+
+        let declarations = types
+            .into_unsorted_iter()
+            .filter(|ndt| ndt.ty.is_some() && ndt.name == "Bson")
             .count();
-        assert_eq!(declarations, 1);
+        assert_eq!(declarations, 2);
     }
 }
 

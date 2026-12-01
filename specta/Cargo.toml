@@ -84,7 +84,7 @@ ipnetwork021 = ["dep:ipnetwork"]
 mac_address1 = ["dep:mac_address"]
 ## [bit-vec](https://docs.rs/bit-vec) 0.10.x
 bit-vec010 = ["dep:bit-vec"]
-## [bson](https://docs.rs/bson) 1.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
+## [bson](https://docs.rs/bson) 1.x. Its `Bson`, `Document` and `JavaScriptCodeWithScope` differ from 2.x/3.x; using both reports a duplicate-name error.
 bson1 = ["dep:bson1", "std"]
 ## [bson](https://docs.rs/bson) 2.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
 bson2 = ["dep:bson2", "std"]
@@ -102,7 +102,7 @@ bytesize2 = ["dep:bytesize"]
 glam034 = ["dep:glam"]
 ## [tokio](https://docs.rs/tokio) 1.x
 tokio1 = ["dep:tokio"]
-## [url](https://docs.rs/url) 1.x
+## [url](https://docs.rs/url) 1.x. This pulls in `idna` 0.1, which is affected by RUSTSEC-2024-0421; prefer `url2` when possible.
 url1 = ["dep:url1", "std"]
 ## [url](https://docs.rs/url) 2.x
 url2 = ["dep:url", "std"]

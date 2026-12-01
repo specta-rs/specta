@@ -384,7 +384,12 @@ impl OpenApi {
         types: &Types,
         format: impl Format,
     ) -> Result<BTreeMap<String, Value>, Error> {
-        crate::transform::components(types, format, self.schema_mode, self.oas_version)
+        let mut components =
+            crate::transform::components(types, format, self.schema_mode, self.oas_version)?;
+        for value in components.values_mut() {
+            sort_json_keys(value);
+        }
+        Ok(components)
     }
 
     /// Add exported schemas to an existing document without replacing any
@@ -421,9 +426,11 @@ impl OpenApi {
     }
 
     /// Export the supplied types to a JSON or YAML string.
+    ///
+    /// Object keys are sorted so the output does not depend on whether a
+    /// dependency enabled `serde_json`'s `preserve_order` feature.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
-        let mut document = self.export_document(types, format)?;
-        sort_json_keys(&mut document);
+        let document = self.export_document(types, format)?;
         match self.output_format {
             OutputFormat::Json => Ok(serde_json::to_string_pretty(&document)?),
             OutputFormat::Yaml => Ok(serde_yaml::to_string(&document)?),
