@@ -3,13 +3,22 @@ use quote::ToTokens;
 use syn::Result;
 use syn::Type;
 
-use crate::derive::attr::parse::{AttrExtract, Attribute};
+use crate::derive::attr::parse::{AttrExtract, Attribute, AttributeValue};
 
 use super::RustCAttr;
+
+/// `#[specta(identity(key = "...", version = N))]`.
+pub(crate) struct IdentityAttr {
+    /// Shared key. Every implementation with this key is one declaration.
+    pub key: String,
+    /// Which implementation provides the declaration. Not part of the identity.
+    pub version: u32,
+}
 
 #[derive(Default)]
 pub(crate) struct ContainerAttr {
     pub r#type: Option<Type>,
+    pub identity: Option<IdentityAttr>,
     pub crate_name: Option<syn::Path>,
     pub inline: bool,
     pub remote: Option<TokenStream>,
@@ -37,6 +46,48 @@ impl ContainerAttr {
 
         if let Some(attr) = attrs.extract("specta", "type") {
             result.r#type = Some(attr.parse_type()?);
+        }
+
+        if let Some(attr) = attrs.extract("specta", "identity") {
+            let value_span = attr.value_span();
+            let Some(AttributeValue::Attribute { attr: fields, span }) = attr.value else {
+                return Err(syn::Error::new(
+                    value_span,
+                    "specta: expected `identity(key = \"\", version = N)`",
+                ));
+            };
+
+            let mut key = None;
+            let mut version = 0;
+            for field in fields {
+                match field.key.to_string().as_str() {
+                    "key" => {
+                        let value = field.parse_string()?;
+                        if value.is_empty() {
+                            return Err(syn::Error::new(
+                                field.value_span(),
+                                "specta: `identity(key = ...)` must not be empty",
+                            ));
+                        }
+                        key = Some(value);
+                    }
+                    "version" => version = field.parse_u32()?,
+                    other => {
+                        return Err(syn::Error::new(
+                            field.key.span(),
+                            format!("specta: unknown `identity` field `{other}`"),
+                        ));
+                    }
+                }
+            }
+
+            let Some(key) = key else {
+                return Err(syn::Error::new(
+                    span,
+                    "specta: `identity` requires `key = \"...\"`",
+                ));
+            };
+            result.identity = Some(IdentityAttr { key, version });
         }
 
         if let Some(attr) = attrs.extract("specta", "inline") {

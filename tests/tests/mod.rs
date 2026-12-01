@@ -17,6 +17,8 @@ mod bound_nested;
 mod builtin_wire_mappings;
 mod core_type_impls;
 mod csharp;
+mod declaration_identity;
+mod duplicate_names;
 mod effect;
 mod errors;
 mod format_consistency;

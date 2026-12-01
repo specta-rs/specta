@@ -162,6 +162,16 @@ impl Attribute {
         }
     }
 
+    pub fn parse_u32(&self) -> Result<u32> {
+        match &self.value {
+            Some(AttributeValue::Lit(Lit::Int(int))) => int.base10_parse(),
+            _ => Err(syn::Error::new(
+                self.value_span(),
+                "specta: expected integer literal",
+            )),
+        }
+    }
+
     pub fn parse_path(&self) -> Result<Path> {
         match &self.value {
             Some(AttributeValue::Path(path)) => Ok(path.clone()),

@@ -113,7 +113,20 @@ impl Exporter for SingleFileExporter {
         let mut declarations = String::new();
         let mut imports = ModuleImports::default();
 
+        // Two declarations with the same Elm name would produce invalid Elm.
+        // Macro twins now get distinct identities, so this is reachable where it
+        // used to merge silently.
+        let mut names = std::collections::HashMap::new();
         for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
+            let name = ndt.name.to_string();
+            let path = if ndt.module_path.is_empty() {
+                ndt.name.to_string()
+            } else {
+                format!("{}::{}", ndt.module_path, ndt.name)
+            };
+            if let Some(first) = names.insert(name.clone(), path.clone()) {
+                return Err(Error::duplicate_type_name(name, first, path));
+            }
             render_declaration(&mut declarations, &mut imports, self, types, &ndt.into())?;
         }
 

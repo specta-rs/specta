@@ -29,6 +29,61 @@ macro_rules! _impl_tuple {
 macro_rules! _impl_ndt {
     () => {};
 
+    // A block of named entries sharing one identity key.
+    //
+    // Used when several majors of a crate map to the same wire shape: the
+    // highest version provides the declaration and the others are references to
+    // it. Only non-generic `named` entries are supported; an entry with its own
+    // parameters, or a block whose shape differs per major, stays unkeyed.
+    (
+        @identity_version $version:literal;
+        $(
+            $head:ident :: $( $tail:ident )::+ as $as_ty:ty = named
+        );+ $(;)?
+    ) => {
+        $(
+            impl Type for $head :: $( $tail )::+ {
+                fn definition(types: &mut Types) -> DataType {
+                    impl_ndt!(@keyed_definition $version [$head :: $( $tail )::+], $as_ty, types)
+                }
+            }
+        )+
+    };
+
+    (@keyed_definition $version:literal [$($ty:tt)*], $as_ty:ty, $types:ident) => {{
+        static __SPECTA_GENERICS: &[$crate::datatype::GenericDefinition] = &[];
+
+        let (__specta_build_ty, __specta_build_reference_ty) =
+            impl_ndt!(@builders false, false [] $as_ty);
+
+        $types.define_instantiation_params(
+            $crate::Identity::Key {
+                key: impl_ndt!(@key $($ty)*),
+                version: $version,
+            },
+            impl_ndt!(@type_name $($ty)*),
+            impl_ndt!(@module_path $($ty)*),
+            __SPECTA_GENERICS,
+            "",
+            ::core::option::Option::None,
+            &[],
+            &[],
+            false,
+            false,
+            false,
+            __specta_build_ty,
+            __specta_build_reference_ty,
+        )
+    }};
+
+    // Marker identity for one `impl Type` block.
+    (@identity [$($label:tt)*]) => {
+        $crate::Identity::Impl {
+            marker: ::core::any::TypeId::of::<__SpectaMarker>(),
+            label: concat!(module_path!(), "::", stringify!($($label)*)),
+        }
+    };
+
     // Multiple types
     (
         $module_path:literal $ty:ident
@@ -266,7 +321,7 @@ macro_rules! _impl_ndt {
             $($bounds)*
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body false stringify!($ty $(< $( $generic ),* >)?), [$( $( $generic ),* )?], [$ty $(< $( $generic ),* >)?], $module_path, $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body false impl_ndt!(@identity [$ty $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$ty $(< $( $generic ),* >)?], $module_path, $inline, $container, $as_ty, types)
             }
         }
     };
@@ -278,7 +333,7 @@ macro_rules! _impl_ndt {
             )?
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body true stringify!($ty $(< $( $generic ),* >)?), [$( $( $generic ),* )?], [$ty $(< $( $generic ),* >)?], $module_path, $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body true impl_ndt!(@identity [$ty $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$ty $(< $( $generic ),* >)?], $module_path, $inline, $container, $as_ty, types)
             }
         }
     };
@@ -288,7 +343,7 @@ macro_rules! _impl_ndt {
             $($bounds)*
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body false stringify!($head::$( $tail )::+ $(< $( $generic ),* >)?), [$( $( $generic ),* )?], [$head :: $( $tail )::+ $(< $( $generic ),* >)?], impl_ndt!(@module_path $head :: $( $tail )::+), $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body false impl_ndt!(@identity [$head::$( $tail )::+ $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$head :: $( $tail )::+ $(< $( $generic ),* >)?], impl_ndt!(@module_path $head :: $( $tail )::+), $inline, $container, $as_ty, types)
             }
         }
     };
@@ -300,7 +355,7 @@ macro_rules! _impl_ndt {
             )?
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body true stringify!($head::$( $tail )::+ $(< $( $generic ),* >)?), [$( $( $generic ),* )?], [$head :: $( $tail )::+ $(< $( $generic ),* >)?], impl_ndt!(@module_path $head :: $( $tail )::+), $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body true impl_ndt!(@identity [$head::$( $tail )::+ $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$head :: $( $tail )::+ $(< $( $generic ),* >)?], impl_ndt!(@module_path $head :: $( $tail )::+), $inline, $container, $as_ty, types)
             }
         }
     };
@@ -313,7 +368,7 @@ macro_rules! _impl_ndt {
             $($bounds)*
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body_const false stringify!($($ty)* $($ty_generics)*), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body_const false impl_ndt!(@identity [$($ty)* $($ty_generics)*]), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
             }
         }
     };
@@ -323,20 +378,27 @@ macro_rules! _impl_ndt {
             $($generic: Type,)*
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body_const true stringify!($($ty)* $($ty_generics)*), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body_const true impl_ndt!(@identity [$($ty)* $($ty_generics)*]), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
             }
         }
     };
 
-    (@definition_body $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
-        impl_ndt!(@definition_body_inner false, $typed_generics $sentinel, [$($generic),*], [$($type_name)*], $module_path, $inline, $container, $as_ty, $types)
+    (@definition_body $typed_generics:tt $identity:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
+        impl_ndt!(@definition_body_inner false, $typed_generics $identity, [$($generic),*], [$($type_name)*], $module_path, $inline, $container, $as_ty, $types)
     }};
-    (@definition_body_const $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
-        impl_ndt!(@definition_body_inner true, $typed_generics $sentinel, [$($generic),*], [$($type_name)*], $module_path, $inline, $container, $as_ty, $types)
+    (@definition_body_const $typed_generics:tt $identity:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
+        impl_ndt!(@definition_body_inner true, $typed_generics $identity, [$($generic),*], [$($type_name)*], $module_path, $inline, $container, $as_ty, $types)
     }};
 
     // Helpers for determining NDT name
-    (@definition_body_inner $has_const_param:literal, $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
+    (@definition_body_inner $has_const_param:literal, $typed_generics:tt $identity:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
+        // One marker per macro expansion. Items in a function body cannot use
+        // the enclosing generics, so a generic type has one marker for all of
+        // its instantiations. Two expansions of a `macro_rules!` that emits an
+        // impl get distinct markers, so their declarations never merge.
+        #[allow(dead_code, non_camel_case_types)]
+        struct __SpectaMarker;
+
         // Shared by every monomorphisation of this `definition`: a static inside
         // a generic function is one item, so a `&'static [GenericDefinition]`
         // costs the instantiation two loads instead of an array, a `Cow` and
@@ -361,7 +423,7 @@ macro_rules! _impl_ndt {
         // instead of a `(Generic, DataType)` array, a `Cow` and an
         // `Option<Deprecated>` and the drop glue of all three.
         $types.define_instantiation_params(
-            $sentinel,
+            $identity,
             impl_ndt!(@type_name $($type_name)*),
             $module_path,
             __SPECTA_GENERICS,
@@ -440,6 +502,19 @@ macro_rules! _impl_ndt {
     };
     (@type_name $name:ident $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)?) => {
         stringify!($name)
+    };
+
+    // Helpers for determining the shared identity key, which is the canonical
+    // Rust path without spaces.
+    (@key $head:ident :: $name:ident) => {
+        concat!(stringify!($head), "::", stringify!($name))
+    };
+    (@key $head:ident :: $next:ident :: $( $tail:ident )::+) => {
+        concat!(
+            stringify!($head),
+            "::",
+            impl_ndt!(@key $next :: $( $tail )::+)
+        )
     };
 
     // Helpers for determining NDT module path

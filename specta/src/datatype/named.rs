@@ -11,6 +11,7 @@ use crate::{
         DataType, Generic, NamedReference, NamedReferenceType, RecursiveInlineFrame,
         RecursiveInlineType, Reference, generic::GenericDefinition, reference::NamedId,
     },
+    types::{Identity, Slot},
 };
 
 /// Resolves any named types created by `func` as inline references.
@@ -86,12 +87,18 @@ impl NamedDataType {
         // clone of another named type. Restore the identity the closure may
         // have used for self-references before inserting.
         ndt.id = id.clone();
-        types.types.insert(id, Some(ndt.clone()));
+        types.types.insert(
+            id,
+            Slot::Done {
+                version: 0,
+                ndt: Box::new(ndt.clone()),
+            },
+        );
         types.len += 1;
         ndt
     }
 
-    /// Initializes a named type using a static sentinel as its identity.
+    /// Initializes a named type for `identity`.
     ///
     /// This is used by `#[derive(Type)]` and the built-in `Type` implementation macros and must be used carefully.
     ///
@@ -101,8 +108,10 @@ impl NamedDataType {
     ///
     /// </div>
     ///
-    /// This registers the canonical [`NamedDataType`] for `sentinel` at most once, then returns a
-    /// use-site [`Reference`]. During first registration, `None` is inserted into [`Types`] before
+    /// The identity is either a marker unique to one `impl Type` or a shared key. Every
+    /// registration of an identity returns a use-site [`Reference`] and registers the canonical
+    /// [`NamedDataType`] at most once per version. A higher version replaces a lower one. During
+    /// first registration, a [`Slot::Building`] placeholder is inserted into [`Types`] before
     /// `build_ndt` runs so recursive named lookups can observe that the type is already being
     /// resolved instead of re-entering `build_ndt` (which would stack overflow).
     ///
@@ -111,8 +120,9 @@ impl NamedDataType {
     /// - When not inlining, this returns [`NamedReferenceType::Reference`] with
     ///   `instantiation_generics` as the concrete generic arguments for this use site.
     /// - When inlining, this calls `build_ty` and returns [`NamedReferenceType::Inline`] containing
-    ///   the resulting datatype.
-    /// - If inline expansion recursively reaches the same sentinel, generic arguments, and
+    ///   the resulting datatype. The inline shape always comes from the implementation that was
+    ///   called, even if another version provides the declaration.
+    /// - If inline expansion recursively reaches the same identity, generic arguments, and
     ///   supplemental generic identities, this returns [`NamedReferenceType::Recursive`] so
     ///   exporters can avoid infinite expansion.
     ///
@@ -137,7 +147,7 @@ impl NamedDataType {
     #[doc(hidden)]
     #[track_caller]
     pub fn init_with_sentinel(
-        sentinel: &'static str,
+        identity: Identity,
         instantiation_generics: &[(Generic, DataType)],
         instantiation_generic_identities: &[&'static str],
         has_const_param: bool,
@@ -148,7 +158,7 @@ impl NamedDataType {
         build_ty: fn(&mut Types) -> DataType,
     ) -> Reference {
         Self::init(
-            sentinel,
+            identity,
             instantiation_generics.to_vec(),
             instantiation_generic_identities,
             has_const_param,
@@ -174,7 +184,7 @@ impl NamedDataType {
     /// which `#[track_caller]` cannot see through.
     #[track_caller]
     pub(crate) fn init(
-        sentinel: &'static str,
+        identity: Identity,
         instantiation_generics: Vec<(Generic, DataType)>,
         instantiation_generic_identities: &[&'static str],
         has_const_param: bool,
@@ -186,24 +196,31 @@ impl NamedDataType {
         mut build_ty: fn(&mut Types) -> DataType,
     ) -> Reference {
         types.set_generic_substitution_cursor(generic_substitution_base);
-        let id = NamedId::Static(sentinel);
+        let id = identity.id();
+        let version = identity.version();
         let caller_inline = types.should_inline;
         let mut inline = caller_inline || passthrough;
 
-        // If we have never encountered this type, register it to type map.
-        //
-        // A single `entry` probe both answers "is this type known?" and installs
-        // the in-progress placeholder, which keeps the common repeat use site to
-        // one hash lookup instead of a `contains_key` followed by an `insert`.
-        let vacant = match types.types.entry(id.clone()) {
-            std::collections::hash_map::Entry::Occupied(_) => false,
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(None);
+        // Register the in-progress placeholder unless an equal or higher
+        // version is already known. A higher version replaces even a completed
+        // definition: references already point at the key, so they resolve to
+        // whichever definition ends up in the slot.
+        let build = match types.types.get(&id) {
+            None => {
+                types.types.insert(id.clone(), Slot::Building { version });
                 true
             }
+            Some(existing) if version > existing.version() => {
+                if existing.is_done() {
+                    types.len -= 1;
+                }
+                types.types.insert(id.clone(), Slot::Building { version });
+                true
+            }
+            Some(_) => false,
         };
 
-        if vacant {
+        if build {
             let mut ndt = NamedDataType {
                 id: id.clone(),
                 location,
@@ -223,14 +240,19 @@ impl NamedDataType {
             types.should_inline = prev_inline;
             types.has_const_params = prev_has_const_params;
             if let Err(payload) = result {
-                if types.types.contains_key(&id) {
+                // A nested build may have replaced this slot with its own, and
+                // it owns that entry now.
+                if matches!(
+                    types.types.get(&id),
+                    Some(Slot::Building { version: owner }) if *owner == version
+                ) {
                     types.types.remove(&id);
                 }
                 panic::resume_unwind(payload);
             };
             // `build_ndt` receives the whole value and may have replaced it
             // with a clone of another type. The key is already registered as
-            // this sentinel's identity, so the stored value must match it.
+            // this declaration's identity, so the stored value must match it.
             ndt.id = id.clone();
 
             // Patch legacy Tauri channels, but preserve explicit opaque definitions.
@@ -245,16 +267,22 @@ impl NamedDataType {
                 }
             }
 
-            // `build_ndt` may already have completed this entry, for example by
-            // merging a collection that contains it through `Types::extend`.
-            // Only count the entry when the placeholder we installed is still a
-            // placeholder, otherwise `Types::len` would report more entries than
-            // the map holds.
-            let already_complete = types
-                .types
-                .insert(id.clone(), Some(ndt))
-                .is_some_and(|slot| slot.is_some());
-            types.len += usize::from(!already_complete);
+            // A nested build of a higher version may have replaced this slot,
+            // and `Types::extend` may have completed it, in which case this
+            // result is superseded and dropped.
+            if matches!(
+                types.types.get(&id),
+                Some(Slot::Building { version: owner }) if *owner == version
+            ) {
+                types.types.insert(
+                    id.clone(),
+                    Slot::Done {
+                        version,
+                        ndt: Box::new(ndt),
+                    },
+                );
+                types.len += 1;
+            }
 
             // We patch the Tauri `Type` implementation.
             if is_tauri_type {
@@ -429,27 +457,32 @@ fn file_path_to_module_path(file_path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::file_path_to_module_path;
-    use crate::Types;
     use crate::datatype::DataType;
+    use crate::{Identity, Types};
 
     #[test]
-    fn duplicate_sentinel_reuses_the_first_definition() {
+    fn duplicate_identity_reuses_the_first_definition() {
         fn first(_: &mut Types, ndt: &mut super::NamedDataType) {
             ndt.name = std::borrow::Cow::Borrowed("Dup");
             ndt.module_path = std::borrow::Cow::Borrowed("test");
         }
 
         fn duplicate(_: &mut Types, _: &mut super::NamedDataType) {
-            panic!("a duplicate sentinel must not rebuild the definition");
+            panic!("a duplicate identity must not rebuild the definition");
         }
 
         fn inline(_: &mut Types) -> DataType {
             unreachable!("inline definitions are not built for a non-inline type")
         }
 
+        let identity = Identity::Key {
+            key: "test::Dup",
+            version: 0,
+        };
+
         let mut types = Types::default();
         super::NamedDataType::init_with_sentinel(
-            "test::Dup",
+            identity.clone(),
             &[],
             &[],
             false,
@@ -459,11 +492,11 @@ mod tests {
             first,
             inline,
         );
-        // The second registration has the same sentinel but a different builder.
+        // The second registration has the same identity but a different builder.
         // It must reuse the first definition instead of exporting another type
         // with the same name.
         super::NamedDataType::init_with_sentinel(
-            "test::Dup",
+            identity,
             &[],
             &[],
             false,
@@ -490,7 +523,10 @@ mod tests {
             static OTHER: RefCell<Types> = RefCell::new(Types::default());
         }
 
-        const SENTINEL: &str = "test::ExtendDuringResolution";
+        let identity = Identity::Key {
+            key: "test::ExtendDuringResolution",
+            version: 0,
+        };
 
         fn metadata(ndt: &mut super::NamedDataType) {
             ndt.name = std::borrow::Cow::Borrowed("ExtendDuringResolution");
@@ -515,7 +551,7 @@ mod tests {
 
         OTHER.with(|other| {
             super::NamedDataType::init_with_sentinel(
-                SENTINEL,
+                identity.clone(),
                 &[],
                 &[],
                 false,
@@ -529,7 +565,7 @@ mod tests {
 
         let mut types = Types::default();
         super::NamedDataType::init_with_sentinel(
-            SENTINEL,
+            identity,
             &[],
             &[],
             false,

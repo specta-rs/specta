@@ -132,43 +132,17 @@ fn generic_type_and_const_args(
 }
 
 /// The derive's entry point.
-///
-/// `proc_macro`-typed because the declaration's source position, which gives a
-/// type its identity suffix, is only readable through [`proc_macro::Span`].
 pub(crate) fn expand(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    let source_suffix = source_position_suffix(&input);
-    expand_tokens(input.into(), &source_suffix)
+    expand_tokens(input.into())
         .unwrap_or_else(|err| err.into_compile_error())
         .into()
-}
-
-/// Builds an identifier suffix unique to this declaration's source position.
-///
-/// `module_path!()` does not distinguish declarations in separate function or
-/// block scopes, so its result is not a unique type identity on its own. This
-/// hashes the declaration's file, line and column instead; the derive appends it
-/// to the sentinel and diagnostics strip it back off.
-fn source_position_suffix(input: &proc_macro::TokenStream) -> String {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-
-    let span = input
-        .clone()
-        .into_iter()
-        .next()
-        .map_or_else(proc_macro::Span::call_site, |token| token.span());
-    let mut hasher = DefaultHasher::new();
-    span.file().hash(&mut hasher);
-    span.line().hash(&mut hasher);
-    span.column().hash(&mut hasher);
-
-    format!("{:x}", hasher.finish())
 }
 
 /// Lowers one `#[derive(Type)]` input to the tokens it expands to.
 ///
 /// Split from [`expand`] so the expansion works on `proc_macro2` tokens, which
 /// the `proc_macro` entry point only converts at its boundary.
-fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenStream> {
+fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     let parsed = parse2::<DeriveInput>(input)?;
     let DeriveInput {
         ident: raw_ident,
@@ -214,6 +188,30 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
 
         (crate_ref, names, ident, name)
     };
+    // A declaration is identified by the `TypeId` of a marker declared inside
+    // `fn definition`, unless it opts into a shared key. The marker is an item
+    // in the function body, so a generic type has one marker for all of its
+    // instantiations and each macro expansion has its own.
+    let identity_item = if container_attrs.identity.is_none() {
+        quote! {
+            #[allow(dead_code, non_camel_case_types)]
+            struct __SpectaMarker;
+        }
+    } else {
+        TokenStream::new()
+    };
+    let identity = match &container_attrs.identity {
+        Some(identity) => {
+            let key = &identity.key;
+            let version = identity.version;
+            quote!(#crate_ref::Identity::Key { key: #key, version: #version })
+        }
+        None => quote!(#crate_ref::Identity::Impl {
+            marker: ::core::any::TypeId::of::<__SpectaMarker>(),
+            label: concat!(module_path!(), "::", stringify!(#raw_ident)),
+        }),
+    };
+
     let dt = &names.dt;
     let types = &names.types;
     let ty_trait = &names.ty;
@@ -815,24 +813,6 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
             (build_fn.clone(), build_fn.clone())
         };
 
-        // The sentinel is only ever read as an argument, and `init_with_sentinel`
-        // takes a `&'static str`, so the `concat!` is passed straight through
-        // instead of being materialised into a `static` item and then read back.
-        //
-        // `module_path!()` does not distinguish declarations in separate function
-        // or block scopes, so it is not a unique identity on its own: two local
-        // structs named `Local` in one module would share one sentinel and the
-        // second registration would quietly reuse the first definition. The
-        // suffix hashes the declaration's file, line and column, which Rust
-        // itself treats as distinct. It is stripped from diagnostics.
-        let sentinel = quote!(concat!(
-            module_path!(),
-            "::",
-            stringify!(#raw_ident),
-            "#",
-            #source_suffix
-        ));
-
         // A container that resolved no generic parameter leaves the substitution
         // bookkeeping in `definition` dead: nothing is resolved into the enclosing
         // scope and the cursor cannot move. Without a const parameter and without
@@ -845,7 +825,7 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
                 let deprecated_arg = deprecated_arg();
                 quote! {
                     types.define_named(
-                        #sentinel,
+                        #identity,
                         #name,
                         module_path!(),
                         #docs,
@@ -881,7 +861,7 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
 
                 quote! {
                     #dt::NamedDataType::init_with_sentinel(
-                        #sentinel,
+                        #identity,
                         &[],
                         &[],
                         #has_const_param,
@@ -920,7 +900,7 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
                             let __declaration_generics = #generics_value;
 
                             types.define_instantiation_params_owned(
-                                #sentinel,
+                                #identity,
                                 #name,
                                 module_path!(),
                                 __declaration_generics,
@@ -976,7 +956,7 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
                             #deprecated_static
 
                             types.define_instantiation_params(
-                                #sentinel,
+                                #identity,
                                 #name,
                                 module_path!(),
                                 #generics,
@@ -1023,6 +1003,7 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
                     #cow_import
                     #imports
 
+                    #identity_item
                     #build_placeholders
 
                     #build_fns

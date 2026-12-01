@@ -372,7 +372,9 @@ impl OpenApi {
         }
         document.insert("paths".to_string(), paths);
         document.insert("components".to_string(), Value::Object(components));
-        Ok(Value::Object(document))
+        let mut document = Value::Object(document);
+        sort_json_keys(&mut document);
+        Ok(document)
     }
 
     /// Export only the reusable schema components for merging into an
@@ -420,7 +422,8 @@ impl OpenApi {
 
     /// Export the supplied types to a JSON or YAML string.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
-        let document = self.export_document(types, format)?;
+        let mut document = self.export_document(types, format)?;
+        sort_json_keys(&mut document);
         match self.output_format {
             OutputFormat::Json => Ok(serde_json::to_string_pretty(&document)?),
             OutputFormat::Yaml => Ok(serde_yaml::to_string(&document)?),
@@ -446,5 +449,20 @@ impl OpenApi {
             path: path.to_path_buf(),
             source,
         })
+    }
+}
+
+/// Sorts JSON object keys recursively so output does not depend on whether a
+/// dependency enabled `serde_json`'s `preserve_order` feature.
+fn sort_json_keys(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => values.iter_mut().for_each(sort_json_keys),
+        serde_json::Value::Object(map) => {
+            map.values_mut().for_each(sort_json_keys);
+            let mut entries = std::mem::take(map).into_iter().collect::<Vec<_>>();
+            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            map.extend(entries);
+        }
+        _ => {}
     }
 }
