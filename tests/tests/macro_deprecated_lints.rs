@@ -77,6 +77,37 @@ struct UsesDeprecated {
     old: OldStruct,
 }
 
+#[derive(Type)]
+#[specta(collect = false)]
+#[allow(deprecated, reason = "migrating off OldStruct")]
+struct AllowsWithReason {
+    old: OldStruct,
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+#[expect(deprecated)]
+struct ExpectsDeprecated {
+    old: OldStruct,
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct FieldAllows {
+    #[allow(deprecated)]
+    old: OldStruct,
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+enum VariantFieldAllows {
+    Newtype(#[allow(deprecated)] OldStruct),
+    Named {
+        #[expect(deprecated)]
+        old: OldStruct,
+    },
+}
+
 #[test]
 #[allow(deprecated)]
 fn deprecated_items_derive_without_warnings() {
@@ -90,5 +121,9 @@ fn deprecated_items_derive_without_warnings() {
         .register::<OldEnum<String>>()
         .register::<Members>()
         .register::<Fields>()
-        .register::<UsesDeprecated>();
+        .register::<UsesDeprecated>()
+        .register::<AllowsWithReason>()
+        .register::<ExpectsDeprecated>()
+        .register::<FieldAllows>()
+        .register::<VariantFieldAllows>();
 }

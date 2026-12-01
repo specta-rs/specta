@@ -1041,24 +1041,35 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
 }
 
 /// Whether the derived items allow `deprecated`, which the user cannot do for
-/// them. Like serde's derive, that is when the container or one of its variants
-/// is `#[deprecated]` or `#[allow(deprecated)]`, so a deprecated path the user
-/// names elsewhere (e.g. `#[specta(type = ...)]`) still warns.
+/// them. Like serde's derive, that is when the container, one of its variants
+/// or one of its fields is `#[deprecated]` or allows `deprecated` (with
+/// `allow` or `expect`), so a deprecated path the user names elsewhere (e.g.
+/// `#[specta(type = ...)]`) still warns.
 fn allows_deprecated(input: &DeriveInput) -> bool {
-    let variant_attrs = match &input.data {
-        Data::Enum(data) => Some(&data.variants),
-        _ => None,
+    fn fields(fields: &syn::Fields) -> impl Iterator<Item = &syn::Attribute> {
+        fields.iter().flat_map(|field| &field.attrs)
     }
-    .into_iter()
-    .flatten()
-    .flat_map(|variant| &variant.attrs);
+    let members: Vec<&syn::Attribute> = match &input.data {
+        Data::Struct(data) => fields(&data.fields).collect(),
+        Data::Enum(data) => data
+            .variants
+            .iter()
+            .flat_map(|variant| variant.attrs.iter().chain(fields(&variant.fields)))
+            .collect(),
+        Data::Union(data) => data
+            .fields
+            .named
+            .iter()
+            .flat_map(|field| &field.attrs)
+            .collect(),
+    };
 
-    input.attrs.iter().chain(variant_attrs).any(|attr| {
+    input.attrs.iter().chain(members).any(|attr| {
         attr.path().is_ident("deprecated")
-            || attr.path().is_ident("allow")
+            || (attr.path().is_ident("allow") || attr.path().is_ident("expect"))
                 && attr
-                    .parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
-                    .is_ok_and(|lints| lints.iter().any(|lint| lint.is_ident("deprecated")))
+                    .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+                    .is_ok_and(|lints| lints.iter().any(|lint| lint.path().is_ident("deprecated")))
     })
 }
 
