@@ -11,6 +11,7 @@ use specta::{
 };
 
 use crate::error::Error;
+use crate::recursion::Recursion;
 use crate::swift::{GenericStyle, Swift};
 
 fn string_literal_raw_value(dt: &DataType) -> Option<&str> {
@@ -897,12 +898,14 @@ pub fn needs_json_value(swift: &Swift, format: Option<&dyn Format>, types: &Type
 }
 
 /// Export a single type to Swift.
-pub fn export_type(
+pub(crate) fn export_type(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
     ndt: &specta::datatype::NamedDataType,
+    recursion: &Recursion,
 ) -> Result<String, Error> {
+    let owner = Owner { ndt, recursion };
     // A named tuple definition (e.g. produced by specta-serde when
     // `#[serde(skip)]` reduces a tuple struct to one live field) renders
     // exactly like a tuple struct with the same elements.
@@ -952,14 +955,14 @@ pub fn export_type(
             let shape = struct_wire_shape(s, tuple_as_struct.is_some());
             let body = match &shape {
                 StructWireShape::Keyed => {
-                    struct_to_swift(swift, format, types, s, generic_scope.clone(), Some(ndt))?
+                    struct_to_swift(swift, format, types, s, generic_scope.clone(), Some(owner))?
                 }
                 StructWireShape::Unit => unit_struct_body(&name),
                 StructWireShape::Newtype(field) => newtype_struct_body(
                     swift,
                     format,
                     types,
-                    ndt,
+                    owner,
                     &name,
                     field,
                     generic_scope.clone(),
@@ -968,7 +971,7 @@ pub fn export_type(
                     swift,
                     format,
                     types,
-                    ndt,
+                    owner,
                     &name,
                     fields,
                     generic_scope.clone(),
@@ -1069,7 +1072,7 @@ pub fn export_type(
                 name, generics, protocol_part, generic_where
             ));
             let mut enum_body =
-                enum_to_swift(swift, format, types, e, generic_scope.clone(), Some(ndt))?;
+                enum_to_swift(swift, format, types, e, generic_scope.clone(), Some(owner))?;
             // The catch-all only makes sense where a custom `Codable` reads the
             // tag; an enum Swift decodes by synthesis has no codec to extend.
             if enum_has_unknown_case(swift, format, e) {
@@ -1423,101 +1426,6 @@ fn fields_contain_generic_reference(fields: &Fields) -> bool {
     }
 }
 
-/// Searches whether a value stores a `target` inline, directly or through the
-/// named types it holds. Swift rejects such a value type unless something on
-/// the cycle is `indirect`.
-///
-/// Arrays and dictionaries keep their elements on the heap, so they end the
-/// search. A generic argument is assumed to be stored. `target` must be borrowed
-/// from `types`, as named types are compared by address.
-struct InlineSearch<'a> {
-    types: &'a Types,
-    target: &'a NamedDataType,
-    /// Whether to search through named enums. Every cycle through one is
-    /// already broken by that enum's `indirect` case.
-    through_enums: bool,
-    visited: Vec<&'a NamedDataType>,
-}
-
-impl<'a> InlineSearch<'a> {
-    /// Whether the associated value of a case of the enum `target` contains
-    /// `target`, so the case must be `indirect`.
-    fn case_is_indirect(types: &'a Types, target: &'a NamedDataType, fields: &'a Fields) -> bool {
-        Self {
-            types,
-            target,
-            through_enums: true,
-            visited: Vec::new(),
-        }
-        .fields(fields)
-    }
-
-    /// Whether a stored property of the struct `target` contains `target`
-    /// through structs alone, so it must be stored behind `@Indirect`.
-    fn property_is_indirect(types: &'a Types, target: &'a NamedDataType, field: &'a Field) -> bool {
-        let mut search = Self {
-            types,
-            target,
-            through_enums: false,
-            visited: Vec::new(),
-        };
-        field.ty.as_ref().is_some_and(|ty| search.ty(ty))
-    }
-
-    fn fields(&mut self, fields: &'a Fields) -> bool {
-        match fields {
-            Fields::Unit => false,
-            Fields::Unnamed(unnamed) => unnamed.fields.iter().any(|field| self.field(field)),
-            Fields::Named(named) => named.fields.iter().any(|(_, field)| self.field(field)),
-        }
-    }
-
-    fn field(&mut self, field: &'a Field) -> bool {
-        field.ty.as_ref().is_some_and(|ty| self.ty(ty))
-    }
-
-    fn ty(&mut self, ty: &'a DataType) -> bool {
-        match ty {
-            DataType::Primitive(_)
-            | DataType::Generic(_)
-            | DataType::List(_)
-            | DataType::Map(_)
-            | DataType::Reference(Reference::Opaque(_)) => false,
-            DataType::Nullable(inner) => self.ty(inner),
-            DataType::Struct(strct) => self.fields(&strct.fields),
-            DataType::Enum(enm) => enm
-                .variants
-                .iter()
-                .any(|(_, variant)| self.fields(&variant.fields)),
-            DataType::Tuple(tuple) => tuple.elements.iter().any(|element| self.ty(element)),
-            DataType::Intersection(elements) => elements.iter().any(|element| self.ty(element)),
-            DataType::Reference(Reference::Named(reference)) => {
-                let Some(ndt) = self.types.get(reference) else {
-                    return false;
-                };
-                if std::ptr::eq(ndt, self.target) {
-                    return true;
-                }
-                // `reference_to_swift` renders `Vec` as an array.
-                if ndt.name == "Vec"
-                    || (!self.through_enums && matches!(ndt.ty, Some(DataType::Enum(_))))
-                    || self.visited.iter().any(|seen| std::ptr::eq(*seen, ndt))
-                {
-                    return false;
-                }
-                self.visited.push(ndt);
-                let stored = match &reference.inner {
-                    NamedReferenceType::Inline { dt, .. } => return self.ty(dt),
-                    NamedReferenceType::Reference { generics, .. } => generics.as_slice(),
-                    NamedReferenceType::Recursive(_) => &[],
-                };
-                stored.iter().any(|(_, generic)| self.ty(generic))
-                    || ndt.ty.as_ref().is_some_and(|ty| self.ty(ty))
-            }
-        }
-    }
-}
-
 fn contains_recursive_reference(dt: &DataType) -> bool {
     match dt {
         DataType::Primitive(_)
@@ -1669,7 +1577,7 @@ fn struct_to_swift(
     types: &Types,
     s: &specta::datatype::Struct,
     generic_scope: Vec<Generic>,
-    owner: Option<&NamedDataType>,
+    owner: Option<Owner<'_>>,
 ) -> Result<String, Error> {
     match &s.fields {
         specta::datatype::Fields::Unit => Ok("Void".to_string()),
@@ -1728,7 +1636,7 @@ fn struct_to_swift(
                 return Ok("    public init() {}\n".to_string());
             }
 
-            let in_deprecated = owner.is_some_and(|owner| owner.deprecated.is_some());
+            let in_deprecated = owner.is_some_and(|owner| owner.ndt.deprecated.is_some());
             let mut result = String::new();
             for field in &live {
                 push_field_metadata(
@@ -1738,7 +1646,7 @@ fn struct_to_swift(
                 );
                 result.push_str(&format!(
                     "    {} {}: {}\n",
-                    property_declaration(types, owner, field.field),
+                    property_declaration(owner, field.index),
                     field.property,
                     field.property_type
                 ));
@@ -1829,37 +1737,41 @@ fn struct_to_swift(
     }
 }
 
-/// How a struct declares a stored property. One that contains its own struct
-/// is stored behind the generated `@Indirect` wrapper, as a Swift value type
-/// cannot contain itself.
-fn property_declaration(
-    types: &Types,
-    owner: Option<&NamedDataType>,
-    field: &Field,
-) -> &'static str {
+/// A named type being declared, with the export's recursion analysis.
+#[derive(Clone, Copy)]
+pub(crate) struct Owner<'a> {
+    pub(crate) ndt: &'a NamedDataType,
+    pub(crate) recursion: &'a Recursion,
+}
+
+/// How a struct declares the stored property at the declared `index`. One
+/// that closes a cycle of structs is stored behind the generated `@Indirect`
+/// wrapper, as a Swift value type cannot contain itself.
+fn property_declaration(owner: Option<Owner<'_>>, index: usize) -> &'static str {
     match owner {
-        Some(owner) if InlineSearch::property_is_indirect(types, owner, field) => {
+        Some(owner) if owner.recursion.is_boxed_field(owner.ndt, index) => {
             "@Indirect public private(set) var"
         }
         _ => "public let",
     }
 }
 
-/// Whether any exported struct stores a property behind `@Indirect`, and so
-/// needs the helper injected alongside it.
-pub fn needs_indirect(types: &Types) -> bool {
-    types.into_sorted_iter().any(|ndt| {
-        let fields = match &ndt.ty {
-            Some(DataType::Struct(strct)) => &strct.fields,
-            _ => return false,
-        };
-        let mut fields: Box<dyn Iterator<Item = &Field>> = match fields {
-            Fields::Unit => return false,
-            Fields::Unnamed(unnamed) => Box::new(unnamed.fields.iter()),
-            Fields::Named(named) => Box::new(named.fields.iter().map(|(_, field)| field)),
-        };
-        fields.any(|field| InlineSearch::property_is_indirect(types, ndt, field))
-    })
+/// The fields of a struct or variant, in declaration order.
+pub(crate) fn fields_iter(fields: &Fields) -> impl Iterator<Item = &Field> {
+    let (unnamed, named) = match fields {
+        Fields::Unit => (None, None),
+        Fields::Unnamed(fields) => (Some(fields.fields.iter()), None),
+        Fields::Named(fields) => (None, Some(fields.fields.iter().map(|(_, field)| field))),
+    };
+    unnamed
+        .into_iter()
+        .flatten()
+        .chain(named.into_iter().flatten())
+}
+
+/// Whether a reference to `ndt` renders as a Swift array.
+pub(crate) fn renders_as_array(ndt: &NamedDataType) -> bool {
+    ndt.name == "Vec" && ndt.module_path == "std::vec"
 }
 
 /// A live named field of a keyed struct, with the names and types its generated
@@ -1871,6 +1783,8 @@ struct KeyedField<'a> {
     wire_key: &'a str,
     /// The declared field, which carries the optionality flags.
     field: &'a Field,
+    /// The field's declared position.
+    index: usize,
     /// The rendered Swift property type, including any `?`.
     property_type: String,
     /// The rendered type handed to `decode`/`decodeIfPresent`: the field's
@@ -1925,7 +1839,7 @@ fn keyed_fields<'a>(
     generic_scope: &[Generic],
 ) -> Result<Vec<KeyedField<'a>>, Error> {
     let mut out = Vec::new();
-    for (name, field) in &fields.fields {
+    for (index, (name, field)) in fields.fields.iter().enumerate() {
         // A skipped field (`ty: None`) never reaches the wire.
         let Some(original) = field.ty.as_ref() else {
             continue;
@@ -1952,6 +1866,7 @@ fn keyed_fields<'a>(
             property: swift.naming.convert_field(name.as_ref()),
             wire_key: name.as_ref(),
             field,
+            index,
             property_type,
             decode_type,
             defaulted: container_default || field.attributes.contains_key("serde:field:default"),
@@ -2011,6 +1926,8 @@ struct WireElement<'a> {
     property: String,
     /// The declared field, which carries the element's optionality.
     field: &'a Field,
+    /// The field's declared position.
+    index: usize,
     /// The element's datatype with any `Nullable` unwrapped, so the property
     /// type and the container `decode` call agree on optionality.
     ty: &'a DataType,
@@ -2059,6 +1976,7 @@ fn wire_elements<'a>(
                 format!("field{index}")
             },
             field,
+            index: *index,
             ty,
             nullable: matches!(field.ty.as_ref(), Some(DataType::Nullable(_))),
             omittable: field
@@ -2159,7 +2077,7 @@ fn newtype_struct_body(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
-    owner: &NamedDataType,
+    owner: Owner<'_>,
     struct_name: &str,
     field: &Field,
     generic_scope: Vec<Generic>,
@@ -2184,7 +2102,7 @@ fn newtype_struct_body(
     let property_type = datatype_to_swift(swift, format, types, original, generic_scope.clone())?;
     let decode_type = element_decode_type(swift, format, types, &element, generic_scope)?;
 
-    let in_deprecated = owner.deprecated.is_some();
+    let in_deprecated = owner.ndt.deprecated.is_some();
     let silence = silence_deprecations(field_needs_silence(types, field, in_deprecated));
     let mut body = String::new();
     push_field_metadata(
@@ -2194,7 +2112,7 @@ fn newtype_struct_body(
     );
     body.push_str(&format!(
         "    {} value: {property_type}\n\n",
-        property_declaration(types, Some(owner), field)
+        property_declaration(Some(owner), 0)
     ));
     body.push_str(&format!(
         "{silence}    public init(value: {property_type}) {{\n        self.value = value\n    }}\n\n"
@@ -2224,13 +2142,13 @@ fn sequence_struct_body(
     swift: &Swift,
     format: Option<&dyn Format>,
     types: &Types,
-    owner: &NamedDataType,
+    owner: Owner<'_>,
     struct_name: &str,
     fields: &[(usize, &Field)],
     generic_scope: Vec<Generic>,
 ) -> Result<String, Error> {
     let elements = wire_elements(struct_name, fields, false)?;
-    let in_deprecated = owner.deprecated.is_some();
+    let in_deprecated = owner.ndt.deprecated.is_some();
     let silence = silence_deprecations(
         elements
             .iter()
@@ -2250,7 +2168,7 @@ fn sequence_struct_body(
         );
         body.push_str(&format!(
             "    {} {}: {property_type}\n",
-            property_declaration(types, Some(owner), element.field),
+            property_declaration(Some(owner), element.index),
             element.property
         ));
         parameters.push(format!("{}: {property_type}", element.property));
@@ -2377,9 +2295,9 @@ fn enum_to_swift(
     types: &Types,
     e: &specta::datatype::Enum,
     generic_scope: Vec<Generic>,
-    named: Option<&NamedDataType>,
+    named: Option<Owner<'_>>,
 ) -> Result<String, Error> {
-    let enum_name = named.map(|ndt| swift.naming.convert(&ndt.name));
+    let enum_name = named.map(|owner| swift.naming.convert(&owner.ndt.name));
     let enum_name = enum_name.as_deref();
     // An inline enum with no variants is uninhabited, which Swift names `Never`. A named
     // one is declared as an empty enum by the caller instead, but this path only builds
@@ -2410,14 +2328,18 @@ fn enum_to_swift(
             .convert_enum_case(original_variant_name.as_ref());
         // A unit case never reaches this keyword, as it has no associated value.
         let case = match named {
-            Some(ndt) if InlineSearch::case_is_indirect(types, ndt, &variant.fields) => {
+            Some(owner)
+                if owner
+                    .recursion
+                    .is_indirect_case(owner.ndt, original_variant_name) =>
+            {
                 "indirect case"
             }
             _ => "case",
         };
 
         // Every live variant renders exactly one `case` below.
-        if let Some(ndt) = named {
+        if let Some(Owner { ndt, .. }) = named {
             push_docs(&mut result, "    ", &variant_docs(variant));
             push_deprecated(
                 &mut result,
@@ -2734,7 +2656,7 @@ fn reference_to_swift(
                 return Ok("String".to_string());
             }
 
-            if ndt.name.as_ref() == "Vec"
+            if renders_as_array(ndt)
                 && let [(_, element)] = generics
             {
                 let element =

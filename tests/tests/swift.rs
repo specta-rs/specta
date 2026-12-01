@@ -3433,6 +3433,77 @@ struct RecursiveB {
     a: RecursiveA,
 }
 
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveWrap<T> {
+    v: Option<T>,
+}
+
+/// Two instantiations of one generic type, only one of which leads back. Each
+/// test enum has a struct variant so the raw format generates its codec too.
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum RecursiveGenericEnum {
+    A(
+        RecursiveWrap<String>,
+        RecursiveWrap<Box<RecursiveGenericEnum>>,
+    ),
+    B,
+    C {
+        x: u32,
+    },
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveViaWrap {
+    a: RecursiveWrap<u32>,
+    b: RecursiveWrap<RecursiveViaEnum>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum RecursiveViaEnum {
+    A(Box<RecursiveViaWrap>),
+    B,
+    C { x: u32 },
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum RecursiveEither<L, R> {
+    Left(L),
+    Right(R),
+    Both { l: L, r: R },
+}
+
+/// A struct that recurses through a generic enum, which cannot be `indirect`
+/// for one instantiation, so the struct's property is boxed.
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveThroughEither {
+    next: Option<Box<RecursiveEither<RecursiveThroughEither, u32>>>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveThroughResult {
+    r: Option<Box<Result<RecursiveThroughResult, String>>>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveGenVec<T> {
+    v: Vec<T>,
+}
+
+/// `RecursiveGenVec` keeps its elements in an array, so nothing is boxed.
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveUsesGenVec {
+    w: RecursiveGenVec<RecursiveUsesGenVec>,
+}
+
 /// An associated value that recursively contains its enum must be `indirect`,
 /// whether it holds the enum directly, through its `…Data` wrapper struct or
 /// through another named type. Heap-backed collections need no `indirect`.
@@ -3502,13 +3573,59 @@ fn swift_recursive_types_round_trip() {
         "RecursiveA(b: RecursiveB(a: RecursiveA(b: nil)))",
     )];
 
+    let generic = [(
+        "generic",
+        RecursiveGenericEnum::A(
+            RecursiveWrap { v: None },
+            RecursiveWrap {
+                v: Some(Box::new(RecursiveGenericEnum::B)),
+            },
+        ),
+        "RecursiveGenericEnum.a(RecursiveWrap(v: nil), RecursiveWrap(v: .b))",
+    )];
+    let via = [(
+        "via",
+        RecursiveViaEnum::A(Box::new(RecursiveViaWrap {
+            a: RecursiveWrap { v: Some(1) },
+            b: RecursiveWrap {
+                v: Some(RecursiveViaEnum::B),
+            },
+        })),
+        "RecursiveViaEnum.a(RecursiveViaWrap(a: RecursiveWrap(v: 1), b: RecursiveWrap(v: .b)))",
+    )];
+    let either = [(
+        "either",
+        RecursiveThroughEither {
+            next: Some(Box::new(RecursiveEither::Left(RecursiveThroughEither {
+                next: Some(Box::new(RecursiveEither::Right(1))),
+            }))),
+        },
+        "RecursiveThroughEither(next: .left(RecursiveThroughEither(next: .right(1))))",
+    )];
+    let gen_vec = [(
+        "gen vec",
+        RecursiveUsesGenVec {
+            w: RecursiveGenVec {
+                v: vec![RecursiveUsesGenVec {
+                    w: RecursiveGenVec { v: vec![] },
+                }],
+            },
+        },
+        "RecursiveUsesGenVec(w: RecursiveGenVec(v: [RecursiveUsesGenVec(w: RecursiveGenVec(v: []))]))",
+    )];
+
     let types = Types::default()
         .register::<RecursiveEnum>()
         .register::<RecursiveNode>()
         .register::<RecursiveTuple>()
         .register::<RecursiveNewtype>()
         .register::<RecursiveA>()
-        .register::<RecursiveB>();
+        .register::<RecursiveB>()
+        .register::<RecursiveGenericEnum>()
+        .register::<RecursiveViaEnum>()
+        .register::<RecursiveThroughEither>()
+        .register::<RecursiveThroughResult>()
+        .register::<RecursiveUsesGenVec>();
     for (mode, format, types) in phase_collections(types) {
         let exported = Swift::default().export(&types, format).unwrap();
         for case in [
@@ -3520,12 +3637,20 @@ fn swift_recursive_types_round_trip() {
             "    @Indirect public private(set) var next: RecursiveNode",
             "    @Indirect public private(set) var field1: RecursiveTuple",
             "    @Indirect public private(set) var value: RecursiveNewtype",
+            // One property per cycle of structs is boxed, preferring an `Option`.
             "    @Indirect public private(set) var b: RecursiveB",
-            "    @Indirect public private(set) var a: RecursiveA",
+            "    public let a: RecursiveA",
             "    public let child: RecursiveEnum",
+            "indirect case a(RecursiveWrap",
+            "indirect case a(RecursiveViaWrap",
+            "    public let b: RecursiveWrap<RecursiveViaEnum",
+            "    @Indirect public private(set) var next: RecursiveEither<RecursiveThroughEither",
+            "    public let w: RecursiveGenVec<RecursiveUsesGenVec",
+            "    @Indirect public private(set) var r: Result<RecursiveThroughResult",
         ] {
+            let case = phase_rename(case, &phase_split_types(&exported), "Serialize");
             assert!(
-                exported.contains(case),
+                exported.contains(&case),
                 "{mode} is missing `{case}`:\n{exported}"
             );
         }
@@ -3535,6 +3660,10 @@ fn swift_recursive_types_round_trip() {
             round_trip_checks(&exported, &tuples),
             round_trip_checks(&exported, &newtypes),
             round_trip_checks(&exported, &mutual),
+            round_trip_checks(&exported, &generic),
+            round_trip_checks(&exported, &via),
+            round_trip_checks(&exported, &either),
+            round_trip_checks(&exported, &gen_vec),
         ]
         .concat();
         run_swift(

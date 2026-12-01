@@ -8,7 +8,8 @@ use specta::{
 };
 
 use crate::Error;
-use crate::primitives::{export_type, is_duration_struct, needs_indirect, needs_json_value};
+use crate::primitives::{export_type, is_duration_struct, needs_json_value};
+use crate::recursion::Recursion;
 
 /// Swift language exporter.
 #[derive(Clone)]
@@ -220,7 +221,8 @@ impl Swift {
         let exporter = self.clone();
         let formatted_types = format_types(types, &format)?.into_owned();
         let raw_types = &formatted_types;
-        validate_type_names(&exporter, raw_types)?;
+        let recursion = Recursion::new(raw_types);
+        validate_type_names(&exporter, raw_types, &recursion)?;
         validate_member_names(&exporter, raw_types)?;
 
         let mut result = String::new();
@@ -258,13 +260,13 @@ impl Swift {
 
         // A struct that contains itself stores that property behind the
         // `Indirect` property wrapper.
-        if needs_indirect(raw_types) {
+        if recursion.needs_helper() {
             result.push_str(INDIRECT_HELPER);
         }
 
         // Export types
         for ndt in raw_types.into_sorted_iter() {
-            let exported = export_type(&exporter, Some(&format), raw_types, ndt)?;
+            let exported = export_type(&exporter, Some(&format), raw_types, ndt, &recursion)?;
             if !exported.is_empty() {
                 result.push_str(&exported);
                 result.push_str("\n\n");
@@ -292,9 +294,13 @@ impl Swift {
 /// Swift has no module-level name space in this exporter's single-file output,
 /// so emitting both declarations produces uncompilable source. Detecting the
 /// collision before rendering gives the Rust type names and a useful error.
-fn validate_type_names(exporter: &Swift, types: &Types) -> Result<(), Error> {
+fn validate_type_names(
+    exporter: &Swift,
+    types: &Types,
+    recursion: &Recursion,
+) -> Result<(), Error> {
     let mut names = HashMap::<String, String>::new();
-    if needs_indirect(types) {
+    if recursion.needs_helper() {
         names.insert("Indirect".into(), "the generated Indirect helper".into());
     }
 
