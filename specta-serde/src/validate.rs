@@ -202,10 +202,13 @@ impl ValidationVisits {
         env: Option<&GenericEnv<'_>>,
         directions: FlattenDirections,
     ) -> bool {
-        // Only closed, ordinary references have context-independent bodies and
-        // reset their diagnostic path to the declaration name. Inline bodies,
-        // recursive placeholders, and all generic contexts retain the original
-        // per-root algorithm, including its bounded substitution fallback.
+        // Only closed, ordinary references have context-independent bodies, so
+        // only their visits are reused across roots. Every other visit is keyed
+        // by `exact_reference_key`, which resolves the generics in scope, so the
+        // cycle guard only skips a visit identical to one already walked in
+        // this root. When that key falls back to its syntactic form, two
+        // different visits can share it, and `finish_root` then reuses none of
+        // the root's visits.
         let closed = matches!(&reference.inner, NamedReferenceType::Reference { generics, .. } if generics.is_empty())
             && env.is_none_or(|env| !env.has_bindings);
         if closed && self.graph_validated && directions == FlattenDirections::LIVE {
@@ -238,8 +241,9 @@ impl ValidationVisits {
     }
 
     fn finish_root(&mut self) {
-        // A bounded generic-key fallback elsewhere in this root could have
-        // influenced its cycle guard. Do not promote any of that root's visits.
+        // A syntactic key fallback elsewhere in this root could have let its
+        // cycle guard skip a visit that was never walked. Do not promote any of
+        // that root's visits.
         if !self.inexact_key
             && let Some(completed) = &mut self.completed
         {
@@ -1667,6 +1671,9 @@ fn exact_reference_key(
             // the key must resolve that content too or two instantiations of
             // the same inline reference would collide.
             NamedReferenceType::Inline { dt, .. } => resolve_generics_for_key(dt, env, &mut budget),
+            // A recursive placeholder has no body to walk (see
+            // `named_reference_ty`), so sharing its key with another visit
+            // can't skip any validation.
             NamedReferenceType::Recursive(_) => true,
         };
 
