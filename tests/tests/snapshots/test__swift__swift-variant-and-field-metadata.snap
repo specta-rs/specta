@@ -142,6 +142,7 @@ public enum MetaOldEnum: Sendable {
     case a(MetaOldEnumAData)
     case b(String)
 }
+@available(*, deprecated, message: "use MetaError")
 public struct MetaOldEnumAData: Codable, Sendable {
     public let value: UInt32
 }

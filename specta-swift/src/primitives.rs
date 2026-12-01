@@ -871,7 +871,7 @@ pub fn export_type(
                 result.push('}');
                 result.push_str(&uninhabited_enum_codable(&name));
                 result.push_str(&sendable_conditional_conformance(&name, &ndt.generics));
-                return Ok(deprecate_extensions(result, &name, &deprecation));
+                return Ok(deprecate_extensions(result, &deprecation));
             }
 
             // Internal and adjacent tagging put the discriminant in a field, so
@@ -936,6 +936,7 @@ pub fn export_type(
                 generic_scope.clone(),
                 &ndt.generics,
                 &name,
+                &deprecation,
             )?;
             result.push_str(&struct_definitions);
 
@@ -961,19 +962,18 @@ pub fn export_type(
     // values are the generic parameters, so the conformance is conditional.
     result.push_str(&sendable_conditional_conformance(&name, &ndt.generics));
 
-    Ok(deprecate_extensions(result, &name, &deprecation))
+    Ok(deprecate_extensions(result, &deprecation))
 }
 
 /// Naming a deprecated type warns even in its own extensions, unless the
 /// extension is deprecated too, so each one repeats the type's `@available`.
-fn deprecate_extensions(declaration: String, name: &str, deprecation: &str) -> String {
+/// Every extension in a declaration's output extends the type or one of its
+/// variant wrapper structs, which are deprecated along with it.
+fn deprecate_extensions(declaration: String, deprecation: &str) -> String {
     if deprecation.is_empty() {
         return declaration;
     }
-    declaration.replace(
-        &format!("\nextension {name}:"),
-        &format!("\n{deprecation}extension {name}:"),
-    )
+    declaration.replace("\nextension ", &format!("\n{deprecation}extension "))
 }
 
 /// The `Sendable` conformance a generated type declaration should carry.
@@ -2210,6 +2210,7 @@ fn generate_enum_structs(
     generic_scope: Vec<Generic>,
     generics: &[GenericDefinition],
     enum_name: &str,
+    deprecation: &str,
 ) -> Result<String, Error> {
     let mut result = String::new();
 
@@ -2230,6 +2231,9 @@ fn generate_enum_structs(
         let (parameters, generic_where) = generic_parameters(swift, generics);
         result.push('\n');
         push_docs(&mut result, "", &variant.docs);
+        // A wrapper only exists for its enum, so it shares the enum's
+        // deprecation; otherwise naming a recursive enum in it would warn.
+        result.push_str(deprecation);
         result.push_str(&format!(
             "public struct {}{}: {}{} {{\n",
             struct_name,

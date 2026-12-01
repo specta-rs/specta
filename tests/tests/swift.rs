@@ -3032,6 +3032,15 @@ enum MetaOldTagged<T> {
 #[deprecated]
 enum MetaOldEmpty {}
 
+/// Its payload wrapper names the deprecated enum, so it is deprecated too.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+enum MetaOldTree {
+    Branch { children: Vec<MetaOldTree> },
+    Leaf,
+}
+
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
 #[deprecated]
@@ -3065,6 +3074,7 @@ fn swift_deprecated_members_compile_without_warnings() {
         .register::<MetaOptional<String>>()
         .register::<MetaOldTagged<String>>()
         .register::<MetaOldEmpty>()
+        .register::<MetaOldTree>()
         .register::<MetaOldStruct<String>>()
         .register::<MetaOldNewtype>()
         .register::<MetaOldTuple>();
