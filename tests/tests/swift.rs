@@ -3105,3 +3105,135 @@ fn swift_deprecated_members_compile_without_warnings() {
         );
     }
 }
+
+/// A struct variant whose only field shares the variant's name is still a
+/// struct variant: serde writes `{"Value":{"value":1}}`, but the exporter used
+/// to mistake the field for a newtype payload and write `{"Value":1}`.
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+#[allow(non_snake_case)]
+enum SelfNamedVariant {
+    Value {
+        /// The value.
+        value: u32,
+    },
+    Exact {
+        Exact: String,
+    },
+    Wrapped(u32),
+    Pair(u32, String),
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+#[serde(rename_all = "snake_case")]
+enum SelfNamedRenamed {
+    NotFound { not_found: u32 },
+    Other(String),
+}
+
+#[test]
+fn swift_self_named_struct_variant_round_trip() {
+    let cases = [
+        (
+            "value",
+            SelfNamedVariant::Value { value: 1 },
+            "SelfNamedVariant.value(SelfNamedVariantValueData(value: 1))",
+        ),
+        (
+            "exact",
+            SelfNamedVariant::Exact { Exact: "x".into() },
+            r#"SelfNamedVariant.exact(SelfNamedVariantExactData(exact: "x"))"#,
+        ),
+        (
+            "wrapped",
+            SelfNamedVariant::Wrapped(2),
+            "SelfNamedVariant.wrapped(2)",
+        ),
+        (
+            "pair",
+            SelfNamedVariant::Pair(3, "y".into()),
+            r#"SelfNamedVariant.pair(3, "y")"#,
+        ),
+    ];
+    let renamed = [
+        (
+            "not_found",
+            SelfNamedRenamed::NotFound { not_found: 4 },
+            "SelfNamedRenamed.notFound(SelfNamedRenamedNotFoundData(notFound: 4))",
+        ),
+        (
+            "other",
+            SelfNamedRenamed::Other("z".into()),
+            r#"SelfNamedRenamed.other("z")"#,
+        ),
+    ];
+
+    assert_eq!(
+        serde_json::to_string(&cases[0].1).unwrap(),
+        r#"{"Value":{"value":1}}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&renamed[0].1).unwrap(),
+        r#"{"not_found":{"not_found":4}}"#
+    );
+    let variant_checks = self_named_checks(&cases);
+    let renamed_checks = self_named_checks(&renamed);
+
+    let types = Types::default()
+        .register::<SelfNamedVariant>()
+        .register::<SelfNamedRenamed>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default().export(&types, format).unwrap();
+        assert!(
+            exported.contains("    /// The value.\n    public let value: UInt32\n"),
+            "{mode} dropped the field's docs:\n{exported}"
+        );
+        // Without a format, serde's renames are not applied, so only the
+        // unrenamed enum shares serde's wire shape.
+        let checks = match mode {
+            "raw" => variant_checks.clone(),
+            _ => format!("{variant_checks}{renamed_checks}"),
+        };
+        run_swift(
+            &exported,
+            &format!("{SELF_NAMED_HARNESS}{checks}print(\"SWIFT-OK\")\n"),
+        );
+    }
+}
+
+const SELF_NAMED_HARNESS: &str = r#"
+import Foundation
+
+func expect(_ actual: String, _ expected: String, _ label: String) {
+    precondition(actual == expected, "\(label): got \(actual), want \(expected)")
+}
+
+func encode<T: Encodable>(_ value: T) -> String {
+    String(data: try! JSONEncoder().encode(value), encoding: .utf8)!
+}
+
+func decode<T: Decodable>(_ json: String, _: T.Type) -> T {
+    try! JSONDecoder().decode(T.self, from: json.data(using: .utf8)!)
+}
+
+"#;
+
+/// Swift checks that each value encodes to serde's JSON and decodes back from it.
+fn self_named_checks<T>(cases: &[(&str, T, &str)]) -> String
+where
+    T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    cases
+        .iter()
+        .map(|(label, value, swift)| {
+            let json = serde_json::to_string(value).unwrap();
+            assert_eq!(&serde_json::from_str::<T>(&json).unwrap(), value);
+            let json = swift_literal(&json);
+            format!(
+                "expect(encode({swift}), {json}, \"{label} encode\")\n\
+                 expect(encode(decode({json}, type(of: {swift}))), {json}, \"{label} decode\")\n"
+            )
+        })
+        .collect()
+}

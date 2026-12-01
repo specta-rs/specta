@@ -72,7 +72,25 @@ fn resolved_string_enum(e: &Enum) -> Option<Vec<(&str, &str)>> {
         .collect()
 }
 
-fn serde_variant_payload<'a>(variant_name: &str, variant: &'a Variant) -> Option<&'a DataType> {
+/// The payload of an externally tagged variant, which `specta-serde` wraps in
+/// a single field keyed by the variant's wire name.
+///
+/// Only an enum carrying `specta_serde:enum_repr_rewritten` has that shape.
+/// Elsewhere a lone field that shares the variant's name is a genuine struct
+/// field, and a rewritten struct variant keeps its own fields inside the
+/// wrapper, so neither may be unwrapped by name.
+fn serde_variant_payload<'a>(
+    e: &Enum,
+    variant_name: &str,
+    variant: &'a Variant,
+) -> Option<&'a DataType> {
+    if !e
+        .attributes
+        .contains_key("specta_serde:enum_repr_rewritten")
+    {
+        return None;
+    }
+
     let Fields::Named(fields) = &variant.fields else {
         return None;
     };
@@ -81,41 +99,9 @@ fn serde_variant_payload<'a>(variant_name: &str, variant: &'a Variant) -> Option
         return None;
     };
 
-    payload_name
-        .as_ref()
-        .eq_ignore_ascii_case(variant_name)
+    (payload_name == variant_name)
         .then_some(payload_field.ty.as_ref())
         .flatten()
-}
-
-fn self_named_struct_payload<'a>(variant_name: &str, dt: &'a DataType) -> Option<&'a DataType> {
-    let DataType::Struct(strct) = dt else {
-        return None;
-    };
-
-    let Fields::Named(fields) = &strct.fields else {
-        return None;
-    };
-
-    let [(field_name, field)] = fields.fields.as_slice() else {
-        return None;
-    };
-
-    field_name
-        .as_ref()
-        .eq_ignore_ascii_case(variant_name)
-        .then_some(field.ty.as_ref())
-        .flatten()
-}
-
-fn normalized_payload<'a>(variant_name: &str, payload: &'a DataType) -> &'a DataType {
-    let mut current = payload;
-
-    while let Some(inner) = self_named_struct_payload(variant_name, current) {
-        current = inner;
-    }
-
-    current
 }
 
 /// A serde tag that `specta-serde` baked into a rewritten enum variant.
@@ -243,7 +229,7 @@ pub(crate) fn variant_wrapper_names(
     let enum_name = exporter.naming.convert(&ndt.name);
     enm.variants
         .iter()
-        .filter(|(name, variant)| !variant.skip && wrapper_fields(name, variant).is_some())
+        .filter(|(name, variant)| !variant.skip && wrapper_fields(enm, name, variant).is_some())
         .map(|(name, _)| (variant_wrapper_name(&enum_name, name), name.to_string()))
         .collect()
 }
@@ -253,6 +239,7 @@ pub(crate) fn variant_wrapper_names(
 /// Returns `None` when the variant is not represented by a wrapper struct (its
 /// case carries the payload type directly, or it is a unit case).
 fn wrapper_fields<'a>(
+    e: &Enum,
     variant_name: &str,
     variant: &'a Variant,
 ) -> Option<Vec<(&'a str, &'a Field)>> {
@@ -270,9 +257,9 @@ fn wrapper_fields<'a>(
         return None;
     }
 
-    let wrapper = match serde_variant_payload(variant_name, variant) {
+    let wrapper = match serde_variant_payload(e, variant_name, variant) {
         Some(payload) => {
-            let DataType::Struct(strct) = normalized_payload(variant_name, payload) else {
+            let DataType::Struct(strct) = payload else {
                 return None;
             };
             let Fields::Named(named) = &strct.fields else {
@@ -296,15 +283,11 @@ fn wrapper_fields<'a>(
 
 /// Whether a variant serializes as a bare string under external tagging, which
 /// serde does for unit variants.
-fn is_external_unit_variant(variant_name: &str, variant: &Variant) -> bool {
+fn is_external_unit_variant(variant: &Variant) -> bool {
     match &variant.fields {
         Fields::Unit => true,
         Fields::Unnamed(fields) => {
-            fields.fields.len() == 1
-                && fields.fields[0]
-                    .ty
-                    .as_ref()
-                    .is_some_and(|ty| is_unit_payload(variant_name, ty))
+            fields.fields.len() == 1 && fields.fields[0].ty.as_ref().is_some_and(is_unit_payload)
         }
         Fields::Named(_) => false,
     }
@@ -448,6 +431,7 @@ fn unsupported_payload_field(field: &Field) -> bool {
 /// `specta-serde` lowers a tuple variant to a `Tuple`, or to a preserved-arity
 /// unnamed struct once an element is optional; only the former is supported.
 fn tuple_payload_elements<'a>(
+    e: &Enum,
     variant_name: &str,
     variant: &'a Variant,
 ) -> Option<Vec<&'a DataType>> {
@@ -461,9 +445,7 @@ fn tuple_payload_elements<'a>(
                     .collect(),
             );
         }
-        Fields::Named(_) => {
-            normalized_payload(variant_name, serde_variant_payload(variant_name, variant)?)
-        }
+        Fields::Named(_) => serde_variant_payload(e, variant_name, variant)?,
         Fields::Unit | Fields::Unnamed(_) => return None,
     };
 
@@ -599,9 +581,7 @@ fn variant_docs(variant: &Variant) -> Cow<'_, str> {
     Cow::Owned(docs)
 }
 
-fn is_unit_payload(variant_name: &str, dt: &DataType) -> bool {
-    let dt = normalized_payload(variant_name, dt);
-
+fn is_unit_payload(dt: &DataType) -> bool {
     if string_literal_raw_value(dt).is_some() {
         return true;
     }
@@ -629,8 +609,6 @@ fn enum_payload_to_swift_type(
     payload: &DataType,
     generic_scope: &[Generic],
 ) -> Result<String, Error> {
-    let payload = normalized_payload(variant_name, payload);
-
     // An empty payload renders as `Void`/nothing, and a preserved-arity unnamed
     // struct renders as a struct body; neither is a Swift type a `Codable` can
     // carry.
@@ -653,7 +631,7 @@ fn enum_payload_to_swift_type(
     })
 }
 
-fn should_emit_variant_wrapper(variant_name: &str, variant: &Variant) -> bool {
+fn should_emit_variant_wrapper(e: &Enum, variant_name: &str, variant: &Variant) -> bool {
     let Fields::Named(fields) = &variant.fields else {
         return false;
     };
@@ -662,11 +640,9 @@ fn should_emit_variant_wrapper(variant_name: &str, variant: &Variant) -> bool {
         return false;
     }
 
-    let Some(payload) = serde_variant_payload(variant_name, variant) else {
+    let Some(payload) = serde_variant_payload(e, variant_name, variant) else {
         return true;
     };
-
-    let payload = normalized_payload(variant_name, payload);
 
     matches!(
         payload,
@@ -678,21 +654,17 @@ fn should_emit_variant_wrapper(variant_name: &str, variant: &Variant) -> bool {
     )
 }
 
-fn is_unit_like_variant(variant_name: &str, variant: &Variant) -> bool {
+fn is_unit_like_variant(e: &Enum, variant_name: &str, variant: &Variant) -> bool {
     match &variant.fields {
         Fields::Unit => true,
         Fields::Unnamed(fields) => {
             fields.fields.is_empty()
                 || (fields.fields.len() == 1
-                    && fields.fields[0]
-                        .ty
-                        .as_ref()
-                        .is_some_and(|ty| is_unit_payload(variant_name, ty)))
+                    && fields.fields[0].ty.as_ref().is_some_and(is_unit_payload))
         }
         Fields::Named(fields) => {
             fields.fields.is_empty()
-                || serde_variant_payload(variant_name, variant)
-                    .is_some_and(|payload| is_unit_payload(variant_name, payload))
+                || serde_variant_payload(e, variant_name, variant).is_some_and(is_unit_payload)
         }
     }
 }
@@ -714,14 +686,14 @@ fn enum_needs_custom_codable(format: Option<&dyn Format>, e: &Enum) -> bool {
     let has_struct_variants = e
         .variants
         .iter()
-        .any(|(variant_name, variant)| should_emit_variant_wrapper(variant_name, variant));
+        .any(|(variant_name, variant)| should_emit_variant_wrapper(e, variant_name, variant));
 
     // Externally tagged tuple/newtype payloads wrap the payload in a field named
     // after the variant, which only `specta-serde` produces.
     let has_serde_payload_variants = format.is_some()
         && e.variants.iter().any(|(variant_name, variant)| {
-            serde_variant_payload(variant_name, variant)
-                .is_some_and(|_| !is_unit_like_variant(variant_name, variant))
+            serde_variant_payload(e, variant_name, variant)
+                .is_some_and(|_| !is_unit_like_variant(e, variant_name, variant))
         });
 
     has_tagged_variants || has_struct_variants || has_serde_payload_variants
@@ -2153,10 +2125,7 @@ fn enum_to_swift(
                     result.push_str(&format!("    case {} = \"{}\"\n", variant_name, raw_value));
                 } else if fields.fields.is_empty()
                     || fields.fields.len() == 1
-                        && fields.fields[0]
-                            .ty
-                            .as_ref()
-                            .is_some_and(|ty| is_unit_payload(original_variant_name, ty))
+                        && fields.fields[0].ty.as_ref().is_some_and(is_unit_payload)
                 {
                     result.push_str(&format!("    case {}\n", variant_name));
                 } else {
@@ -2196,11 +2165,11 @@ fn enum_to_swift(
                     }
                 } else if fields.fields.is_empty() {
                     result.push_str(&format!("    case {}\n", variant_name));
-                } else if !should_emit_variant_wrapper(original_variant_name, variant) {
-                    let payload = serde_variant_payload(original_variant_name, variant)
+                } else if !should_emit_variant_wrapper(e, original_variant_name, variant) {
+                    let payload = serde_variant_payload(e, original_variant_name, variant)
                         .expect("serde payload variants should contain a payload");
 
-                    if is_unit_payload(original_variant_name, payload) {
+                    if is_unit_payload(payload) {
                         result.push_str(&format!("    case {}\n", variant_name));
                     } else {
                         let payload_ty = enum_payload_to_swift_type(
@@ -2249,7 +2218,7 @@ fn generate_enum_structs(
             continue;
         }
 
-        let Some(wrapper) = wrapper_fields(original_variant_name, variant) else {
+        let Some(wrapper) = wrapper_fields(e, original_variant_name, variant) else {
             continue;
         };
 
@@ -2819,7 +2788,7 @@ fn generate_external_enum_codable(
     let unit_variants: Vec<&str> = e
         .variants
         .iter()
-        .filter(|(name, variant)| !variant.skip && is_external_unit_variant(name, variant))
+        .filter(|(_, variant)| !variant.skip && is_external_unit_variant(variant))
         .map(|(name, _)| name.as_ref())
         .collect();
 
@@ -2897,7 +2866,7 @@ fn generate_external_enum_codable(
 
         // serde writes an externally tagged tuple variant as a JSON array under
         // the variant key, so decode it from an unkeyed container.
-        if let Some(elements) = tuple_payload_elements(original_variant_name, variant) {
+        if let Some(elements) = tuple_payload_elements(e, original_variant_name, variant) {
             result.push_str(&format!("        case .{}:\n", swift_case_name));
             result.push_str(&format!(
                 "            var nested = try container.nestedUnkeyedContainer(forKey: .{})\n",
@@ -2929,10 +2898,7 @@ fn generate_external_enum_codable(
             specta::datatype::Fields::Unnamed(fields) => {
                 if fields.fields.is_empty()
                     || fields.fields.len() == 1
-                        && fields.fields[0]
-                            .ty
-                            .as_ref()
-                            .is_some_and(|ty| is_unit_payload(original_variant_name, ty))
+                        && fields.fields[0].ty.as_ref().is_some_and(is_unit_payload)
                 {
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
                     result.push_str(&format!("            self = .{}\n", swift_case_name));
@@ -2966,7 +2932,7 @@ fn generate_external_enum_codable(
                 }
             }
             specta::datatype::Fields::Named(_) => {
-                if should_emit_variant_wrapper(original_variant_name, variant) {
+                if should_emit_variant_wrapper(e, original_variant_name, variant) {
                     let struct_name = variant_wrapper_name(enum_name, original_variant_name);
 
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
@@ -2976,11 +2942,11 @@ fn generate_external_enum_codable(
                     ));
                     result.push_str(&format!("            self = .{}(data)\n", swift_case_name));
                 } else {
-                    let payload = serde_variant_payload(original_variant_name, variant)
+                    let payload = serde_variant_payload(e, original_variant_name, variant)
                         .expect("serde payload variants should contain a payload");
 
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
-                    if is_unit_payload(original_variant_name, payload) {
+                    if is_unit_payload(payload) {
                         result.push_str(&format!("            self = .{}\n", swift_case_name));
                     } else {
                         let payload_ty = enum_payload_to_swift_type(
@@ -3021,7 +2987,7 @@ fn generate_external_enum_codable(
             .convert_enum_case(original_variant_name.as_ref());
 
         // A tuple variant is written as a JSON array under the variant key.
-        if let Some(elements) = tuple_payload_elements(original_variant_name, variant) {
+        if let Some(elements) = tuple_payload_elements(e, original_variant_name, variant) {
             let bindings = (0..elements.len())
                 .map(|index| format!("value{index}"))
                 .collect::<Vec<_>>();
@@ -3058,10 +3024,7 @@ fn generate_external_enum_codable(
             }
             specta::datatype::Fields::Unnamed(fields) => {
                 if fields.fields.len() == 1
-                    && fields.fields[0]
-                        .ty
-                        .as_ref()
-                        .is_some_and(|ty| is_unit_payload(original_variant_name, ty))
+                    && fields.fields[0].ty.as_ref().is_some_and(is_unit_payload)
                 {
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
                     result.push_str("            var container = encoder.singleValueContainer()\n");
@@ -3093,7 +3056,7 @@ fn generate_external_enum_codable(
                 );
             }
             specta::datatype::Fields::Named(_) => {
-                if should_emit_variant_wrapper(original_variant_name, variant) {
+                if should_emit_variant_wrapper(e, original_variant_name, variant) {
                     result.push_str(&format!("        case .{}(let data):\n", swift_case_name));
                     result.push_str(
                         "            var container = encoder.container(keyedBy: CodingKeys.self)\n",
@@ -3103,10 +3066,10 @@ fn generate_external_enum_codable(
                         swift_case_name
                     ));
                 } else {
-                    let payload = serde_variant_payload(original_variant_name, variant)
+                    let payload = serde_variant_payload(e, original_variant_name, variant)
                         .expect("serde payload variants should contain a payload");
 
-                    if is_unit_payload(original_variant_name, payload) {
+                    if is_unit_payload(payload) {
                         result.push_str(&format!("        case .{}:\n", swift_case_name));
                         result.push_str(
                             "            var container = encoder.singleValueContainer()\n",
