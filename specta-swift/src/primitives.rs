@@ -627,21 +627,12 @@ fn names_deprecated_type(types: &Types, ty: &DataType) -> bool {
 }
 
 fn fields_name_deprecated_type(types: &Types, fields: &Fields) -> bool {
-    match fields {
-        Fields::Unit => false,
-        Fields::Unnamed(fields) => fields.fields.iter().any(|field| {
-            field
-                .ty
-                .as_ref()
-                .is_some_and(|ty| names_deprecated_type(types, ty))
-        }),
-        Fields::Named(fields) => fields.fields.iter().any(|(_, field)| {
-            field
-                .ty
-                .as_ref()
-                .is_some_and(|ty| names_deprecated_type(types, ty))
-        }),
-    }
+    fields_iter(fields).any(|field| {
+        field
+            .ty
+            .as_ref()
+            .is_some_and(|ty| names_deprecated_type(types, ty))
+    })
 }
 
 /// Whether a field's declaration warns because its type names a deprecated
@@ -675,11 +666,7 @@ fn silence_deprecations(enabled: bool) -> &'static str {
 }
 
 fn fields_deprecated(fields: &Fields) -> bool {
-    match fields {
-        Fields::Unit => false,
-        Fields::Unnamed(fields) => fields.fields.iter().any(|f| f.deprecated.is_some()),
-        Fields::Named(fields) => fields.fields.iter().any(|(_, f)| f.deprecated.is_some()),
-    }
+    fields_iter(fields).any(|field| field.deprecated.is_some())
 }
 
 /// Whether an enum's generated codec names a deprecated case, payload field or
@@ -1413,17 +1400,7 @@ fn contains_generic_reference(dt: &DataType) -> bool {
 }
 
 fn fields_contain_generic_reference(fields: &Fields) -> bool {
-    match fields {
-        Fields::Unit => false,
-        Fields::Unnamed(unnamed) => unnamed
-            .fields
-            .iter()
-            .any(|field| field.ty.as_ref().is_some_and(contains_generic_reference)),
-        Fields::Named(named) => named
-            .fields
-            .iter()
-            .any(|(_, field)| field.ty.as_ref().is_some_and(contains_generic_reference)),
-    }
+    fields_iter(fields).any(|field| field.ty.as_ref().is_some_and(contains_generic_reference))
 }
 
 fn contains_recursive_reference(dt: &DataType) -> bool {
@@ -1455,17 +1432,7 @@ fn contains_recursive_reference(dt: &DataType) -> bool {
 }
 
 fn fields_contain_recursive_reference(fields: &Fields) -> bool {
-    match fields {
-        Fields::Unit => false,
-        Fields::Unnamed(unnamed) => unnamed
-            .fields
-            .iter()
-            .any(|field| field.ty.as_ref().is_some_and(contains_recursive_reference)),
-        Fields::Named(named) => named
-            .fields
-            .iter()
-            .any(|(_, field)| field.ty.as_ref().is_some_and(contains_recursive_reference)),
-    }
+    fields_iter(fields).any(|field| field.ty.as_ref().is_some_and(contains_recursive_reference))
 }
 
 /// Check if a struct is a Duration by examining its fields
