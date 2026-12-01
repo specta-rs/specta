@@ -74,8 +74,9 @@ pub(crate) enum Slot {
     /// The declaration is being built at this version.
     Building {
         version: u32,
-        /// The best completed definition this build superseded, restored if
-        /// the build panics. It is not counted in [`Types::len`].
+        /// The slot this build superseded, restored if the build panics. It
+        /// may be another placeholder, which lets an enclosing build continue.
+        /// It is not counted in [`Types::len`].
         fallback: Option<Box<Slot>>,
     },
     /// The declaration is complete at this version.
