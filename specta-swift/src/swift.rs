@@ -8,7 +8,7 @@ use specta::{
 };
 
 use crate::Error;
-use crate::primitives::{export_type, is_duration_struct, needs_json_value};
+use crate::primitives::{export_type, is_duration_struct, needs_indirect, needs_json_value};
 
 /// Swift language exporter.
 #[derive(Clone)]
@@ -256,6 +256,12 @@ impl Swift {
             result.push_str(&generate_json_value_helper(&exporter));
         }
 
+        // A struct that contains itself stores that property behind the
+        // `Indirect` property wrapper.
+        if needs_indirect(raw_types) {
+            result.push_str(INDIRECT_HELPER);
+        }
+
         // Export types
         for ndt in raw_types.into_sorted_iter() {
             let exported = export_type(&exporter, Some(&format), raw_types, ndt)?;
@@ -288,6 +294,9 @@ impl Swift {
 /// collision before rendering gives the Rust type names and a useful error.
 fn validate_type_names(exporter: &Swift, types: &Types) -> Result<(), Error> {
     let mut names = HashMap::<String, String>::new();
+    if needs_indirect(types) {
+        names.insert("Indirect".into(), "the generated Indirect helper".into());
+    }
 
     for ndt in types.into_sorted_iter() {
         if !matches!(
@@ -696,6 +705,28 @@ public enum JSONValue: __PROTOCOLS__ {
         }
     }
 }
+
+"#;
+
+const INDIRECT_HELPER: &str = r#"// MARK: - Indirect Helper
+/// Stores a property out of line, so a struct can contain itself.
+@propertyWrapper
+public enum Indirect<Value> {
+    indirect case wrapped(Value)
+
+    public init(wrappedValue: Value) {
+        self = .wrapped(wrappedValue)
+    }
+
+    public var wrappedValue: Value {
+        get { switch self { case .wrapped(let value): value } }
+        set { self = .wrapped(newValue) }
+    }
+}
+
+extension Indirect: Sendable where Value: Sendable {}
+extension Indirect: Equatable where Value: Equatable {}
+extension Indirect: Hashable where Value: Hashable {}
 
 "#;
 

@@ -3177,8 +3177,8 @@ fn swift_self_named_struct_variant_round_trip() {
         serde_json::to_string(&renamed[0].1).unwrap(),
         r#"{"not_found":{"not_found":4}}"#
     );
-    let variant_checks = self_named_checks(&cases);
-    let renamed_checks = self_named_checks(&renamed);
+    let variant_checks = round_trip_checks(&cases);
+    let renamed_checks = round_trip_checks(&renamed);
 
     let types = Types::default()
         .register::<SelfNamedVariant>()
@@ -3197,12 +3197,12 @@ fn swift_self_named_struct_variant_round_trip() {
         };
         run_swift(
             &exported,
-            &format!("{SELF_NAMED_HARNESS}{checks}print(\"SWIFT-OK\")\n"),
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
         );
     }
 }
 
-const SELF_NAMED_HARNESS: &str = r#"
+const ROUND_TRIP_HARNESS_PRELUDE: &str = r#"
 import Foundation
 
 func expect(_ actual: String, _ expected: String, _ label: String) {
@@ -3210,7 +3210,9 @@ func expect(_ actual: String, _ expected: String, _ label: String) {
 }
 
 func encode<T: Encodable>(_ value: T) -> String {
-    String(data: try! JSONEncoder().encode(value), encoding: .utf8)!
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return String(data: try! encoder.encode(value), encoding: .utf8)!
 }
 
 func decode<T: Decodable>(_ json: String, _: T.Type) -> T {
@@ -3220,14 +3222,14 @@ func decode<T: Decodable>(_ json: String, _: T.Type) -> T {
 "#;
 
 /// Swift checks that each value encodes to serde's JSON and decodes back from it.
-fn self_named_checks<T>(cases: &[(&str, T, &str)]) -> String
+fn round_trip_checks<T>(cases: &[(&str, T, &str)]) -> String
 where
     T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
 {
     cases
         .iter()
         .map(|(label, value, swift)| {
-            let json = serde_json::to_string(value).unwrap();
+            let json = swift_sorted_json(value);
             assert_eq!(&serde_json::from_str::<T>(&json).unwrap(), value);
             let json = swift_literal(&json);
             format!(
@@ -3236,4 +3238,163 @@ where
             )
         })
         .collect()
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum RecursiveEnum {
+    Tagged(Box<RecursiveEnum>),
+    Named { inner: Box<RecursiveEnum> },
+    Holder(RecursiveHolder),
+    Pair(Box<RecursiveEnum>, u32),
+    Many(Vec<RecursiveEnum>),
+    Leaf,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveHolder {
+    child: Option<Box<RecursiveEnum>>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveNode {
+    value: u32,
+    next: Option<Box<RecursiveNode>>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveTuple(u32, Option<Box<RecursiveTuple>>);
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveNewtype(Option<Box<RecursiveNewtype>>);
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveA {
+    b: Option<Box<RecursiveB>>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct RecursiveB {
+    a: RecursiveA,
+}
+
+/// An associated value that recursively contains its enum must be `indirect`,
+/// whether it holds the enum directly, through its `…Data` wrapper struct or
+/// through another named type. Heap-backed collections need no `indirect`.
+/// A struct that contains itself through structs alone has no case to mark, so
+/// that property is stored behind `@Indirect`.
+/// <https://github.com/specta-rs/specta/pull/659>
+#[test]
+fn swift_recursive_types_round_trip() {
+    use RecursiveEnum::*;
+
+    let cases = [
+        (
+            "tagged",
+            Tagged(Box::new(Tagged(Box::new(Leaf)))),
+            "RecursiveEnum.tagged(.tagged(.leaf))",
+        ),
+        (
+            "named",
+            Named {
+                inner: Box::new(Leaf),
+            },
+            "RecursiveEnum.named(RecursiveEnumNamedData(inner: .leaf))",
+        ),
+        (
+            "holder",
+            Holder(RecursiveHolder {
+                child: Some(Box::new(Leaf)),
+            }),
+            "RecursiveEnum.holder(RecursiveHolder(child: .leaf))",
+        ),
+        (
+            "pair",
+            Pair(Box::new(Leaf), 1),
+            "RecursiveEnum.pair(.leaf, 1)",
+        ),
+        ("many", Many(vec![Leaf]), "RecursiveEnum.many([.leaf])"),
+    ];
+    let nodes = [(
+        "node",
+        RecursiveNode {
+            value: 1,
+            next: Some(Box::new(RecursiveNode {
+                value: 2,
+                next: None,
+            })),
+        },
+        "RecursiveNode(value: 1, next: RecursiveNode(value: 2, next: nil))",
+    )];
+    let tuples = [(
+        "tuple",
+        RecursiveTuple(1, Some(Box::new(RecursiveTuple(2, None)))),
+        "RecursiveTuple(field0: 1, field1: RecursiveTuple(field0: 2, field1: nil))",
+    )];
+    // serde writes `Some(None)` and `None` alike, so only `None` round-trips.
+    let newtypes = [(
+        "newtype",
+        RecursiveNewtype(None),
+        "RecursiveNewtype(value: nil)",
+    )];
+    let mutual = [(
+        "mutual",
+        RecursiveA {
+            b: Some(Box::new(RecursiveB {
+                a: RecursiveA { b: None },
+            })),
+        },
+        "RecursiveA(b: RecursiveB(a: RecursiveA(b: nil)))",
+    )];
+    let checks = [
+        round_trip_checks(&cases),
+        round_trip_checks(&nodes),
+        round_trip_checks(&tuples),
+        round_trip_checks(&newtypes),
+        round_trip_checks(&mutual),
+    ]
+    .concat();
+
+    let types = Types::default()
+        .register::<RecursiveEnum>()
+        .register::<RecursiveNode>()
+        .register::<RecursiveTuple>()
+        .register::<RecursiveNewtype>()
+        .register::<RecursiveA>()
+        .register::<RecursiveB>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default().export(&types, format).unwrap();
+        for case in [
+            "indirect case tagged(",
+            "indirect case named(",
+            "indirect case holder(",
+            "indirect case pair(",
+            "    case many(",
+            "    @Indirect public private(set) var next: RecursiveNode",
+            "    @Indirect public private(set) var field1: RecursiveTuple",
+            "    @Indirect public private(set) var value: RecursiveNewtype",
+            "    @Indirect public private(set) var b: RecursiveB",
+            "    @Indirect public private(set) var a: RecursiveA",
+            "    public let child: RecursiveEnum",
+        ] {
+            assert!(
+                exported.contains(case),
+                "{mode} is missing `{case}`:\n{exported}"
+            );
+        }
+        // `PhasesFormat` splits each recursive type into `…Serialize` and
+        // `…Deserialize` halves, so the checks' type names only apply to the
+        // other formats.
+        let checks = if mode == "serde_phases" { "" } else { &checks };
+        run_swift(
+            &exported,
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+        );
+    }
 }
