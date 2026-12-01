@@ -1014,9 +1014,13 @@ pub(crate) fn export_type(
                     generic_where
                 ));
                 result.push('}');
-                result.push_str(&uninhabited_enum_codable(&name));
-                result.push_str(&sendable_conditional_conformance(&name, &ndt.generics));
-                return Ok(deprecate_extensions(result, &deprecation));
+                result.push_str(&uninhabited_enum_codable(&name, &deprecation));
+                result.push_str(&sendable_conditional_conformance(
+                    &name,
+                    &ndt.generics,
+                    &deprecation,
+                ));
+                return Ok(result);
             }
 
             // Internal and adjacent tagging put the discriminant in a field, so
@@ -1094,7 +1098,14 @@ pub(crate) fn export_type(
                     e,
                     generic_scope.clone(),
                     &name,
-                    silence_deprecations(enum_has_deprecations(types, e, ndt.deprecated.is_some())),
+                    CodecAttributes {
+                        deprecation: &deprecation,
+                        silence: silence_deprecations(enum_has_deprecations(
+                            types,
+                            e,
+                            ndt.deprecated.is_some(),
+                        )),
+                    },
                 )?;
                 result.push_str(&codable_impl);
             }
@@ -1106,20 +1117,35 @@ pub(crate) fn export_type(
 
     // A generic type cannot declare `Sendable` directly, because its stored
     // values are the generic parameters, so the conformance is conditional.
-    result.push_str(&sendable_conditional_conformance(&name, &ndt.generics));
+    result.push_str(&sendable_conditional_conformance(
+        &name,
+        &ndt.generics,
+        &deprecation,
+    ));
 
-    Ok(deprecate_extensions(result, &deprecation))
+    Ok(result)
 }
 
+/// The attributes a type's generated `Codable` extension needs.
+///
 /// Naming a deprecated type warns even in its own extensions, unless the
-/// extension is deprecated too, so each one repeats the type's `@available`.
-/// Every extension in a declaration's output extends the type or one of its
-/// variant wrapper structs, which are deprecated along with it.
-fn deprecate_extensions(declaration: String, deprecation: &str) -> String {
-    if deprecation.is_empty() {
-        return declaration;
-    }
-    declaration.replace("\nextension ", &format!("\n{deprecation}extension "))
+/// extension is deprecated too, so every extension of a deprecated type (or of
+/// its variant wrapper structs, which are deprecated along with it) repeats the
+/// type's `@available`.
+#[derive(Clone, Copy)]
+struct CodecAttributes<'a> {
+    /// The type's `@available` line, empty when it is not deprecated.
+    deprecation: &'a str,
+    /// The `@diagnose` block for functions that name deprecated members.
+    silence: &'static str,
+}
+
+/// The opening of an enum's generated `Codable` extension.
+fn codable_extension_header(enum_name: &str, attributes: CodecAttributes<'_>) -> String {
+    format!(
+        "\n// MARK: - {enum_name} Codable Implementation\n{}extension {enum_name}: Codable {{\n",
+        attributes.deprecation
+    )
 }
 
 /// The `Sendable` conformance a generated type declaration should carry.
@@ -1197,7 +1223,11 @@ fn generic_arguments(generics: &[Generic]) -> String {
 /// A generic type is only `Sendable` when each of its parameters is, and a
 /// declaration cannot express that, so the conformance goes in an extension:
 /// `extension Response: Sendable where T: Sendable`.
-fn sendable_conditional_conformance(name: &str, generics: &[GenericDefinition]) -> String {
+fn sendable_conditional_conformance(
+    name: &str,
+    generics: &[GenericDefinition],
+    deprecation: &str,
+) -> String {
     if generics.is_empty() {
         return String::new();
     }
@@ -1208,7 +1238,7 @@ fn sendable_conditional_conformance(name: &str, generics: &[GenericDefinition]) 
         .collect::<Vec<_>>()
         .join(", ");
 
-    format!("\n\nextension {name}: Sendable where {constraints} {{}}")
+    format!("\n\n{deprecation}extension {name}: Sendable where {constraints} {{}}")
 }
 
 /// Convert a DataType to Swift syntax.
@@ -2019,9 +2049,11 @@ fn unit_struct_body(struct_name: &str) -> String {
 /// is exhaustive because no case can match. The extension carries no generic
 /// parameters: the conformance holds whatever they are, since the type has no
 /// values to encode.
-fn uninhabited_enum_codable(type_name: &str) -> String {
+fn uninhabited_enum_codable(type_name: &str, deprecation: &str) -> String {
     let mut extension = String::new();
-    extension.push_str(&format!("\nextension {type_name}: Codable {{\n"));
+    extension.push_str(&format!(
+        "\n{deprecation}extension {type_name}: Codable {{\n"
+    ));
     extension.push_str("    public init(from decoder: Decoder) throws {\n");
     extension.push_str("        let container = try decoder.singleValueContainer()\n");
     extension.push_str("        throw DecodingError.dataCorruptedError(\n");
@@ -2509,7 +2541,11 @@ fn generate_enum_structs(
         }
 
         result.push_str("}\n");
-        result.push_str(&sendable_conditional_conformance(&struct_name, generics));
+        result.push_str(&sendable_conditional_conformance(
+            &struct_name,
+            generics,
+            deprecation,
+        ));
     }
 
     Ok(result)
@@ -2670,7 +2706,7 @@ fn generate_enum_codable_impl(
     e: &specta::datatype::Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
-    silence: &str,
+    attributes: CodecAttributes<'_>,
 ) -> Result<String, Error> {
     if is_untagged(e) {
         return generate_untagged_enum_codable(
@@ -2680,7 +2716,7 @@ fn generate_enum_codable_impl(
             e,
             generic_scope,
             enum_name,
-            silence,
+            attributes,
         );
     }
 
@@ -2718,7 +2754,7 @@ fn generate_enum_codable_impl(
                 e,
                 generic_scope,
                 enum_name,
-                silence,
+                attributes,
             );
         }
     };
@@ -2731,7 +2767,7 @@ fn generate_enum_codable_impl(
         generic_scope,
         enum_name,
         tag_key,
-        silence,
+        attributes,
     )
 }
 
@@ -2745,7 +2781,7 @@ fn generate_tagged_enum_codable(
     generic_scope: Vec<Generic>,
     enum_name: &str,
     tag_key: &str,
-    silence: &str,
+    attributes: CodecAttributes<'_>,
 ) -> Result<String, Error> {
     let mut result = String::new();
 
@@ -2753,11 +2789,7 @@ fn generate_tagged_enum_codable(
     // reference to one has to pass them through.
     let wrapper_arguments = generic_arguments(&generic_scope);
 
-    result.push_str(&format!(
-        "\n// MARK: - {} Codable Implementation\n",
-        enum_name
-    ));
-    result.push_str(&format!("extension {}: Codable {{\n", enum_name));
+    result.push_str(&codable_extension_header(enum_name, attributes));
 
     // Wire keys are looked up by their serde name, so a dynamic key type avoids
     // synthesising a `CodingKeys` case per field (and the collisions between
@@ -2771,7 +2803,7 @@ fn generate_tagged_enum_codable(
     result.push_str("    }\n\n");
 
     // Generate init(from decoder:)
-    result.push_str(silence);
+    result.push_str(attributes.silence);
     result.push_str("    public init(from decoder: Decoder) throws {\n");
     result.push_str("        let container = try decoder.container(keyedBy: CodingKeys.self)\n");
     result.push_str(&format!(
@@ -2896,7 +2928,7 @@ fn generate_tagged_enum_codable(
     result.push_str("    }\n\n");
 
     // Generate encode(to encoder:)
-    result.push_str(silence);
+    result.push_str(attributes.silence);
     result.push_str("    public func encode(to encoder: Encoder) throws {\n");
     result.push_str("        var container = encoder.container(keyedBy: CodingKeys.self)\n");
     result.push_str("        switch self {\n");
@@ -3003,7 +3035,7 @@ fn generate_external_enum_codable(
     e: &specta::datatype::Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
-    silence: &str,
+    attributes: CodecAttributes<'_>,
 ) -> Result<String, Error> {
     let mut result = String::new();
 
@@ -3011,11 +3043,7 @@ fn generate_external_enum_codable(
     // reference to one has to pass them through.
     let wrapper_arguments = generic_arguments(&generic_scope);
 
-    result.push_str(&format!(
-        "\n// MARK: - {} Codable Implementation\n",
-        enum_name
-    ));
-    result.push_str(&format!("extension {}: Codable {{\n", enum_name));
+    result.push_str(&codable_extension_header(enum_name, attributes));
 
     // Generate CodingKeys enum
     result.push_str("    private enum CodingKeys: String, CodingKey {\n");
@@ -3055,7 +3083,7 @@ fn generate_external_enum_codable(
         .collect();
 
     // Generate init(from decoder:)
-    result.push_str(silence);
+    result.push_str(attributes.silence);
     result.push_str("    public init(from decoder: Decoder) throws {\n");
     if !unit_variants.is_empty() {
         result.push_str(
@@ -3224,7 +3252,7 @@ fn generate_external_enum_codable(
     result.push_str("    }\n\n");
 
     // Generate encode(to encoder:)
-    result.push_str(silence);
+    result.push_str(attributes.silence);
     result.push_str("    public func encode(to encoder: Encoder) throws {\n");
     result.push_str("        switch self {\n");
 
@@ -3379,7 +3407,7 @@ fn generate_untagged_enum_codable(
     e: &Enum,
     generic_scope: Vec<Generic>,
     enum_name: &str,
-    silence: &str,
+    attributes: CodecAttributes<'_>,
 ) -> Result<String, Error> {
     let wrapper_arguments = generic_arguments(&generic_scope);
     let mut decode = String::new();
@@ -3461,17 +3489,15 @@ fn generate_untagged_enum_codable(
         }
     }
 
-    let mut result = format!(
-        "\n// MARK: - {enum_name} Codable Implementation\nextension {enum_name}: Codable {{\n"
-    );
-    result.push_str(silence);
+    let mut result = codable_extension_header(enum_name, attributes);
+    result.push_str(attributes.silence);
     result.push_str("    public init(from decoder: Decoder) throws {\n");
     result.push_str(&decode);
     result.push_str(&format!(
         "        throw DecodingError.dataCorrupted(DecodingError.Context(codingPath: decoder.codingPath, debugDescription: \"Data did not match any variant of untagged enum {enum_name}\"))\n"
     ));
     result.push_str("    }\n\n");
-    result.push_str(silence);
+    result.push_str(attributes.silence);
     result
         .push_str("    public func encode(to encoder: Encoder) throws {\n        switch self {\n");
     result.push_str(&encode);
