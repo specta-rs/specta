@@ -509,8 +509,49 @@ impl_ndt!(mac_address::MacAddress as str = inline);
 // registers two declarations for those three names, and using both reports the
 // exporter's duplicate-name error.
 #[cfg(any(feature = "bson1", feature = "bson2", feature = "bson3"))]
+macro_rules! bson_decimal128_body {
+    (canonical, $types:ident) => {
+        Struct::named()
+            .field("$numberDecimal", Field::new(str::definition($types)))
+            .build()
+    };
+    (legacy, $types:ident) => {
+        Struct::named()
+            .field(
+                "$numberDecimalBytes",
+                Field::new(BsonBinary::definition($types)),
+            )
+            .build()
+    };
+}
+
+#[cfg(any(feature = "bson1", feature = "bson2", feature = "bson3"))]
+macro_rules! bson_datetime_body {
+    (canonical, $types:ident) => {
+        Struct::named()
+            .field(
+                "$date",
+                Field::new(
+                    Struct::named()
+                        .field("$numberLong", Field::new(str::definition($types)))
+                        .build(),
+                ),
+            )
+            .build()
+    };
+    (legacy, $types:ident) => {
+        // bson 1.x uses a relaxed RFC 3339 string for in-range dates and the
+        // canonical object otherwise. Specta can only describe one shape, so it
+        // describes the relaxed form.
+        Struct::named()
+            .field("$date", Field::new(str::definition($types)))
+            .build()
+    };
+}
+
+#[cfg(any(feature = "bson1", feature = "bson2", feature = "bson3"))]
 macro_rules! bson_bodies {
-    ($bson:ident) => {
+    ($bson:ident, $kind:ident) => {
     impl_ndt!(
         $bson::Decimal128 as BsonDecimal128 = inline;
         $bson::DateTime as BsonDateTime = inline;
@@ -528,18 +569,14 @@ macro_rules! bson_bodies {
     struct BsonDecimal128;
     impl Type for BsonDecimal128 {
         fn definition(types: &mut Types) -> DataType {
-            Struct::named()
-                .field("$numberDecimal", Field::new(str::definition(types)))
-                .build()
+            bson_decimal128_body!($kind, types)
         }
     }
 
     struct BsonDateTime;
     impl Type for BsonDateTime {
         fn definition(types: &mut Types) -> DataType {
-            Struct::named()
-                .field("$date", Field::new(str::definition(types)))
-                .build()
+            bson_datetime_body!($kind, types)
         }
     }
 
@@ -791,7 +828,7 @@ macro_rules! bson_impls {
             $bson::Bson as Bson = named;
         );
 
-        bson_bodies!($bson);
+        bson_bodies!($bson, canonical);
     };
 
     ($bson:ident, $version:literal, basic) => {
@@ -810,7 +847,7 @@ macro_rules! bson_impls {
             $bson::Bson as Bson = named;
         );
 
-        bson_bodies!($bson);
+        bson_bodies!($bson, legacy);
     };
 }
 
@@ -1951,15 +1988,40 @@ mod bson1_major_tests {
     fn bson1_and_3_keep_separate_declarations() {
         // bson 1's `Bson`, `Document` and `JavaScriptCodeWithScope` have a
         // different wire shape, so they do not share the 2.x/3.x key.
-        let types = Types::default()
-            .register::<bson::Bson>()
-            .register::<bson1::Bson>();
-
-        let declarations = types
+        let v3 = Types::default().register::<bson::Bson>();
+        let v3_object_id = v3
             .into_unsorted_iter()
-            .filter(|ndt| ndt.ty.is_some() && ndt.name == "Bson")
-            .count();
-        assert_eq!(declarations, 2);
+            .find(|ndt| ndt.ty.is_some() && ndt.name == "ObjectId")
+            .unwrap()
+            .location;
+
+        for bson1_first in [false, true] {
+            let types = if bson1_first {
+                Types::default()
+                    .register::<bson1::Bson>()
+                    .register::<bson::Bson>()
+            } else {
+                Types::default()
+                    .register::<bson::Bson>()
+                    .register::<bson1::Bson>()
+            };
+
+            let declarations = types
+                .into_unsorted_iter()
+                .filter(|ndt| ndt.ty.is_some() && ndt.name == "Bson")
+                .collect::<Vec<_>>();
+            assert_eq!(declarations.len(), 2);
+            // Their `DateTime` and `Decimal128` bodies describe each major.
+            assert_ne!(declarations[0].ty, declarations[1].ty);
+
+            // Types whose shape does match still converge on version 3.
+            let object_ids = types
+                .into_unsorted_iter()
+                .filter(|ndt| ndt.ty.is_some() && ndt.name == "ObjectId")
+                .collect::<Vec<_>>();
+            assert_eq!(object_ids.len(), 1);
+            assert_eq!(object_ids[0].location, v3_object_id);
+        }
     }
 }
 

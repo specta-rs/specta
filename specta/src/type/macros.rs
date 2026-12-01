@@ -80,7 +80,8 @@ macro_rules! _impl_ndt {
     (@identity [$($label:tt)*]) => {
         $crate::Identity::Impl {
             marker: ::core::any::TypeId::of::<__SpectaMarker>(),
-            label: concat!(module_path!(), "::", stringify!($($label)*)),
+            // Only used in diagnostics; the path is already absolute.
+            label: stringify!($($label)*),
         }
     };
 

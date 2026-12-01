@@ -221,18 +221,28 @@ impl NamedDataType {
         // version is already known. A higher version replaces even a completed
         // definition: references already point at the key, so they resolve to
         // whichever definition ends up in the slot.
-        let mut replaced = None;
         let build = match types.types.get(&id) {
             None => {
-                types.types.insert(id.clone(), Slot::Building { version });
+                types.types.insert(
+                    id.clone(),
+                    Slot::Building {
+                        version,
+                        fallback: None,
+                    },
+                );
                 true
             }
             Some(existing) if version > existing.version() => {
                 if existing.is_done() {
                     types.len -= 1;
                 }
-                replaced = Some(existing.clone());
-                types.types.insert(id.clone(), Slot::Building { version });
+                let fallback = match existing {
+                    Slot::Done { .. } => Some(Box::new(existing.clone())),
+                    Slot::Building { fallback, .. } => fallback.clone(),
+                };
+                types
+                    .types
+                    .insert(id.clone(), Slot::Building { version, fallback });
                 true
             }
             Some(_) => false,
@@ -262,16 +272,18 @@ impl NamedDataType {
                 // it owns that entry now. Otherwise restore the definition this
                 // build superseded, so references handed out for it keep
                 // resolving.
-                if matches!(
-                    types.types.get(&id),
-                    Some(Slot::Building { version: owner }) if *owner == version
-                ) {
-                    match replaced {
+                if let Some(Slot::Building {
+                    version: owner,
+                    fallback,
+                }) = types.types.get(&id)
+                    && *owner == version
+                {
+                    match fallback.clone() {
                         Some(previous) => {
                             if previous.is_done() {
                                 types.len += 1;
                             }
-                            types.types.insert(id.clone(), previous);
+                            types.types.insert(id.clone(), *previous);
                         }
                         None => {
                             types.types.remove(&id);
@@ -302,7 +314,7 @@ impl NamedDataType {
             // result is superseded and dropped.
             if matches!(
                 types.types.get(&id),
-                Some(Slot::Building { version: owner }) if *owner == version
+                Some(Slot::Building { version: owner, .. }) if *owner == version
             ) {
                 types.types.insert(
                     id.clone(),
@@ -608,6 +620,69 @@ mod tests {
 
         // `Types::len` checks its count against the map, so a double count
         // shows up here rather than as a wrong length in an exporter.
+        assert_eq!(types.len(), 1);
+    }
+
+    #[test]
+    fn a_panicking_build_restores_the_best_extended_definition() {
+        use std::cell::RefCell;
+
+        thread_local! {
+            static MID: RefCell<Types> = RefCell::new(Types::default());
+        }
+
+        fn u32_data_type(_: &mut Types) -> DataType {
+            crate::datatype::Primitive::u32.into()
+        }
+
+        fn build_extend_then_panic(types: &mut Types, _: &mut super::NamedDataType) {
+            MID.with(|mid| types.extend(&mid.borrow()));
+            panic!("boom");
+        }
+
+        let key = "test::RestoreBest";
+
+        let mut types = Types::default();
+        types.define_named(
+            Identity::Key { key, version: 1 },
+            "V1",
+            "test",
+            "",
+            None,
+            u32_data_type,
+        );
+
+        let mut mid = Types::default();
+        mid.define_named(
+            Identity::Key { key, version: 2 },
+            "V2",
+            "test",
+            "",
+            None,
+            u32_data_type,
+        );
+        MID.with(|slot| *slot.borrow_mut() = mid);
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::NamedDataType::init(
+                Identity::Key { key, version: 3 },
+                Vec::new(),
+                &[],
+                false,
+                false,
+                0,
+                std::panic::Location::caller().to_owned(),
+                &mut types,
+                &build_extend_then_panic,
+                u32_data_type,
+            )
+        }));
+        assert!(result.is_err());
+
+        // The version 2 definition imported during the failed build is a better
+        // fallback than the version 1 definition the build replaced.
+        let declaration = types.into_sorted_iter().next().expect("restored");
+        assert_eq!(declaration.name, "V2");
         assert_eq!(types.len(), 1);
     }
 

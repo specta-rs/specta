@@ -424,7 +424,7 @@ fn a_generic_mismatch_between_versions_is_documented_not_checked() {
     let output = specta_typescript::Typescript::default()
         .export(&types, specta_serde::Format)
         .expect("TypeScript renders a missing generic as unknown");
-    assert!(output.contains("unknown"), "{output}");
+    insta::assert_snapshot!("declaration-identity-generic-mismatch", output);
 
     // JSON Schema has no generic declarations, so an argument the winner does
     // not declare is dropped instead of panicking.

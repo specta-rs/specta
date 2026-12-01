@@ -72,7 +72,12 @@ impl Identity {
 #[derive(Clone, Debug)]
 pub(crate) enum Slot {
     /// The declaration is being built at this version.
-    Building { version: u32 },
+    Building {
+        version: u32,
+        /// The best completed definition this build superseded, restored if
+        /// the build panics. It is not counted in [`Types::len`].
+        fallback: Option<Box<Slot>>,
+    },
     /// The declaration is complete at this version.
     Done {
         version: u32,
@@ -83,7 +88,7 @@ pub(crate) enum Slot {
 impl Slot {
     pub(crate) fn version(&self) -> u32 {
         match self {
-            Self::Building { version } | Self::Done { version, .. } => *version,
+            Self::Building { version, .. } | Self::Done { version, .. } => *version,
         }
     }
 
@@ -1169,31 +1174,65 @@ impl Types {
     /// imported, a completed entry beats one still being built, a higher keyed
     /// version beats a lower one, and `self` wins a tie.
     pub fn extend(&mut self, other: &Self) {
+        enum Action {
+            Keep,
+            Insert,
+            /// Remember a completed definition for a build that may panic.
+            Fallback(Box<Slot>),
+        }
+
         self.roots.extend(other.roots.iter().cloned());
         for (id, incoming) in &other.types {
-            let (replace, existing_done) = match self.types.get(id) {
-                None => (true, false),
-                Some(existing) => {
-                    let replace = match (existing.is_done(), incoming.is_done()) {
+            let action = match self.types.get(id) {
+                None => {
+                    if incoming.is_done() {
+                        Action::Insert
+                    } else {
                         // A build belongs to the collection that started it and
-                        // will never publish into this one, so importing a
-                        // placeholder would strand the entry.
-                        (_, false) => false,
-                        // A completed definition replaces an in-progress one at
-                        // the same or a higher version. A lower version is
-                        // superseded by the build already in progress.
-                        (false, true) => incoming.version() >= existing.version(),
-                        // Both are complete, so the higher version wins and an
-                        // equal version keeps `self`.
-                        (true, true) => incoming.version() > existing.version(),
-                    };
-                    (replace, existing.is_done())
+                        // will never publish into this one.
+                        Action::Keep
+                    }
                 }
+                Some(existing) => match (existing.is_done(), incoming.is_done()) {
+                    // Never import a placeholder.
+                    (_, false) => Action::Keep,
+                    // Both are complete: the higher version wins and an equal
+                    // version keeps `self`.
+                    (true, true) if incoming.version() > existing.version() => Action::Insert,
+                    (true, true) => Action::Keep,
+                    // A completed definition replaces an in-progress one at the
+                    // same or a higher version.
+                    (false, true) if incoming.version() >= existing.version() => Action::Insert,
+                    // A lower version would be superseded by the build in
+                    // progress, so keep it in case that build panics.
+                    (false, true) => {
+                        let Slot::Building { fallback, .. } = existing else {
+                            unreachable!("checked the existing slot is building")
+                        };
+                        let better = fallback
+                            .as_deref()
+                            .is_none_or(|fallback| incoming.version() > fallback.version());
+                        if better {
+                            Action::Fallback(Box::new(incoming.clone()))
+                        } else {
+                            Action::Keep
+                        }
+                    }
+                },
             };
 
-            if replace {
-                self.len = self.len - usize::from(existing_done) + usize::from(incoming.is_done());
-                self.types.insert(id.clone(), incoming.clone());
+            match action {
+                Action::Keep => {}
+                Action::Insert => {
+                    let was_done = self.types.get(id).is_some_and(Slot::is_done);
+                    self.len = self.len - usize::from(was_done) + 1;
+                    self.types.insert(id.clone(), incoming.clone());
+                }
+                Action::Fallback(fallback) => {
+                    if let Some(Slot::Building { fallback: slot, .. }) = self.types.get_mut(id) {
+                        *slot = Some(fallback);
+                    }
+                }
             }
         }
     }
@@ -1217,6 +1256,11 @@ impl Types {
                 .cmp(&b.name)
                 .then(a.module_path.cmp(&b.module_path))
                 .then(a.location.cmp(&b.location))
+                // Macro twins share all of the above. Their bodies usually
+                // differ, which gives duplicate-name errors a stable order;
+                // declaring identical twins in one expansion remains
+                // unspecified.
+                .then_with(|| format!("{:?}", a.ty).cmp(&format!("{:?}", b.ty)))
         });
         v.into_iter()
     }
@@ -1395,6 +1439,38 @@ mod tests {
         );
 
         assert_eq!(types.len(), 2);
+    }
+
+    /// A placeholder belongs to the collection that is building it and is
+    /// never imported by `extend`.
+    #[test]
+    fn extend_does_not_import_a_placeholder() {
+        let mut other = Types::default();
+        other.types.insert(
+            NamedId::Key("test::placeholder"),
+            Slot::Building {
+                version: 0,
+                fallback: None,
+            },
+        );
+
+        let mut types = Types::default();
+        types.extend(&other);
+        assert!(types.types.is_empty());
+
+        // A later registration still builds instead of reusing a placeholder.
+        types.define_named(
+            Identity::Key {
+                key: "test::placeholder",
+                version: 0,
+            },
+            "A",
+            "crate",
+            "",
+            None,
+            primitive,
+        );
+        assert_eq!(types.len(), 1);
     }
 
     /// Re-registering one implementation (every instantiation of a generic type)
