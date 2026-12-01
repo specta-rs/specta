@@ -48,6 +48,7 @@
 
 mod error;
 mod primitives;
+mod recursion;
 mod swift;
 
 pub use error::Error;

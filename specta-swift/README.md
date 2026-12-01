@@ -189,6 +189,25 @@ enum Shape {
 }
 ```
 
+A case whose payload contains its own enum (`Box<Shape>`, or another type that
+holds a `Shape`) is marked `indirect`. Swift structs have no `indirect`, so for
+each cycle of structs (`next: Option<Box<Node>>`, or `A` holding `B` holding
+`A`) one property is stored behind a generated `@SpectaIndirect` property
+wrapper, preferring an `Option`:
+
+```swift
+public struct Node: Codable, Sendable {
+    public let value: UInt32
+    @SpectaIndirect public private(set) var next: Node?
+}
+```
+
+The property keeps its type and is still read-only outside the declaration,
+but it is declared `public private(set) var` rather than `public let`.
+`SpectaIndirect` is emitted once when needed, so it is a reserved type name.
+Arrays and dictionaries already store their elements out of line and need
+neither.
+
 ## Configuration
 
 ### Naming Conventions
@@ -293,6 +312,12 @@ let output = Swift::new()
     .export(&types, specta_serde::Format)
     .unwrap();
 ```
+
+A `#[serde(untagged)]` enum is written as its bare payload, `null` for a unit
+variant, and decoded by trying each variant in declaration order, as serde
+does. A struct variant's payload uses the synthesised `Codable` of its
+`…Data` struct, so a `#[serde(default)]` field that is absent decodes to
+`nil` and is then omitted on encode, where serde would write the default.
 
 ## Type Mapping
 
@@ -410,6 +435,19 @@ public struct User: Codable, Sendable {
     public let name: String
 }
 ```
+
+Docs on enum variants are emitted on their `case` (and on the generated payload
+struct of a named-field variant). Swift cannot document an associated value, so
+docs on a tuple variant's fields are folded into the case's docs as a list.
+
+`#[deprecated]` on a type, variant or field becomes
+`@available(*, deprecated, message: "...")`, which is repeated on the generated
+extensions and variant payload structs of a deprecated type. The generated
+initializers and `Codable` code that name a deprecated member, and the
+properties and cases whose type names a deprecated type, are marked
+`@diagnose(DeprecatedDeclaration, as: ignored)` so they do not warn on Swift 6.4
+and later; older compilers skip the attribute and report those warnings. Your
+own code still warns when it names a deprecated type or member.
 
 ## Examples
 

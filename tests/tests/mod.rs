@@ -27,6 +27,7 @@ mod jsonschema;
 mod kotlin;
 mod layouts;
 mod legacy_impls;
+mod macro_deprecated_lints;
 mod macro_doc_attrs;
 mod macro_generic_variant_override;
 mod macro_repr_transparent_enum;
@@ -74,4 +75,5 @@ fn compile_errors() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/macro/associated_items.rs");
     t.compile_fail("tests/macro/compile_error.rs");
+    t.compile_fail("tests/macro/deprecated_type_override.rs");
 }

@@ -1,0 +1,11 @@
+error: use of deprecated struct `OldType`
+  --> tests/macro/deprecated_type_override.rs:15:21
+   |
+15 |     #[specta(type = OldType)]
+   |                     ^^^^^^^
+   |
+note: the lint level is defined here
+  --> tests/macro/deprecated_type_override.rs:3:9
+   |
+ 3 | #![deny(deprecated)]
+   |         ^^^^^^^^^^
