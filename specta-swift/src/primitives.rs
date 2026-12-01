@@ -87,6 +87,7 @@ fn serde_variant_payload<'a>(
     if !e
         .attributes
         .contains_key("specta_serde:enum_repr_rewritten")
+        || is_untagged(e)
     {
         return None;
     }
@@ -102,6 +103,62 @@ fn serde_variant_payload<'a>(
     (payload_name == variant_name)
         .then_some(payload_field.ty.as_ref())
         .flatten()
+}
+
+/// Whether the enum is `#[serde(untagged)]`, which `specta-serde` marks but
+/// leaves in place: every variant keeps its own fields and no tag is written.
+fn is_untagged(e: &Enum) -> bool {
+    e.attributes.contains_key("serde:container:untagged")
+}
+
+/// How serde writes a variant of an untagged enum: the bare payload.
+enum UntaggedPayload<'a> {
+    /// A unit variant, written as `null`.
+    Null,
+    /// A newtype variant, written as its value.
+    Value(&'a DataType),
+    /// A tuple variant, written as an array of its live elements.
+    Sequence(Vec<&'a DataType>),
+    /// A struct variant, written as the object of its `…Data` wrapper struct.
+    Object,
+}
+
+fn untagged_payload<'a>(
+    e: &Enum,
+    variant_name: &str,
+    variant: &'a Variant,
+) -> Result<UntaggedPayload<'a>, Error> {
+    let unsupported = |shape: &str| {
+        Err(Error::UnsupportedType(format!(
+            "untagged variant `{variant_name}` {shape}, which the Swift exporter cannot express"
+        )))
+    };
+    match &variant.fields {
+        Fields::Unit => Ok(UntaggedPayload::Null),
+        Fields::Unnamed(fields) => {
+            let live = fields
+                .fields
+                .iter()
+                .filter_map(|field| field.ty.as_ref())
+                .collect::<Vec<_>>();
+            match (fields.fields.len(), live.as_slice()) {
+                // `specta-serde` lowers a unit variant to an empty tuple.
+                (1, [ty]) if is_untagged_null(ty) => Ok(UntaggedPayload::Null),
+                (1, [ty]) => Ok(UntaggedPayload::Value(ty)),
+                (1, []) => unsupported("has a newtype field that is skipped"),
+                _ => Ok(UntaggedPayload::Sequence(live)),
+            }
+        }
+        Fields::Named(_) => match wrapper_fields(e, variant_name, variant) {
+            Some(_) => Ok(UntaggedPayload::Object),
+            None => unsupported("has no fields"),
+        },
+    }
+}
+
+/// Whether an untagged newtype payload serializes as `null`.
+fn is_untagged_null(ty: &DataType) -> bool {
+    matches!(ty, DataType::Tuple(tuple) if tuple.elements.is_empty()) || is_unit_payload(ty)
 }
 
 /// A serde tag that `specta-serde` baked into a rewritten enum variant.
@@ -696,7 +753,13 @@ fn enum_needs_custom_codable(format: Option<&dyn Format>, e: &Enum) -> bool {
                 .is_some_and(|_| !is_unit_like_variant(e, variant_name, variant))
         });
 
-    has_tagged_variants || has_struct_variants || has_serde_payload_variants
+    is_untagged(e) || has_tagged_variants || has_struct_variants || has_serde_payload_variants
+}
+
+/// Whether the enum gains a catch-all case for variants this build does not
+/// know. An untagged enum has no tag to keep, so it never does.
+fn enum_has_unknown_case(swift: &Swift, format: Option<&dyn Format>, e: &Enum) -> bool {
+    swift.unknown_variants && !is_untagged(e) && enum_needs_custom_codable(format, e)
 }
 
 /// The `content` key of an adjacently tagged enum, recovered from the variants
@@ -742,10 +805,9 @@ fn unknown_case_name(swift: &Swift, e: &Enum) -> String {
 /// Whether any exported enum will gain an `unknown` case, and so needs the
 /// `JSONValue` helper injected alongside it.
 pub fn needs_json_value(swift: &Swift, format: Option<&dyn Format>, types: &Types) -> bool {
-    swift.unknown_variants
-        && types.into_sorted_iter().any(|ndt| {
-            matches!(&ndt.ty, Some(DataType::Enum(e)) if enum_needs_custom_codable(format, e))
-        })
+    types.into_sorted_iter().any(
+        |ndt| matches!(&ndt.ty, Some(DataType::Enum(e)) if enum_has_unknown_case(swift, format, e)),
+    )
 }
 
 /// Export a single type to Swift.
@@ -924,7 +986,7 @@ pub fn export_type(
                 enum_to_swift(swift, format, types, e, generic_scope.clone(), Some(ndt))?;
             // The catch-all only makes sense where a custom `Codable` reads the
             // tag; an enum Swift decodes by synthesis has no codec to extend.
-            if needs_custom_codable && swift.unknown_variants {
+            if enum_has_unknown_case(swift, format, e) {
                 let case = unknown_case_name(swift, e);
                 enum_body.push_str(&format!(
                     "    case {}(tag: String, content: JSONValue?)\n",
@@ -2278,7 +2340,9 @@ fn enum_to_swift(
                     result.push_str(&format!("    case {} = \"{}\"\n", variant_name, raw_value));
                 } else if fields.fields.is_empty()
                     || fields.fields.len() == 1
-                        && fields.fields[0].ty.as_ref().is_some_and(is_unit_payload)
+                        && fields.fields[0].ty.as_ref().is_some_and(|ty| {
+                            is_unit_payload(ty) || (is_untagged(e) && is_untagged_null(ty))
+                        })
                 {
                     result.push_str(&format!("    case {}\n", variant_name));
                 } else {
@@ -2587,6 +2651,10 @@ fn generate_enum_codable_impl(
     generic_scope: Vec<Generic>,
     enum_name: &str,
 ) -> Result<String, Error> {
+    if is_untagged(e) {
+        return generate_untagged_enum_codable(swift, format, types, e, generic_scope, enum_name);
+    }
+
     // Internal and adjacent tagging name the variant in a tag field; external
     // tagging uses the variant name as the sole object key instead.
     let tags = e
@@ -3269,5 +3337,118 @@ fn generate_external_enum_codable(
     result.push_str("    }\n");
     result.push_str("}\n");
 
+    Ok(result)
+}
+
+/// Generate the `Codable` conformance for a `#[serde(untagged)]` enum.
+///
+/// serde writes each variant's bare payload and decodes by trying the variants
+/// in declaration order, keeping the first that matches. A unit variant is
+/// `null`, a tuple variant an array of exactly its elements, and a struct
+/// variant the object of its `…Data` wrapper struct.
+fn generate_untagged_enum_codable(
+    swift: &Swift,
+    format: Option<&dyn Format>,
+    types: &Types,
+    e: &Enum,
+    generic_scope: Vec<Generic>,
+    enum_name: &str,
+) -> Result<String, Error> {
+    let wrapper_arguments = generic_arguments(&generic_scope);
+    let silence = silence_deprecations(enum_has_deprecations(e));
+    let mut decode = String::new();
+    let mut encode = String::new();
+
+    for (variant_name, variant) in e.variants.iter().filter(|(_, variant)| !variant.skip) {
+        let case = swift.naming.convert_enum_case(variant_name);
+        match untagged_payload(e, variant_name, variant)? {
+            UntaggedPayload::Null => {
+                decode.push_str(&format!(
+                    "        if let container = try? decoder.singleValueContainer(), container.decodeNil() {{\n            self = .{case}\n            return\n        }}\n"
+                ));
+                encode.push_str(&format!(
+                    "        case .{case}:\n            var container = encoder.singleValueContainer()\n            try container.encodeNil()\n"
+                ));
+            }
+            UntaggedPayload::Value(ty) => {
+                let ty = enum_payload_to_swift_type(
+                    swift,
+                    format,
+                    types,
+                    variant_name,
+                    ty,
+                    &generic_scope,
+                )?;
+                decode.push_str(&format!(
+                    "        do {{\n            self = .{case}(try decoder.singleValueContainer().decode({ty}.self))\n            return\n        }} catch {{}}\n"
+                ));
+                encode.push_str(&format!(
+                    "        case .{case}(let value):\n            var container = encoder.singleValueContainer()\n            try container.encode(value)\n"
+                ));
+            }
+            UntaggedPayload::Sequence(elements) if elements.is_empty() => {
+                decode.push_str(&format!(
+                    "        if let container = try? decoder.unkeyedContainer(), container.isAtEnd {{\n            self = .{case}\n            return\n        }}\n"
+                ));
+                encode.push_str(&format!(
+                    "        case .{case}:\n            _ = encoder.unkeyedContainer()\n"
+                ));
+            }
+            UntaggedPayload::Sequence(elements) => {
+                let bindings = (0..elements.len())
+                    .map(|index| format!("value{index}"))
+                    .collect::<Vec<_>>();
+                decode.push_str(
+                    "        do {\n            var container = try decoder.unkeyedContainer()\n",
+                );
+                for (binding, ty) in bindings.iter().zip(&elements) {
+                    let ty = datatype_to_swift(swift, format, types, ty, generic_scope.clone())?;
+                    decode.push_str(&format!(
+                        "            let {binding} = try container.decode({ty}.self)\n"
+                    ));
+                }
+                decode.push_str(&format!(
+                    "            if container.isAtEnd {{\n                self = .{case}({})\n                return\n            }}\n        }} catch {{}}\n",
+                    bindings.join(", ")
+                ));
+                encode.push_str(&format!(
+                    "        case .{case}({}):\n            var container = encoder.unkeyedContainer()\n",
+                    bindings
+                        .iter()
+                        .map(|binding| format!("let {binding}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+                for binding in &bindings {
+                    encode.push_str(&format!("            try container.encode({binding})\n"));
+                }
+            }
+            UntaggedPayload::Object => {
+                let struct_name = variant_wrapper_name(enum_name, variant_name);
+                decode.push_str(&format!(
+                    "        do {{\n            self = .{case}(try {struct_name}{wrapper_arguments}(from: decoder))\n            return\n        }} catch {{}}\n"
+                ));
+                encode.push_str(&format!(
+                    "        case .{case}(let data):\n            try data.encode(to: encoder)\n"
+                ));
+            }
+        }
+    }
+
+    let mut result = format!(
+        "\n// MARK: - {enum_name} Codable Implementation\nextension {enum_name}: Codable {{\n"
+    );
+    result.push_str(silence);
+    result.push_str("    public init(from decoder: Decoder) throws {\n");
+    result.push_str(&decode);
+    result.push_str(&format!(
+        "        throw DecodingError.dataCorrupted(DecodingError.Context(codingPath: decoder.codingPath, debugDescription: \"Data did not match any variant of untagged enum {enum_name}\"))\n"
+    ));
+    result.push_str("    }\n\n");
+    result.push_str(silence);
+    result
+        .push_str("    public func encode(to encoder: Encoder) throws {\n        switch self {\n");
+    result.push_str(&encode);
+    result.push_str("        }\n    }\n}\n");
     Ok(result)
 }

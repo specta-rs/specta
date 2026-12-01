@@ -3177,14 +3177,13 @@ fn swift_self_named_struct_variant_round_trip() {
         serde_json::to_string(&renamed[0].1).unwrap(),
         r#"{"not_found":{"not_found":4}}"#
     );
-    let variant_checks = round_trip_checks(&cases);
-    let renamed_checks = round_trip_checks(&renamed);
-
     let types = Types::default()
         .register::<SelfNamedVariant>()
         .register::<SelfNamedRenamed>();
     for (mode, format, types) in phase_collections(types) {
         let exported = Swift::default().export(&types, format).unwrap();
+        let variant_checks = round_trip_checks(&exported, &cases);
+        let renamed_checks = round_trip_checks(&exported, &renamed);
         assert!(
             exported.contains("    /// The value.\n    public let value: UInt32\n"),
             "{mode} dropped the field's docs:\n{exported}"
@@ -3222,22 +3221,74 @@ func decode<T: Decodable>(_ json: String, _: T.Type) -> T {
 "#;
 
 /// Swift checks that each value encodes to serde's JSON and decodes back from it.
-fn round_trip_checks<T>(cases: &[(&str, T, &str)]) -> String
+///
+/// `PhasesFormat` may split a type into `…Serialize` and `…Deserialize` halves
+/// (and names their wrapper structs after them), so where `exported` did, the
+/// encode check uses the former and the decode check the latter.
+fn round_trip_checks<T>(exported: &str, cases: &[(&str, T, &str)]) -> String
 where
     T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
 {
+    let split = phase_split_types(exported);
     cases
         .iter()
         .map(|(label, value, swift)| {
             let json = swift_sorted_json(value);
             assert_eq!(&serde_json::from_str::<T>(&json).unwrap(), value);
             let json = swift_literal(&json);
+            let serialize = phase_rename(swift, &split, "Serialize");
+            let deserialize = phase_rename(swift, &split, "Deserialize");
             format!(
-                "expect(encode({swift}), {json}, \"{label} encode\")\n\
-                 expect(encode(decode({json}, type(of: {swift}))), {json}, \"{label} decode\")\n"
+                "expect(encode({serialize}), {json}, \"{label} encode\")\n\
+                 expect(encode(decode({json}, type(of: {deserialize}))), {json}, \"{label} decode\")\n"
             )
         })
         .collect()
+}
+
+/// The types `PhasesFormat` split, which are declared as a two-case enum over
+/// their halves.
+fn phase_split_types(exported: &str) -> Vec<&str> {
+    exported
+        .lines()
+        .zip(exported.lines().skip(1))
+        .filter(|(_, next)| next.trim_start().starts_with("case serialize("))
+        .filter_map(|(declaration, _)| {
+            declaration
+                .strip_prefix("public enum ")?
+                .split([':', '<'])
+                .next()
+        })
+        .collect()
+}
+
+/// Insert `phase` after the split type name that starts each identifier.
+fn phase_rename(swift: &str, split: &[&str], phase: &str) -> String {
+    let mut out = String::new();
+    let mut identifier = String::new();
+    for c in swift.chars().chain(['\0']) {
+        if c.is_alphanumeric() || c == '_' {
+            identifier.push(c);
+            continue;
+        }
+        match split
+            .iter()
+            .filter(|name| identifier.starts_with(**name))
+            .max_by_key(|name| name.len())
+        {
+            Some(name) => {
+                out.push_str(name);
+                out.push_str(phase);
+                out.push_str(&identifier[name.len()..]);
+            }
+            None => out.push_str(&identifier),
+        }
+        identifier.clear();
+        if c != '\0' {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
@@ -3352,14 +3403,6 @@ fn swift_recursive_types_round_trip() {
         },
         "RecursiveA(b: RecursiveB(a: RecursiveA(b: nil)))",
     )];
-    let checks = [
-        round_trip_checks(&cases),
-        round_trip_checks(&nodes),
-        round_trip_checks(&tuples),
-        round_trip_checks(&newtypes),
-        round_trip_checks(&mutual),
-    ]
-    .concat();
 
     let types = Types::default()
         .register::<RecursiveEnum>()
@@ -3388,13 +3431,104 @@ fn swift_recursive_types_round_trip() {
                 "{mode} is missing `{case}`:\n{exported}"
             );
         }
-        // `PhasesFormat` splits each recursive type into `…Serialize` and
-        // `…Deserialize` halves, so the checks' type names only apply to the
-        // other formats.
-        let checks = if mode == "serde_phases" { "" } else { &checks };
+        let checks = [
+            round_trip_checks(&exported, &cases),
+            round_trip_checks(&exported, &nodes),
+            round_trip_checks(&exported, &tuples),
+            round_trip_checks(&exported, &newtypes),
+            round_trip_checks(&exported, &mutual),
+        ]
+        .concat();
         run_swift(
             &exported,
             &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+        );
+    }
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+#[serde(untagged)]
+#[allow(non_snake_case)]
+enum UntaggedEnum {
+    Unit,
+    Text(String),
+    Pair(u32, Option<String>),
+    Empty(),
+    Named { a: u32 },
+    SelfNamed { SelfNamed: bool },
+    Number(u32),
+}
+
+/// serde writes an untagged variant's bare payload (`null` for a unit variant)
+/// and decodes the first variant, in declaration order, that matches.
+/// <https://github.com/specta-rs/specta/pull/659>
+#[test]
+fn swift_untagged_enum_round_trip() {
+    use UntaggedEnum::*;
+
+    let cases = [
+        ("unit", Unit, "UntaggedEnum.unit"),
+        ("text", Text("x".into()), r#"UntaggedEnum.text("x")"#),
+        ("pair", Pair(1, None), "UntaggedEnum.pair(1, nil)"),
+        (
+            "pair some",
+            Pair(1, Some("y".into())),
+            r#"UntaggedEnum.pair(1, "y")"#,
+        ),
+        ("empty", Empty(), "UntaggedEnum.empty"),
+        (
+            "named",
+            Named { a: 2 },
+            "UntaggedEnum.named(UntaggedEnumNamedData(a: 2))",
+        ),
+        (
+            "self named",
+            SelfNamed { SelfNamed: true },
+            "UntaggedEnum.selfNamed(UntaggedEnumSelfNamedData(selfNamed: true))",
+        ),
+        ("number", Number(3), "UntaggedEnum.number(3)"),
+    ];
+    let wire = cases
+        .iter()
+        .map(|(_, value, _)| serde_json::to_string(value).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        wire,
+        [
+            "null",
+            r#""x""#,
+            "[1,null]",
+            r#"[1,"y"]"#,
+            "[]",
+            r#"{"a":2}"#,
+            r#"{"SelfNamed":true}"#,
+            "3"
+        ]
+    );
+    // serde rejects an array with extra elements rather than ignoring them.
+    let rejected = r#"[1,null,2]"#;
+    assert!(serde_json::from_str::<UntaggedEnum>(rejected).is_err());
+    let rejects = format!(
+        "precondition((try? JSONDecoder().decode(UntaggedEnum.self, from: {}.data(using: .utf8)!)) == nil, \"extra elements\")\n",
+        swift_literal(rejected)
+    );
+
+    let types = Types::default().register::<UntaggedEnum>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default()
+            .unknown_variants(true)
+            .export(&types, format)
+            .unwrap();
+        assert!(!exported.contains("JSONValue"), "{mode}:\n{exported}");
+        let checks = round_trip_checks(&exported, &cases);
+        let rejects = rejects.replace(
+            "UntaggedEnum",
+            &phase_rename("UntaggedEnum", &phase_split_types(&exported), "Deserialize"),
+        );
+        run_swift(
+            &exported,
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}{rejects}print(\"SWIFT-OK\")\n"),
         );
     }
 }
