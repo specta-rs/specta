@@ -675,7 +675,7 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
 
             quote! {
                 #[doc(hidden)]
-                #[allow(non_snake_case)]
+                #[allow(non_snake_case, deprecated)]
                 #[#crate_ref::collect::internal::small_ctor::ctor]
                 unsafe fn #export_fn_name() {
                     #crate_ref::collect::internal::register::<#ident<#(#generic_params),*>>();
@@ -1015,7 +1015,10 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
 
     let emitted = {
         quote! {
+            // The container, or a variant or field it names, may be
+            // `#[deprecated]`; the derive itself must not warn about it.
             #[automatically_derived]
+            #[allow(deprecated)]
             impl #bounds #crate_ref::Type for #ident #type_args #where_bound {
                 // The aliases are imported into the body, so this signature — which
                 // is checked against the trait's — keeps the real paths.

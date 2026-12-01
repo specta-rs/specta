@@ -27,6 +27,7 @@ mod jsonschema;
 mod kotlin;
 mod layouts;
 mod legacy_impls;
+mod macro_deprecated_lints;
 mod macro_doc_attrs;
 mod macro_generic_variant_override;
 mod macro_repr_transparent_enum;

@@ -2844,7 +2844,6 @@ fn swift_generated_variant_wrapper_names_are_validated() {
 /// An error.
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
-#[allow(deprecated)]
 enum MetaError {
     /// The caller should retry.
     Unavailable,
@@ -2873,7 +2872,6 @@ enum MetaError {
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
 #[serde(tag = "kind")]
-#[allow(deprecated)]
 enum MetaTagged {
     /// Throttled.
     Throttled {
@@ -2888,7 +2886,6 @@ enum MetaTagged {
 /// A struct.
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
-#[allow(deprecated)]
 struct MetaPayload {
     /// A documented field.
     pub name: String,
@@ -2902,13 +2899,11 @@ struct MetaPayload {
 struct MetaNewtype(
     /// The wrapped value.
     #[deprecated]
-    #[allow(deprecated)]
     String,
 );
 
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
-#[allow(deprecated)]
 struct MetaTuple(
     /// The first element.
     String,
@@ -2921,7 +2916,6 @@ struct MetaTuple(
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
 #[deprecated = "use MetaError"]
-#[allow(deprecated)]
 enum MetaOldEnum {
     #[deprecated]
     A {
@@ -2971,7 +2965,6 @@ fn swift_tuple_variant_field_docs_fold_into_case_docs() {
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
 #[serde(tag = "t", content = "c")]
-#[allow(deprecated)]
 enum MetaAdjacent {
     #[deprecated]
     Unit,
@@ -2988,7 +2981,6 @@ enum MetaAdjacent {
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
 #[serde(rename_all = "snake_case")]
-#[allow(deprecated)]
 enum MetaString {
     Active,
     #[deprecated]
@@ -2997,7 +2989,6 @@ enum MetaString {
 
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
-#[allow(deprecated)]
 enum MetaGeneric<T> {
     #[deprecated]
     Value(T),
@@ -3013,7 +3004,6 @@ enum MetaGeneric<T> {
 
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
-#[allow(deprecated)]
 struct MetaOptional<T> {
     #[deprecated]
     #[serde(default)]
