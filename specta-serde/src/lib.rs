@@ -146,9 +146,9 @@ pub enum Phase {
 /// This formatter validates the graph for unified export and applies serde
 /// container, variant, and field behavior that affects the exported shape, such
 /// as renames, tagging, defaults, flattening, and compatible conversion attrs.
-/// [`map_type`](specta::Format::map_type) expects the graph that
-/// [`map_types`](specta::Format::map_types) returned, as Specta's exporters
-/// pass it, and skips the declarations `map_types` already validated.
+/// As [`specta::Format::map_type`] requires, `map_type` expects the graph that
+/// [`map_types`](specta::Format::map_types) returned, and skips the
+/// declarations `map_types` already validated.
 ///
 /// When a single safe type can contain both directions, this formatter widens
 /// the shared shape. For example, conditional serialization makes a field
