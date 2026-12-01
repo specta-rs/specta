@@ -75,4 +75,5 @@ fn compile_errors() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/macro/associated_items.rs");
     t.compile_fail("tests/macro/compile_error.rs");
+    t.compile_fail("tests/macro/deprecated_type_override.rs");
 }

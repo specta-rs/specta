@@ -1,7 +1,7 @@
-//! Deriving `Type` for a deprecated item, or one with deprecated variants or
-//! fields, must not warn: the user can only silence their own code, not the
-//! derive's. This module fails to compile if any derive below emits a
-//! `deprecated` warning.
+//! Deriving `Type` for a deprecated item, one with deprecated variants or
+//! fields, or one that allows `deprecated`, must not warn: the user can only
+//! silence their own code, not the derive's. This module fails to compile if
+//! any derive below emits a `deprecated` warning.
 #![deny(deprecated)]
 
 use specta::{Type, Types};
@@ -70,6 +70,13 @@ struct Fields {
     value: String,
 }
 
+#[derive(Type)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+struct UsesDeprecated {
+    old: OldStruct,
+}
+
 #[test]
 #[allow(deprecated)]
 fn deprecated_items_derive_without_warnings() {
@@ -82,5 +89,6 @@ fn deprecated_items_derive_without_warnings() {
         .register::<OldTransparent>()
         .register::<OldEnum<String>>()
         .register::<Members>()
-        .register::<Fields>();
+        .register::<Fields>()
+        .register::<UsesDeprecated>();
 }

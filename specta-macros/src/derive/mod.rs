@@ -3,7 +3,7 @@ use r#enum::parse_enum;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use r#struct::{ContainerItems, decode_items, parse_struct};
-use syn::{Data, DeriveInput, GenericParam, parse2};
+use syn::{Data, DeriveInput, GenericParam, Token, parse2, punctuated::Punctuated};
 
 use crate::derive::attr::parse::{AttrExtract, invisible, parse_attrs, unraw_raw_ident};
 
@@ -181,6 +181,7 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
     // We pass all the attributes at the start and when decoding them pop them off the list.
     // This means at the end we can check for any that weren't consumed and throw an error.
     let raw_attrs = attrs; // Preserve raw attrs before parse_attrs shadows the variable
+    let allow_deprecated = allows_deprecated(&parsed).then(|| quote!(#[allow(deprecated)]));
     let (attrs, container_attrs) = {
         let mut attrs = parse_attrs(attrs)?;
         let container_attrs =
@@ -675,7 +676,8 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
 
             quote! {
                 #[doc(hidden)]
-                #[allow(non_snake_case, deprecated)]
+                #[allow(non_snake_case)]
+                #allow_deprecated
                 #[#crate_ref::collect::internal::small_ctor::ctor]
                 unsafe fn #export_fn_name() {
                     #crate_ref::collect::internal::register::<#ident<#(#generic_params),*>>();
@@ -1015,10 +1017,8 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
 
     let emitted = {
         quote! {
-            // The container, or a variant or field it names, may be
-            // `#[deprecated]`; the derive itself must not warn about it.
             #[automatically_derived]
-            #[allow(deprecated)]
+            #allow_deprecated
             impl #bounds #crate_ref::Type for #ident #type_args #where_bound {
                 // The aliases are imported into the body, so this signature — which
                 // is checked against the trait's — keeps the real paths.
@@ -1038,6 +1038,28 @@ fn expand_tokens(input: TokenStream, source_suffix: &str) -> syn::Result<TokenSt
         }
     };
     Ok(emitted)
+}
+
+/// Whether the derived items allow `deprecated`, which the user cannot do for
+/// them. Like serde's derive, that is when the container or one of its variants
+/// is `#[deprecated]` or `#[allow(deprecated)]`, so a deprecated path the user
+/// names elsewhere (e.g. `#[specta(type = ...)]`) still warns.
+fn allows_deprecated(input: &DeriveInput) -> bool {
+    let variant_attrs = match &input.data {
+        Data::Enum(data) => Some(&data.variants),
+        _ => None,
+    }
+    .into_iter()
+    .flatten()
+    .flat_map(|variant| &variant.attrs);
+
+    input.attrs.iter().chain(variant_attrs).any(|attr| {
+        attr.path().is_ident("deprecated")
+            || attr.path().is_ident("allow")
+                && attr
+                    .parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
+                    .is_ok_and(|lints| lints.iter().any(|lint| lint.is_ident("deprecated")))
+    })
 }
 
 /// Declares a placeholder type for each of `params` that resolves to a
