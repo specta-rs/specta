@@ -416,10 +416,11 @@ struct of a named-field variant). Swift cannot document an associated value, so
 docs on a tuple variant's fields are folded into the case's docs as a list.
 
 `#[deprecated]` on a type, variant or field becomes
-`@available(*, deprecated, message: "...")`. The generated `Codable` code that
-has to name a deprecated member is marked
-`@diagnose(DeprecatedDeclaration, as: ignored)` so it does not warn on Swift 6.4
-and later; older compilers skip the attribute and report those warnings.
+`@available(*, deprecated, message: "...")`, which is repeated on the generated
+extensions of a deprecated type. The generated `Codable` code that has to name a
+deprecated member is marked `@diagnose(DeprecatedDeclaration, as: ignored)` so
+it does not warn on Swift 6.4 and later; older compilers skip the attribute and
+report those warnings.
 
 ## Examples
 

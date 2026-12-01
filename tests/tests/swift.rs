@@ -2917,6 +2917,20 @@ struct MetaTuple(
     u32,
 );
 
+/// A deprecated enum, whose `Codable` extension must be deprecated too.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated = "use MetaError"]
+#[allow(deprecated)]
+enum MetaOldEnum {
+    #[deprecated]
+    A {
+        value: u32,
+    },
+    B(String),
+}
+
+#[allow(deprecated)]
 fn metadata_types() -> Types {
     Types::default()
         .register::<MetaError>()
@@ -2924,6 +2938,7 @@ fn metadata_types() -> Types {
         .register::<MetaPayload>()
         .register::<MetaNewtype>()
         .register::<MetaTuple>()
+        .register::<MetaOldEnum>()
 }
 
 #[test]
@@ -2953,34 +2968,140 @@ fn swift_tuple_variant_field_docs_fold_into_case_docs() {
     );
 }
 
-/// Deprecated members must not make the generated codecs warn, so the output
-/// stays clean for projects that build with warnings as errors.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t", content = "c")]
+#[allow(deprecated)]
+enum MetaAdjacent {
+    #[deprecated]
+    Unit,
+    #[deprecated]
+    Newtype(MetaPayload),
+    #[deprecated]
+    Struct { a: u32 },
+    Fields {
+        #[deprecated]
+        a: u32,
+    },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(rename_all = "snake_case")]
+#[allow(deprecated)]
+enum MetaString {
+    Active,
+    #[deprecated]
+    OldActive,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+enum MetaGeneric<T> {
+    #[deprecated]
+    Value(T),
+    #[deprecated]
+    Named { value: T },
+    Other {
+        #[deprecated]
+        value: T,
+    },
+    #[deprecated]
+    Pair(String, u32),
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+struct MetaOptional<T> {
+    #[deprecated]
+    #[serde(default)]
+    defaulted: u32,
+    #[deprecated]
+    optional: Option<T>,
+    #[deprecated]
+    #[serde(rename = "type")]
+    kind: String,
+    #[deprecated]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skippable: Option<u32>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind")]
+#[deprecated]
+enum MetaOldTagged<T> {
+    A { value: T },
+    B,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+enum MetaOldEmpty {}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+struct MetaOldStruct<T> {
+    value: T,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+struct MetaOldNewtype(String);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[deprecated]
+struct MetaOldTuple(String, u32);
+
+/// Deprecated types and members must not make the generated code warn, so the
+/// output stays clean for projects that build with warnings as errors.
 #[test]
+#[allow(deprecated)]
 fn swift_deprecated_members_compile_without_warnings() {
     if !has_swift_toolchain() {
         return;
     }
 
+    let types = metadata_types()
+        .register::<MetaAdjacent>()
+        .register::<MetaString>()
+        .register::<MetaGeneric<String>>()
+        .register::<MetaOptional<String>>()
+        .register::<MetaOldTagged<String>>()
+        .register::<MetaOldEmpty>()
+        .register::<MetaOldStruct<String>>()
+        .register::<MetaOldNewtype>()
+        .register::<MetaOldTuple>();
+
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
     std::fs::create_dir_all(&root).unwrap();
     let temp = TempDir::new_in(root).unwrap();
-    let bindings = temp.path().join("Bindings.swift");
-    std::fs::write(
-        &bindings,
-        Swift::default()
-            .export(&metadata_types(), specta_serde::Format)
-            .unwrap(),
-    )
-    .unwrap();
+    for (name, swift) in [
+        ("Default", Swift::default()),
+        ("Unknown", Swift::default().unknown_variants(true)),
+    ] {
+        let bindings = temp.path().join(format!("{name}.swift"));
+        std::fs::write(
+            &bindings,
+            swift.export(&types, specta_serde::Format).unwrap(),
+        )
+        .unwrap();
 
-    let output = Command::new("swiftc")
-        .args(["-typecheck", "-warnings-as-errors"])
-        .arg(&bindings)
-        .output()
-        .expect("swiftc should be runnable");
-    assert!(
-        output.status.success(),
-        "the generated Swift warned:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+        let output = Command::new("swiftc")
+            .args(["-typecheck", "-warnings-as-errors"])
+            .arg(&bindings)
+            .output()
+            .expect("swiftc should be runnable");
+        assert!(
+            output.status.success(),
+            "the generated Swift ({name}) warned:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

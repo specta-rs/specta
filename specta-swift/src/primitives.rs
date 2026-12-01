@@ -495,7 +495,7 @@ fn swift_string_literal(value: &str) -> String {
 
 /// Render a declaration's docs as `///` lines at `indent`.
 fn push_docs(out: &mut String, indent: &str, docs: &str) {
-    for line in docs.lines().map(str::trim_start) {
+    for line in docs.trim().lines().map(str::trim_start) {
         out.push_str(indent);
         out.push_str("///");
         if !line.is_empty() {
@@ -803,13 +803,15 @@ pub fn export_type(
     }
     let mut result = String::new();
 
-    push_docs(&mut result, "", &ndt.docs);
+    let mut deprecation = String::new();
     push_deprecated(
-        &mut result,
+        &mut deprecation,
         "",
         ndt.deprecated.as_ref(),
         "This type is deprecated",
     );
+    push_docs(&mut result, "", &ndt.docs);
+    result.push_str(&deprecation);
 
     let generic_scope = ndt
         .generics
@@ -897,7 +899,7 @@ pub fn export_type(
                 result.push('}');
                 result.push_str(&uninhabited_enum_codable(&name));
                 result.push_str(&sendable_conditional_conformance(&name, &ndt.generics));
-                return Ok(result);
+                return Ok(deprecate_extensions(result, &name, &deprecation));
             }
 
             // Internal and adjacent tagging put the discriminant in a field, so
@@ -987,7 +989,19 @@ pub fn export_type(
     // values are the generic parameters, so the conformance is conditional.
     result.push_str(&sendable_conditional_conformance(&name, &ndt.generics));
 
-    Ok(result)
+    Ok(deprecate_extensions(result, &name, &deprecation))
+}
+
+/// Naming a deprecated type warns even in its own extensions, unless the
+/// extension is deprecated too, so each one repeats the type's `@available`.
+fn deprecate_extensions(declaration: String, name: &str, deprecation: &str) -> String {
+    if deprecation.is_empty() {
+        return declaration;
+    }
+    declaration.replace(
+        &format!("\nextension {name}:"),
+        &format!("\n{deprecation}extension {name}:"),
+    )
 }
 
 /// The `Sendable` conformance a generated type declaration should carry.

@@ -135,6 +135,64 @@ public struct MetaNewtype: Codable, Sendable {
     }
 }
 
+/// A deprecated enum, whose `Codable` extension must be deprecated too.
+@available(*, deprecated, message: "use MetaError")
+public enum MetaOldEnum: Sendable {
+    @available(*, deprecated, message: "This variant is deprecated")
+    case a(MetaOldEnumAData)
+    case b(String)
+}
+public struct MetaOldEnumAData: Codable, Sendable {
+    public let value: UInt32
+}
+
+// MARK: - MetaOldEnum Codable Implementation
+@available(*, deprecated, message: "use MetaError")
+extension MetaOldEnum: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case a = "A"
+        case b = "B"
+    }
+
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored)
+    #endif
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        
+        if container.allKeys.count != 1 {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Invalid number of keys found, expected one.")
+            )
+        }
+
+        let key = container.allKeys.first!
+        switch key {
+        case .a:
+            let data = try container.decode(MetaOldEnumAData.self, forKey: .a)
+            self = .a(data)
+        case .b:
+            let data = try container.decode(String.self, forKey: .b)
+            self = .b(data)
+        }
+    }
+
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored)
+    #endif
+    public func encode(to encoder: Encoder) throws {
+        switch self {
+        case .a(let data):
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(data, forKey: .a)
+        case .b(let data):
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(data, forKey: .b)
+        }
+    }
+}
+
+
 /// A struct.
 public struct MetaPayload: Codable, Sendable {
     /// A documented field.
