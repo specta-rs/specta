@@ -2589,6 +2589,21 @@ fn reference_to_swift(
                 && !matches!(dt.as_ref(), DataType::Enum(_))
                 && !contains_recursive_reference(dt)
             {
+                // Swift has no anonymous struct type to splice in, so an inline
+                // struct names its own declaration, which encodes identically.
+                // A generic one has no generic arguments left to name it with.
+                if let DataType::Struct(strct) = dt.as_ref()
+                    && !is_duration_struct(strct)
+                {
+                    return match &ndt.ty {
+                        Some(_) if ndt.generics.is_empty() => Ok(swift.naming.convert(&ndt.name)),
+                        _ => Err(Error::UnsupportedType(format!(
+                            "`#[specta(inline)]` struct `{}` has no Swift declaration to \
+                             inline, as Swift has no anonymous struct types",
+                            ndt.name
+                        ))),
+                    };
+                }
                 return datatype_to_swift(swift, format, types, dt, generic_scope.to_vec());
             }
 

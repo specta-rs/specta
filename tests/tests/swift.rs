@@ -3532,3 +3532,97 @@ fn swift_untagged_enum_round_trip() {
         );
     }
 }
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct InlinePoint {
+    x: u32,
+    y: u32,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum InlineVariant {
+    Point(#[specta(inline)] InlinePoint),
+    Named {
+        #[specta(inline)]
+        point: InlinePoint,
+    },
+    Leaf,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct InlineHolder {
+    #[specta(inline)]
+    point: InlinePoint,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct InlineGeneric<T> {
+    value: T,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum InlineGenericVariant {
+    Value(#[specta(inline)] InlineGeneric<u32>),
+}
+
+/// An inline struct used to splice its body into a type position. Swift has no
+/// anonymous struct type, so it names the struct's declaration instead, and a
+/// generic one, which has no generic arguments left to name, is an error.
+/// <https://github.com/specta-rs/specta/pull/659>
+#[test]
+fn swift_inline_struct_names_its_declaration() {
+    let point = || InlinePoint { x: 1, y: 2 };
+    let variants = [
+        (
+            "point",
+            InlineVariant::Point(point()),
+            "InlineVariant.point(InlinePoint(x: 1, y: 2))",
+        ),
+        (
+            "named",
+            InlineVariant::Named { point: point() },
+            "InlineVariant.named(InlineVariantNamedData(point: InlinePoint(x: 1, y: 2)))",
+        ),
+    ];
+    let holders = [(
+        "holder",
+        InlineHolder { point: point() },
+        "InlineHolder(point: InlinePoint(x: 1, y: 2))",
+    )];
+
+    let types = Types::default()
+        .register::<InlineVariant>()
+        .register::<InlineHolder>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default().export(&types, format).unwrap();
+        assert!(
+            exported.contains("    case point(InlinePoint)\n"),
+            "{mode}:\n{exported}"
+        );
+        let checks = [
+            round_trip_checks(&exported, &variants),
+            round_trip_checks(&exported, &holders),
+        ]
+        .concat();
+        run_swift(
+            &exported,
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+        );
+    }
+
+    for (mode, format, types) in
+        phase_collections(Types::default().register::<InlineGenericVariant>())
+    {
+        let err = Swift::default().export(&types, format).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("`#[specta(inline)]` struct `InlineGeneric`"),
+            "{mode}: {err}"
+        );
+    }
+}
