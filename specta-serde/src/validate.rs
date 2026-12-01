@@ -2748,3 +2748,104 @@ fn named_reference_ty<'a>(reference: &'a NamedReference, types: &'a Types) -> Op
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use specta::{
+        Types,
+        datatype::{
+            DataType, Field, Generic, GenericDefinition, List, NamedDataType, Primitive, Struct,
+        },
+    };
+
+    use super::{ApplyMode, FlattenDirections, ValidationPath, ValidationVisits, inner};
+
+    fn walk_root(
+        dt: &DataType,
+        types: &Types,
+        visits: &mut ValidationVisits,
+    ) -> Result<(), crate::Error> {
+        let result = inner(
+            dt,
+            types,
+            visits,
+            &mut ValidationPath::new("<root>"),
+            ApplyMode::Unified,
+            true,
+            None,
+            FlattenDirections::LIVE,
+        );
+        visits.finish_root();
+        result
+    }
+
+    // A generic argument bigger than `RESOLVED_KEY_NODE_BUDGET` makes every
+    // `Flatten<T>` reached through `Outer<T>` share one syntactic key, so the
+    // first root's cycle guard skips `Flatten<Vec<Big>>` inside `Closed`. That
+    // root must not mark `Closed` as checked, or a later root would skip it
+    // too and accept the sequence flatten.
+    #[test]
+    fn syntactic_key_fallback_does_not_reuse_the_roots_visits() {
+        let t = Generic::new("T".into());
+        let generic = |name: &'static str, types: &mut Types, ty: DataType| {
+            NamedDataType::new(name, types, |_, ndt| {
+                ndt.generics = Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
+                ndt.ty = Some(ty);
+            })
+        };
+
+        let mut types = Types::default();
+        let mut payload = Field::new(t.clone().into());
+        payload.attributes.insert("serde:field:flatten", true);
+        let flatten = generic(
+            "Flatten",
+            &mut types,
+            Struct::named().field("payload", payload).build(),
+        );
+        let outer = generic(
+            "Outer",
+            &mut types,
+            Struct::named()
+                .field(
+                    "inner",
+                    Field::new(
+                        flatten
+                            .reference(vec![(t.clone(), t.clone().into())])
+                            .into(),
+                    ),
+                )
+                .build(),
+        );
+
+        let big = (0..300)
+            .fold(Struct::named(), |strct, i| {
+                strct.field(format!("f{i}"), Field::new(Primitive::str.into()))
+            })
+            .build();
+        let outer_of = |arg| DataType::from(outer.reference(vec![(t.clone(), arg)]));
+
+        let closed = NamedDataType::new("Closed", &mut types, |_, ndt| {
+            ndt.ty = Some(
+                Struct::named()
+                    .field("bad", Field::new(outer_of(List::new(big.clone()).into())))
+                    .build(),
+            );
+        });
+        let closed: DataType = closed.reference(vec![]).into();
+
+        let first = Struct::named()
+            .field("ok", Field::new(outer_of(big.clone())))
+            .field("closed", Field::new(closed.clone()))
+            .build();
+        let second = Struct::named().field("closed", Field::new(closed)).build();
+
+        let mut visits = ValidationVisits::batch();
+        walk_root(&first, &types, &mut visits)
+            .expect("the shared fallback key skips the invalid instantiation");
+        let err = walk_root(&second, &types, &mut visits)
+            .expect_err("`Closed` flattens a sequence")
+            .to_string();
+        assert!(err.contains("Flatten.payload"), "{err}");
+    }
+}
