@@ -35,6 +35,10 @@ jobs:
           # PATH. Runners ship Node, so pin this to turn a missing runtime into
           # a hard failure instead of a silent skip.
           SPECTA_REQUIRE_NODE: 1
+          # The Swift tests skip without `swiftc`, and the warnings test also
+          # needs Swift 6.4 for `@diagnose`. The Ubuntu image ships Swift 6.4,
+          # so fail there instead of skipping; macOS's default Xcode is older.
+          SPECTA_REQUIRE_SWIFT: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
         run: cargo test --all-features
       - name: Build without default features
         run: cargo build --all --no-default-features

@@ -1155,12 +1155,47 @@ fn swift_wire_types() -> Types {
 }
 
 /// Whether the host provides `swiftc`; the generated-code regression tests are
-/// skipped without it, like the Go toolchain tests.
+/// skipped without it, like the Go toolchain tests. Set `SPECTA_REQUIRE_SWIFT=1`
+/// on a host with Swift 6.4 or later to make a missing or older toolchain fail
+/// instead.
 fn has_swift_toolchain() -> bool {
-    Command::new("swiftc")
+    let found = Command::new("swiftc")
         .arg("--version")
         .output()
-        .is_ok_and(|output| output.status.success())
+        .is_ok_and(|output| output.status.success());
+    assert!(
+        found || !swift_required(),
+        "SPECTA_REQUIRE_SWIFT is set but `swiftc` was not found on PATH"
+    );
+    found
+}
+
+fn swift_required() -> bool {
+    std::env::var_os("SPECTA_REQUIRE_SWIFT").is_some_and(|value| !value.is_empty())
+}
+
+/// Whether `swiftc` supports `@diagnose` (Swift 6.4 or later), which the
+/// generated code needs to silence its own deprecation warnings.
+fn swift_supports_diagnose() -> bool {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
+    std::fs::create_dir_all(&root).unwrap();
+    let temp = TempDir::new_in(root).unwrap();
+    let probe = temp.path().join("Probe.swift");
+    std::fs::write(
+        &probe,
+        "#if !hasAttribute(diagnose)\n#error(\"no @diagnose\")\n#endif\n",
+    )
+    .unwrap();
+    let supported = Command::new("swiftc")
+        .arg("-typecheck")
+        .arg(&probe)
+        .output()
+        .is_ok_and(|output| output.status.success());
+    assert!(
+        supported || !swift_required(),
+        "SPECTA_REQUIRE_SWIFT is set but `swiftc` does not support `@diagnose` (Swift 6.4)"
+    );
+    supported
 }
 
 /// Render a string as a Swift string literal.
@@ -3133,7 +3168,8 @@ enum MetaUsesOldUntagged {
 #[test]
 #[allow(deprecated)]
 fn swift_deprecated_members_compile_without_warnings() {
-    if !has_swift_toolchain() {
+    // Older compilers skip `@diagnose` and still warn, by design.
+    if !has_swift_toolchain() || !swift_supports_diagnose() {
         return;
     }
 
