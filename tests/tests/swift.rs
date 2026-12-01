@@ -2837,3 +2837,150 @@ fn swift_generated_variant_wrapper_names_are_validated() {
     assert!(message.contains("EVData"), "{message}");
     assert!(message.contains("generated variant wrapper"), "{message}");
 }
+
+// Variant and field docs and deprecations reach the generated Swift.
+// See <https://github.com/specta-rs/specta/issues/655>.
+
+/// An error.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+enum MetaError {
+    /// The caller should retry.
+    Unavailable,
+    /// Not retryable.
+    #[deprecated = "use Unavailable"]
+    Gone,
+    /// A variant with a payload.
+    Limited {
+        /// Milliseconds to wait.
+        retry_after: u64,
+        /// The old wait.
+        #[deprecated = "use retry_after"]
+        old_retry_after: u64,
+    },
+    /// A tuple variant.
+    Pair(
+        /// The first value.
+        String,
+        /// The second value,
+        /// over two lines.
+        u32,
+    ),
+}
+
+/// An internally tagged error.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "kind")]
+#[allow(deprecated)]
+enum MetaTagged {
+    /// Throttled.
+    Throttled {
+        /// The old wait.
+        #[deprecated]
+        old_retry_after: u64,
+    },
+    #[deprecated = "gone"]
+    Removed,
+}
+
+/// A struct.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+struct MetaPayload {
+    /// A documented field.
+    pub name: String,
+    /// A deprecated field.
+    #[deprecated = "use name"]
+    pub old_name: String,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct MetaNewtype(
+    /// The wrapped value.
+    #[deprecated]
+    #[allow(deprecated)]
+    String,
+);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(deprecated)]
+struct MetaTuple(
+    /// The first element.
+    String,
+    /// The second element.
+    #[deprecated = "drop it"]
+    u32,
+);
+
+fn metadata_types() -> Types {
+    Types::default()
+        .register::<MetaError>()
+        .register::<MetaTagged>()
+        .register::<MetaPayload>()
+        .register::<MetaNewtype>()
+        .register::<MetaTuple>()
+}
+
+#[test]
+fn swift_variant_and_field_metadata() {
+    insta::assert_snapshot!(
+        "swift-variant-and-field-metadata",
+        Swift::default()
+            .export(&metadata_types(), specta_serde::Format)
+            .unwrap()
+    );
+}
+
+/// Swift cannot document an associated value, so a tuple variant's field docs
+/// are folded into the case's docs. specta-serde rewrites a tuple variant's
+/// fields into one tuple-typed field, which has nowhere to keep them, so this
+/// only applies to formats that keep the declared fields.
+#[test]
+fn swift_tuple_variant_field_docs_fold_into_case_docs() {
+    let output = Swift::default()
+        .export(&Types::default().register::<MetaError>(), IdentityFormat)
+        .unwrap();
+    assert!(
+        output.contains(
+            "    /// A tuple variant.\n    ///\n    /// - 0: The first value.\n    /// - 1: The second value, over two lines.\n    case pair(String, UInt32)\n"
+        ),
+        "{output}"
+    );
+}
+
+/// Deprecated members must not make the generated codecs warn, so the output
+/// stays clean for projects that build with warnings as errors.
+#[test]
+fn swift_deprecated_members_compile_without_warnings() {
+    if !has_swift_toolchain() {
+        return;
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
+    std::fs::create_dir_all(&root).unwrap();
+    let temp = TempDir::new_in(root).unwrap();
+    let bindings = temp.path().join("Bindings.swift");
+    std::fs::write(
+        &bindings,
+        Swift::default()
+            .export(&metadata_types(), specta_serde::Format)
+            .unwrap(),
+    )
+    .unwrap();
+
+    let output = Command::new("swiftc")
+        .args(["-typecheck", "-warnings-as-errors"])
+        .arg(&bindings)
+        .output()
+        .expect("swiftc should be runnable");
+    assert!(
+        output.status.success(),
+        "the generated Swift warned:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

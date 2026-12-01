@@ -1,10 +1,12 @@
 //! Primitive type conversion from Rust to Swift.
 
+use std::borrow::Cow;
+
 use specta::{
     Format, Types,
     datatype::{
-        DataType, Enum, Field, Fields, Generic, GenericDefinition, NamedFields, NamedReferenceType,
-        Primitive, Reference, Struct, Variant,
+        DataType, Deprecated, Enum, Field, Fields, Generic, GenericDefinition, NamedFields,
+        NamedReferenceType, Primitive, Reference, Struct, Variant,
     },
 };
 
@@ -491,6 +493,112 @@ fn swift_string_literal(value: &str) -> String {
     out
 }
 
+/// Render a declaration's docs as `///` lines at `indent`.
+fn push_docs(out: &mut String, indent: &str, docs: &str) {
+    for line in docs.lines().map(str::trim_start) {
+        out.push_str(indent);
+        out.push_str("///");
+        if !line.is_empty() {
+            out.push(' ');
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+}
+
+/// Render a `#[deprecated]` as Swift's `@available(*, deprecated)` at `indent`.
+fn push_deprecated(
+    out: &mut String,
+    indent: &str,
+    deprecated: Option<&Deprecated>,
+    fallback: &str,
+) {
+    let Some(deprecated) = deprecated else {
+        return;
+    };
+    let message = deprecated
+        .note
+        .as_deref()
+        .filter(|note| !note.trim().is_empty())
+        .unwrap_or(fallback);
+    out.push_str(&format!(
+        "{indent}@available(*, deprecated, message: {})\n",
+        swift_string_literal(message)
+    ));
+}
+
+/// Render a field's docs and deprecation ahead of its property declaration.
+fn push_field_metadata(out: &mut String, field: &Field) {
+    push_docs(out, "    ", &field.docs);
+    push_deprecated(
+        out,
+        "    ",
+        field.deprecated.as_ref(),
+        "This field is deprecated",
+    );
+}
+
+/// Swift warns wherever a deprecated declaration is used, including inside the
+/// generated codec of the type that declares it. `@diagnose` (SE-0522, Swift
+/// 6.4) silences that inside one function without changing the public API;
+/// older compilers skip the attribute and still warn.
+fn silence_deprecations(enabled: bool) -> &'static str {
+    if enabled {
+        "    #if hasAttribute(diagnose)\n    @diagnose(DeprecatedDeclaration, as: ignored)\n    #endif\n"
+    } else {
+        ""
+    }
+}
+
+fn fields_deprecated(fields: &Fields) -> bool {
+    match fields {
+        Fields::Unit => false,
+        Fields::Unnamed(fields) => fields.fields.iter().any(|f| f.deprecated.is_some()),
+        Fields::Named(fields) => fields.fields.iter().any(|(_, f)| f.deprecated.is_some()),
+    }
+}
+
+/// Whether an enum's generated codec names a deprecated case or payload field.
+fn enum_has_deprecations(e: &Enum) -> bool {
+    e.variants
+        .iter()
+        .filter(|(_, variant)| !variant.skip)
+        .any(|(_, variant)| variant.deprecated.is_some() || fields_deprecated(&variant.fields))
+}
+
+/// A variant's docs, with the docs of its tuple fields folded in as a list:
+/// Swift cannot document an associated value on its own.
+fn variant_docs(variant: &Variant) -> Cow<'_, str> {
+    let Fields::Unnamed(fields) = &variant.fields else {
+        return Cow::Borrowed(&variant.docs);
+    };
+    let items = fields
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field.ty.is_some() && !field.docs.trim().is_empty())
+        .map(|(index, field)| {
+            let docs = field
+                .docs
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("- {index}: {docs}")
+        })
+        .collect::<Vec<_>>();
+    if items.is_empty() {
+        return Cow::Borrowed(&variant.docs);
+    }
+    let mut docs = variant.docs.trim_end().to_string();
+    if !docs.is_empty() {
+        docs.push_str("\n\n");
+    }
+    docs.push_str(&items.join("\n"));
+    Cow::Owned(docs)
+}
+
 fn is_unit_payload(variant_name: &str, dt: &DataType) -> bool {
     let dt = normalized_payload(variant_name, dt);
 
@@ -695,31 +803,13 @@ pub fn export_type(
     }
     let mut result = String::new();
 
-    // Add JSDoc-style comments if present
-    if !ndt.docs.is_empty() {
-        let docs = &ndt.docs;
-        // Handle multi-line comments properly
-        for line in docs.lines() {
-            result.push_str("/// ");
-            // Trim leading whitespace from the line to avoid extra spaces
-            result.push_str(line.trim_start());
-            result.push('\n');
-        }
-    }
-
-    // Add deprecated annotation if present
-    if let Some(deprecated) = ndt.deprecated.as_ref() {
-        let message = deprecated
-            .note
-            .as_deref()
-            .filter(|note| !note.trim().is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "This type is deprecated".to_string());
-        result.push_str(&format!(
-            "@available(*, deprecated, message: {})\n",
-            swift_string_literal(&message)
-        ));
-    }
+    push_docs(&mut result, "", &ndt.docs);
+    push_deprecated(
+        &mut result,
+        "",
+        ndt.deprecated.as_ref(),
+        "This type is deprecated",
+    );
 
     let generic_scope = ndt
         .generics
@@ -1372,6 +1462,7 @@ fn struct_to_swift(
                     // absent on deserialize; Swift's closest representation
                     // is an Optional property.
                     let optional_marker = optional_suffix(field, ty);
+                    push_field_metadata(&mut result, field);
                     result.push_str(&format!(
                         "    public let field{}: {}{}\n",
                         i, field_type, optional_marker
@@ -1401,11 +1492,14 @@ fn struct_to_swift(
 
             let mut result = String::new();
             for field in &live {
+                push_field_metadata(&mut result, field.field);
                 result.push_str(&format!(
                     "    public let {}: {}\n",
                     field.property, field.property_type
                 ));
             }
+            let silence =
+                silence_deprecations(live.iter().any(|field| field.field.deprecated.is_some()));
 
             // A hand-written codec needs its `CodingKeys` spelled out: the
             // compiler only synthesises them alongside a synthesised codec.
@@ -1432,14 +1526,16 @@ fn struct_to_swift(
                 .collect::<Vec<_>>()
                 .join("\n");
             result.push_str(&format!(
-                "\n    public init({parameters}) {{\n{assignments}\n    }}\n"
+                "\n{silence}    public init({parameters}) {{\n{assignments}\n    }}\n"
             ));
 
             // serde accepts an absent key only for an `Option<T>` or a
             // `#[serde(default)]` field (see `may_be_absent_on_decode`); every
             // other field, including one with a bare `skip_serializing_if`, is
             // required.
-            result.push_str("\n    public init(from decoder: Decoder) throws {\n");
+            result.push_str(&format!(
+                "\n{silence}    public init(from decoder: Decoder) throws {{\n"
+            ));
             result.push_str(
                 "        let container = try decoder.container(keyedBy: CodingKeys.self)\n",
             );
@@ -1461,7 +1557,9 @@ fn struct_to_swift(
             // only a `skip_serializing_if` field. A defaulted non-`Option`
             // field is also omitted when nil, because Swift cannot know the
             // Rust default that serde would otherwise write.
-            result.push_str("\n    public func encode(to encoder: Encoder) throws {\n");
+            result.push_str(&format!(
+                "\n{silence}    public func encode(to encoder: Encoder) throws {{\n"
+            ));
             result
                 .push_str("        var container = encoder.container(keyedBy: CodingKeys.self)\n");
             for field in &live {
@@ -1805,18 +1903,24 @@ fn newtype_struct_body(
     let property_type = datatype_to_swift(swift, format, types, original, generic_scope.clone())?;
     let decode_type = element_decode_type(swift, format, types, &element, generic_scope)?;
 
+    let silence = silence_deprecations(field.deprecated.is_some());
     let mut body = String::new();
+    push_field_metadata(&mut body, field);
     body.push_str(&format!("    public let value: {property_type}\n\n"));
     body.push_str(&format!(
-        "    public init(value: {property_type}) {{\n        self.value = value\n    }}\n\n"
+        "{silence}    public init(value: {property_type}) {{\n        self.value = value\n    }}\n\n"
     ));
-    body.push_str("    public init(from decoder: Decoder) throws {\n");
+    body.push_str(&format!(
+        "{silence}    public init(from decoder: Decoder) throws {{\n"
+    ));
     body.push_str("        let container = try decoder.singleValueContainer()\n");
     body.push_str(&format!(
         "        self.value = try container.decode({decode_type}.self)\n"
     ));
     body.push_str("    }\n\n");
-    body.push_str("    public func encode(to encoder: Encoder) throws {\n");
+    body.push_str(&format!(
+        "{silence}    public func encode(to encoder: Encoder) throws {{\n"
+    ));
     body.push_str("        var container = encoder.singleValueContainer()\n");
     body.push_str("        try container.encode(value)\n");
     body.push_str("    }\n");
@@ -1836,6 +1940,11 @@ fn sequence_struct_body(
     generic_scope: Vec<Generic>,
 ) -> Result<String, Error> {
     let elements = wire_elements(struct_name, fields, false)?;
+    let silence = silence_deprecations(
+        elements
+            .iter()
+            .any(|element| element.field.deprecated.is_some()),
+    );
 
     let mut body = String::new();
     let mut parameters = Vec::new();
@@ -1843,6 +1952,7 @@ fn sequence_struct_body(
     for element in &elements {
         let property_type =
             element_property_type(swift, format, types, element, generic_scope.clone())?;
+        push_field_metadata(&mut body, element.field);
         body.push_str(&format!(
             "    public let {}: {property_type}\n",
             element.property
@@ -1859,12 +1969,14 @@ fn sequence_struct_body(
     } else {
         body.push('\n');
         body.push_str(&format!(
-            "    public init({}) {{\n{}\n    }}\n\n",
+            "{silence}    public init({}) {{\n{}\n    }}\n\n",
             parameters.join(", "),
             assignments.join("\n")
         ));
     }
-    body.push_str("    public init(from decoder: Decoder) throws {\n");
+    body.push_str(&format!(
+        "{silence}    public init(from decoder: Decoder) throws {{\n"
+    ));
     if elements.is_empty() {
         body.push_str("        let container = try decoder.unkeyedContainer()\n");
         body.push_str("        if !container.isAtEnd {\n");
@@ -1906,7 +2018,9 @@ fn sequence_struct_body(
     }
     body.push_str("    }\n\n");
 
-    body.push_str("    public func encode(to encoder: Encoder) throws {\n");
+    body.push_str(&format!(
+        "{silence}    public func encode(to encoder: Encoder) throws {{\n"
+    ));
     if elements.is_empty() {
         body.push_str("        _ = encoder.unkeyedContainer()\n");
     } else {
@@ -1996,6 +2110,17 @@ fn enum_to_swift(
         let variant_name = swift
             .naming
             .convert_enum_case(original_variant_name.as_ref());
+
+        // Every live variant renders exactly one `case` below.
+        if enum_name.is_some() {
+            push_docs(&mut result, "    ", &variant_docs(variant));
+            push_deprecated(
+                &mut result,
+                "    ",
+                variant.deprecated.as_ref(),
+                "This variant is deprecated",
+            );
+        }
 
         match &variant.fields {
             specta::datatype::Fields::Unit => {
@@ -2120,8 +2245,10 @@ fn generate_enum_structs(
         let mut protocols = vec!["Codable"];
         protocols.extend(sendable_conformance(generics));
         let (parameters, generic_where) = generic_parameters(swift, generics);
+        result.push('\n');
+        push_docs(&mut result, "", &variant.docs);
         result.push_str(&format!(
-            "\npublic struct {}{}: {}{} {{\n",
+            "public struct {}{}: {}{} {{\n",
             struct_name,
             parameters,
             swift.conformance_list(&protocols),
@@ -2150,6 +2277,7 @@ fn generate_enum_structs(
                     datatype_to_swift(swift, format, types, ty, generic_scope.clone())?;
                 let optional_marker = keyed_optional_suffix(field, ty, field_rust_nullable(field));
                 let swift_field_name = swift.naming.convert_field(original_field_name);
+                push_field_metadata(&mut result, field);
                 result.push_str(&format!(
                     "    public let {}: {}{}\n",
                     swift_field_name, field_type, optional_marker
@@ -2396,7 +2524,10 @@ fn generate_tagged_enum_codable(
     result.push_str("        init?(intValue: Int) { nil }\n");
     result.push_str("    }\n\n");
 
+    let silence = silence_deprecations(enum_has_deprecations(e));
+
     // Generate init(from decoder:)
+    result.push_str(silence);
     result.push_str("    public init(from decoder: Decoder) throws {\n");
     result.push_str("        let container = try decoder.container(keyedBy: CodingKeys.self)\n");
     result.push_str(&format!(
@@ -2521,6 +2652,7 @@ fn generate_tagged_enum_codable(
     result.push_str("    }\n\n");
 
     // Generate encode(to encoder:)
+    result.push_str(silence);
     result.push_str("    public func encode(to encoder: Encoder) throws {\n");
     result.push_str("        var container = encoder.container(keyedBy: CodingKeys.self)\n");
     result.push_str("        switch self {\n");
@@ -2677,7 +2809,10 @@ fn generate_external_enum_codable(
         .map(|(name, _)| name.as_ref())
         .collect();
 
+    let silence = silence_deprecations(enum_has_deprecations(e));
+
     // Generate init(from decoder:)
+    result.push_str(silence);
     result.push_str("    public init(from decoder: Decoder) throws {\n");
     if !unit_variants.is_empty() {
         result.push_str(
@@ -2858,6 +2993,7 @@ fn generate_external_enum_codable(
     result.push_str("    }\n\n");
 
     // Generate encode(to encoder:)
+    result.push_str(silence);
     result.push_str("    public func encode(to encoder: Encoder) throws {\n");
     result.push_str("        switch self {\n");
 
