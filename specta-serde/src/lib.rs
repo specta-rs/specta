@@ -212,7 +212,7 @@ impl specta::Format for Format {
             return Ok(Cow::Borrowed(dt));
         }
 
-        prefer_registered_definition(types, dt, || {
+        let mapped = prefer_registered_definition(types, dt, || {
             validate::validate_datatype_in_validated_graph(
                 dt,
                 types,
@@ -229,7 +229,9 @@ impl specta::Format for Format {
                 None,
             )?;
             Ok(dt)
-        })
+        })?;
+
+        Ok(Cow::Owned(mapped))
     }
 }
 
@@ -540,7 +542,7 @@ impl specta::Format for PhasesFormat {
     }
 
     fn map_type(&'_ self, types: &Types, dt: &DataType) -> Result<Cow<'_, DataType>, FormatError> {
-        prefer_registered_definition(types, dt, || {
+        let mapped = prefer_registered_definition(types, dt, || {
             let mut selected = select_phase_datatype(dt, types, Phase::Serialize);
 
             // Only the serialize phase is selected and rewritten here, so
@@ -563,7 +565,9 @@ impl specta::Format for PhasesFormat {
                 None,
             )?;
             Ok(selected)
-        })
+        })?;
+
+        Ok(Cow::Owned(mapped))
     }
 }
 
@@ -575,17 +579,19 @@ impl specta::Format for PhasesFormat {
 /// when the answer can change the result: when `map` failed or changed `dt`.
 /// That means `map` also runs on already-formatted declaration bodies, and its
 /// result is discarded for them, so it must not panic on one.
-fn prefer_registered_definition<'a>(
+///
+/// Callers return the result as `Cow::Owned`, never `Cow::Borrowed`: exporters
+/// read `Borrowed` as "unchanged, so format the children too".
+fn prefer_registered_definition(
     types: &Types,
     dt: &DataType,
     map: impl FnOnce() -> Result<DataType, Error>,
-) -> Result<Cow<'a, DataType>, FormatError> {
-    let dt = match map() {
-        Ok(mapped) if mapped == *dt => mapped,
-        _ if datatype_is_registered_definition(types, dt) => dt.clone(),
-        mapped => mapped?,
-    };
-    Ok(Cow::Owned(dt))
+) -> Result<DataType, Error> {
+    match map() {
+        Ok(mapped) if mapped == *dt => Ok(mapped),
+        _ if datatype_is_registered_definition(types, dt) => Ok(dt.clone()),
+        mapped => mapped,
+    }
 }
 
 fn datatype_is_registered_definition(types: &Types, dt: &DataType) -> bool {

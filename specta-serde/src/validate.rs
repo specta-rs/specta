@@ -1639,20 +1639,13 @@ const RESOLVED_KEY_NODE_BUDGET: usize = 256;
 /// Builds the `checked_references` memo key for a named reference: the
 /// reference with its generic arguments resolved through `env`, so the same
 /// syntactic reference reached under different substitutions gets distinct
-/// keys (and identical substitutions still dedupe). Falls back to the
-/// syntactic reference when there is nothing to resolve or the node budget is
-/// exhausted.
+/// keys (and identical substitutions still dedupe). Returns `None` when the
+/// node budget is exhausted, and callers fall back to the syntactic reference.
 ///
 /// Termination: every key is either a syntactic reference occurring in the
 /// finite type graph, or a reference whose resolved arguments are trees of at
 /// most [`RESOLVED_KEY_NODE_BUDGET`] nodes built from clones of graph nodes -
 /// a finite set either way, so a walk deduped on these keys terminates.
-fn resolved_reference_key(reference: &NamedReference, env: Option<&GenericEnv<'_>>) -> Reference {
-    exact_reference_key(reference, env).unwrap_or_else(|| Reference::Named(reference.clone()))
-}
-
-/// The memo key for `reference` with its generics resolved through `env`, or
-/// `None` when resolving them would exceed [`RESOLVED_KEY_NODE_BUDGET`].
 fn exact_reference_key(
     reference: &NamedReference,
     env: Option<&GenericEnv<'_>>,
@@ -2575,7 +2568,8 @@ fn validate_internally_tag_enum_datatype(
             )),
         },
         DataType::Reference(Reference::Named(reference)) => {
-            let key = resolved_reference_key(reference, env);
+            let key = exact_reference_key(reference, env)
+                .unwrap_or_else(|| Reference::Named(reference.clone()));
             if !seen.insert(key.clone()) {
                 return Ok(());
             }
@@ -2753,3 +2747,4 @@ fn named_reference_ty<'a>(reference: &'a NamedReference, types: &'a Types) -> Op
         NamedReferenceType::Recursive(_) => None,
     }
 }
+
