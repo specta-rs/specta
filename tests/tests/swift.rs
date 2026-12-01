@@ -3626,3 +3626,115 @@ fn swift_inline_struct_names_its_declaration() {
         );
     }
 }
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum SkippedTupleField {
+    /// A pair.
+    Pair(
+        /// First.
+        u32,
+        /// Skipped.
+        #[specta(skip)]
+        #[serde(skip)]
+        String,
+        /// Third.
+        bool,
+    ),
+    Trailing(
+        #[specta(skip)]
+        #[serde(skip)]
+        u32,
+        String,
+    ),
+    Single(
+        #[specta(skip)]
+        #[serde(skip)]
+        u32,
+    ),
+    Named {
+        a: u32,
+    },
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum SkippedTupleFields {
+    Both(
+        #[specta(skip)]
+        #[serde(skip)]
+        u32,
+        #[specta(skip)]
+        #[serde(skip)]
+        u32,
+    ),
+}
+
+/// A skipped tuple-variant field used to panic the exporter without a format.
+/// serde leaves it out of the array, and writes a newtype whose field is skipped
+/// like a unit variant. Tuple-field docs keep their declared position.
+/// <https://github.com/specta-rs/specta/pull/659>
+#[test]
+fn swift_skipped_tuple_variant_field_round_trip() {
+    use SkippedTupleField::*;
+
+    let cases = [
+        (
+            "pair",
+            Pair(1, String::new(), true),
+            "SkippedTupleField.pair(1, true)",
+        ),
+        (
+            "trailing",
+            Trailing(0, "x".into()),
+            r#"SkippedTupleField.trailing("x")"#,
+        ),
+        ("single", Single(0), "SkippedTupleField.single"),
+    ];
+    assert_eq!(
+        cases
+            .iter()
+            .map(|(_, value, _)| serde_json::to_string(value).unwrap())
+            .collect::<Vec<_>>(),
+        [
+            r#"{"Pair":[1,true]}"#,
+            r#"{"Trailing":["x"]}"#,
+            r#""Single""#
+        ]
+    );
+
+    let types = Types::default().register::<SkippedTupleField>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default().export(&types, format).unwrap();
+        let checks = round_trip_checks(&exported, &cases);
+        run_swift(
+            &exported,
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+        );
+    }
+
+    let raw = Swift::default()
+        .export(
+            &Types::default().register::<SkippedTupleField>(),
+            IdentityFormat,
+        )
+        .unwrap();
+    assert!(
+        raw.contains(
+            "    /// A pair.\n    ///\n    /// - 0: First.\n    /// - 2: Third.\n    case pair(UInt32, Bool)\n"
+        ),
+        "{raw}"
+    );
+
+    // serde writes `{"Both":[]}`, which a case cannot carry.
+    for (mode, format, types) in
+        phase_collections(Types::default().register::<SkippedTupleFields>())
+    {
+        let err = Swift::default().export(&types, format).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("variant `Both` has a payload that Swift's `Codable` cannot encode"),
+            "{mode}: {err}"
+        );
+    }
+}

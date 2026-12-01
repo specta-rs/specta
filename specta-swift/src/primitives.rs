@@ -6,7 +6,7 @@ use specta::{
     Format, Types,
     datatype::{
         DataType, Deprecated, Enum, Field, Fields, Generic, GenericDefinition, NamedDataType,
-        NamedFields, NamedReferenceType, Primitive, Reference, Struct, Variant,
+        NamedFields, NamedReferenceType, Primitive, Reference, Struct, UnnamedFields, Variant,
     },
 };
 
@@ -128,11 +128,6 @@ fn untagged_payload<'a>(
     variant_name: &str,
     variant: &'a Variant,
 ) -> Result<UntaggedPayload<'a>, Error> {
-    let unsupported = |shape: &str| {
-        Err(Error::UnsupportedType(format!(
-            "untagged variant `{variant_name}` {shape}, which the Swift exporter cannot express"
-        )))
-    };
     match &variant.fields {
         Fields::Unit => Ok(UntaggedPayload::Null),
         Fields::Unnamed(fields) => {
@@ -145,13 +140,17 @@ fn untagged_payload<'a>(
                 // `specta-serde` lowers a unit variant to an empty tuple.
                 (1, [ty]) if is_untagged_null(ty) => Ok(UntaggedPayload::Null),
                 (1, [ty]) => Ok(UntaggedPayload::Value(ty)),
-                (1, []) => unsupported("has a newtype field that is skipped"),
+                // serde writes a newtype whose field is skipped like a unit.
+                (1, []) => Ok(UntaggedPayload::Null),
                 _ => Ok(UntaggedPayload::Sequence(live)),
             }
         }
         Fields::Named(_) => match wrapper_fields(e, variant_name, variant) {
             Some(_) => Ok(UntaggedPayload::Object),
-            None => unsupported("has no fields"),
+            None => Err(Error::UnsupportedType(format!(
+                "untagged variant `{variant_name}` has no fields, which the Swift exporter \
+                 cannot express"
+            ))),
         },
     }
 }
@@ -343,11 +342,25 @@ fn wrapper_fields<'a>(
 fn is_external_unit_variant(variant: &Variant) -> bool {
     match &variant.fields {
         Fields::Unit => true,
-        Fields::Unnamed(fields) => {
-            fields.fields.len() == 1 && fields.fields[0].ty.as_ref().is_some_and(is_unit_payload)
-        }
+        Fields::Unnamed(fields) => is_unit_like_newtype(fields),
         Fields::Named(_) => false,
     }
+}
+
+/// Whether a tuple variant is a newtype that serde writes like a unit variant:
+/// its payload is a unit, or its only field is skipped.
+fn is_unit_like_newtype(fields: &UnnamedFields) -> bool {
+    matches!(fields.fields.as_slice(), [field] if field.ty.as_ref().is_none_or(is_unit_payload))
+}
+
+/// The types of a tuple variant's fields that reach the wire, without the ones
+/// that are skipped.
+fn live_unnamed(fields: &UnnamedFields) -> Vec<&DataType> {
+    fields
+        .fields
+        .iter()
+        .filter_map(|field| field.ty.as_ref())
+        .collect()
 }
 
 /// Whether the field's exported datatype is nullable (`Option<T>`).
@@ -493,15 +506,7 @@ fn tuple_payload_elements<'a>(
     variant: &'a Variant,
 ) -> Option<Vec<&'a DataType>> {
     let payload = match &variant.fields {
-        Fields::Unnamed(fields) if fields.fields.len() > 1 => {
-            return Some(
-                fields
-                    .fields
-                    .iter()
-                    .filter_map(|field| field.ty.as_ref())
-                    .collect(),
-            );
-        }
+        Fields::Unnamed(fields) if fields.fields.len() > 1 => return Some(live_unnamed(fields)),
         Fields::Named(_) => serde_variant_payload(e, variant_name, variant)?,
         Fields::Unit | Fields::Unnamed(_) => return None,
     };
@@ -714,11 +719,7 @@ fn should_emit_variant_wrapper(e: &Enum, variant_name: &str, variant: &Variant) 
 fn is_unit_like_variant(e: &Enum, variant_name: &str, variant: &Variant) -> bool {
     match &variant.fields {
         Fields::Unit => true,
-        Fields::Unnamed(fields) => {
-            fields.fields.is_empty()
-                || (fields.fields.len() == 1
-                    && fields.fields[0].ty.as_ref().is_some_and(is_unit_payload))
-        }
+        Fields::Unnamed(fields) => fields.fields.is_empty() || is_unit_like_newtype(fields),
         Fields::Named(fields) => {
             fields.fields.is_empty()
                 || serde_variant_payload(e, variant_name, variant).is_some_and(is_unit_payload)
@@ -2339,25 +2340,25 @@ fn enum_to_swift(
                         .unwrap_or_else(|| original_variant_name.as_ref());
                     result.push_str(&format!("    case {} = \"{}\"\n", variant_name, raw_value));
                 } else if fields.fields.is_empty()
-                    || fields.fields.len() == 1
-                        && fields.fields[0].ty.as_ref().is_some_and(|ty| {
-                            is_unit_payload(ty) || (is_untagged(e) && is_untagged_null(ty))
-                        })
+                    || is_unit_like_newtype(fields)
+                    || is_untagged(e)
+                        && matches!(fields.fields.as_slice(), [field] if field.ty.as_ref().is_some_and(is_untagged_null))
                 {
                     result.push_str(&format!("    case {}\n", variant_name));
                 } else {
-                    let types_str = fields
-                        .fields
-                        .iter()
-                        .map(|f| {
-                            datatype_to_swift(
-                                swift,
-                                format,
-                                types,
-                                f.ty.as_ref()
-                                    .expect("enum variant field should have a type"),
-                                generic_scope.clone(),
-                            )
+                    // A skipped field never reaches the wire, and serde writes
+                    // a tuple variant without live fields as `[]`, which a
+                    // case cannot carry.
+                    let live = live_unnamed(fields);
+                    if live.is_empty() {
+                        return Err(Error::UnsupportedType(format!(
+                            "variant `{original_variant_name}` has a payload that Swift's `Codable` cannot encode"
+                        )));
+                    }
+                    let types_str = live
+                        .into_iter()
+                        .map(|ty| {
+                            datatype_to_swift(swift, format, types, ty, generic_scope.clone())
                         })
                         .collect::<std::result::Result<Vec<_>, _>>()?
                         .join(", ");
@@ -3134,23 +3135,14 @@ fn generate_external_enum_codable(
                 result.push_str(&format!("            self = .{}\n", swift_case_name));
             }
             specta::datatype::Fields::Unnamed(fields) => {
-                if fields.fields.is_empty()
-                    || fields.fields.len() == 1
-                        && fields.fields[0].ty.as_ref().is_some_and(is_unit_payload)
-                {
+                if fields.fields.is_empty() || is_unit_like_newtype(fields) {
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
                     result.push_str(&format!("            self = .{}\n", swift_case_name));
-                } else if fields.fields.len() == 1 {
-                    let payload_ty = datatype_to_swift(
-                        swift,
-                        format,
-                        types,
-                        fields.fields[0]
-                            .ty
-                            .as_ref()
-                            .expect("enum variant field should have a type"),
-                        generic_scope.clone(),
-                    )?;
+                } else if let [field] = fields.fields.as_slice()
+                    && let Some(ty) = field.ty.as_ref()
+                {
+                    let payload_ty =
+                        datatype_to_swift(swift, format, types, ty, generic_scope.clone())?;
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
                     result.push_str(&format!(
                         "            let data = try container.decode({}.self, forKey: .{})\n",
@@ -3261,9 +3253,7 @@ fn generate_external_enum_codable(
                 ));
             }
             specta::datatype::Fields::Unnamed(fields) => {
-                if fields.fields.len() == 1
-                    && fields.fields[0].ty.as_ref().is_some_and(is_unit_payload)
-                {
+                if is_unit_like_newtype(fields) {
                     result.push_str(&format!("        case .{}:\n", swift_case_name));
                     result.push_str("            var container = encoder.singleValueContainer()\n");
                     result.push_str(&format!(
