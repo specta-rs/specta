@@ -45,7 +45,7 @@ macro_rules! _impl_ndt {
             impl Type for $head :: $( $tail )::+ {
                 fn definition(types: &mut Types) -> DataType {
                     impl_ndt!(@definition_body
-                        true
+                        false, true
                         $crate::Identity::Key {
                             key: impl_ndt!(@key $head :: $( $tail )::+),
                             version: $version,
@@ -72,7 +72,10 @@ macro_rules! _impl_ndt {
         }
     };
 
-    // Multiple types
+    // Entry parsing. Every entry is forwarded to `@kind` with the type path and
+    // its module path wrapped in brackets.
+    //
+    // A type outside a module is written with a module path literal first.
     (
         $module_path:literal $ty:ident
         $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)?
@@ -80,14 +83,23 @@ macro_rules! _impl_ndt {
         as $as_ty:ty = $kind:ident;
         $($rest:tt)*
     ) => {
-        impl_ndt!(@single
-            $module_path $ty
+        impl_ndt!(@kind $kind
+            [$ty] [$module_path]
             $(< $( $lifetime, )* $( $generic ),* >)?
             $( where { $($bounds)* } )?
-            as $as_ty = $kind
+            as $as_ty
         );
         impl_ndt!($($rest)*);
     };
+
+    // A type whose Rust parameters differ from its Specta parameters is written
+    // with the Specta parameters first and the full impl parameter list second,
+    // e.g. `heapless::Vec<T> <T, const N: usize, LenT>`. Const parameters are
+    // part of the Rust implementation but not the Specta generic definitions.
+    //
+    // `macro_rules!` cannot tell a leading `const` apart from an identifier in
+    // a repetition, so each supported ordering of identifiers and const
+    // parameters has its own arm.
     (
         $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? >
         < $( $impl_generic:ident ),+ $(,)? >
@@ -95,11 +107,11 @@ macro_rules! _impl_ndt {
         as $as_ty:ty = $kind:ident;
         $($rest:tt)*
     ) => {
-        impl_ndt!(@single
-            $head :: $( $tail )::+ < $( $specta_generic ),* >
-            < $( $impl_generic ),* >
+        impl_ndt!(@kind $kind
+            [$( $specta_generic ),*] [$( $impl_generic, )*] [$head :: $( $tail )::+]
+            [< $( $specta_generic ),* >] [< $( $impl_generic ),* >]
             $( where { $($bounds)* } )?
-            as $as_ty = $kind
+            as $as_ty
         );
         impl_ndt!($($rest)*);
     };
@@ -110,11 +122,14 @@ macro_rules! _impl_ndt {
         as $as_ty:ty = $kind:ident;
         $($rest:tt)*
     ) => {
-        impl_ndt!(@single
-            $head :: $( $tail )::+ < $( $specta_generic ),* >
-            < $first_impl_generic, $second_impl_generic, $third_impl_generic, $( const $const_generic : $const_ty ),* >
+        impl_ndt!(@kind $kind
+            [$( $specta_generic ),*]
+            [$first_impl_generic, $second_impl_generic, $third_impl_generic, $( const $const_generic : $const_ty, )*]
+            [$head :: $( $tail )::+]
+            [< $( $specta_generic ),* >]
+            [< $first_impl_generic, $second_impl_generic, $third_impl_generic, $( $const_generic ),* >]
             $( where { $($bounds)* } )?
-            as $as_ty = $kind
+            as $as_ty
         );
         impl_ndt!($($rest)*);
     };
@@ -125,11 +140,14 @@ macro_rules! _impl_ndt {
         as $as_ty:ty = $kind:ident;
         $($rest:tt)*
     ) => {
-        impl_ndt!(@single
-            $head :: $( $tail )::+ < $( $specta_generic ),* >
-            < $first_impl_generic, $second_impl_generic, $( const $const_generic : $const_ty ),* >
+        impl_ndt!(@kind $kind
+            [$( $specta_generic ),*]
+            [$first_impl_generic, $second_impl_generic, $( const $const_generic : $const_ty, )*]
+            [$head :: $( $tail )::+]
+            [< $( $specta_generic ),* >]
+            [< $first_impl_generic, $second_impl_generic, $( $const_generic ),* >]
             $( where { $($bounds)* } )?
-            as $as_ty = $kind
+            as $as_ty
         );
         impl_ndt!($($rest)*);
     };
@@ -140,11 +158,14 @@ macro_rules! _impl_ndt {
         as $as_ty:ty = $kind:ident;
         $($rest:tt)*
     ) => {
-        impl_ndt!(@single
-            $head :: $( $tail )::+ < $( $specta_generic ),* >
-            < $first_impl_generic, $( const $const_generic : $const_ty, )* $( $rest_impl_generic ),* >
+        impl_ndt!(@kind $kind
+            [$( $specta_generic ),*]
+            [$first_impl_generic, $( const $const_generic : $const_ty, )* $( $rest_impl_generic, )*]
+            [$head :: $( $tail )::+]
+            [< $( $specta_generic ),* >]
+            [< $first_impl_generic, $( $const_generic, )* $( $rest_impl_generic ),* >]
             $( where { $($bounds)* } )?
-            as $as_ty = $kind
+            as $as_ty
         );
         impl_ndt!($($rest)*);
     };
@@ -155,24 +176,30 @@ macro_rules! _impl_ndt {
         as $as_ty:ty = $kind:ident;
         $($rest:tt)*
     ) => {
-        impl_ndt!(@single
-            $head :: $( $tail )::+ < $( $specta_generic ),* >
-            < $impl_generic, $( const $const_generic : $const_ty ),* >
+        impl_ndt!(@kind $kind
+            [$( $specta_generic ),*]
+            [$impl_generic, $( const $const_generic : $const_ty, )*]
+            [$head :: $( $tail )::+]
+            [< $( $specta_generic ),* >]
+            [< $impl_generic, $( $const_generic ),* >]
             $( where { $($bounds)* } )?
-            as $as_ty = $kind
+            as $as_ty
         );
         impl_ndt!($($rest)*);
     };
+    // Only const parameters (and optionally trailing identifiers) and no
+    // Specta parameters, e.g. `heapless::String <const N: usize, LenT>`.
     (
         $head:ident :: $( $tail:ident )::+ < $( const $const_generic:ident : $const_ty:ty ),+ $(,)? >
         $( where { $($bounds:tt)* } )?
         as $as_ty:ty = $kind:ident;
         $($rest:tt)*
     ) => {
-        impl_ndt!(@single
-            $head :: $( $tail )::+ < $( const $const_generic : $const_ty ),* >
+        impl_ndt!(@kind $kind
+            [] [$( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+]
+            [] [< $( $const_generic ),* >]
             $( where { $($bounds)* } )?
-            as $as_ty = $kind
+            as $as_ty
         );
         impl_ndt!($($rest)*);
     };
@@ -182,26 +209,16 @@ macro_rules! _impl_ndt {
         as $as_ty:ty = $kind:ident;
         $($rest:tt)*
     ) => {
-        impl_ndt!(@single
-            $head :: $( $tail )::+ < $( const $const_generic : $const_ty, )* $( $rest_impl_generic ),* >
+        impl_ndt!(@kind $kind
+            [] [$( const $const_generic : $const_ty, )* $( $rest_impl_generic, )*] [$head :: $( $tail )::+]
+            [] [< $( $const_generic, )* $( $rest_impl_generic ),* >]
             $( where { $($bounds)* } )?
-            as $as_ty = $kind
+            as $as_ty
         );
         impl_ndt!($($rest)*);
     };
-    (
-        $head:ident :: $( $tail:ident )::+ < $impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+ $(,)? >
-        $( where { $($bounds:tt)* } )?
-        as $as_ty:ty = $kind:ident;
-        $($rest:tt)*
-    ) => {
-        impl_ndt!(@single
-            $head :: $( $tail )::+ < $impl_generic, $( const $const_generic : $const_ty ),* >
-            $( where { $($bounds)* } )?
-            as $as_ty = $kind
-        );
-        impl_ndt!($($rest)*);
-    };
+    // A block of plain entries. This must come after the arms above, which
+    // munch one entry at a time so a block can mix entry shapes.
     (
         $(
             $head:ident :: $( $tail:ident )::+
@@ -211,86 +228,16 @@ macro_rules! _impl_ndt {
         );+ $(;)?
     ) => {
         $(
-            impl_ndt!(@single
-                $head :: $( $tail )::+
+            impl_ndt!(@kind $kind
+                [$head :: $( $tail )::+] [impl_ndt!(@module_path $head :: $( $tail )::+)]
                 $(< $( $lifetime, )* $( $generic ),* >)?
                 $( where { $($bounds)* } )?
-                as $as_ty = $kind
+                as $as_ty
             );
         )+
     };
 
-    // Single type
-    (@single $module_path:literal $ty:ident $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? $( where { $($bounds:tt)* } )? as $as_ty:ty = inline) => {
-        impl_ndt!(@kind inline $module_path $ty $(< $( $lifetime, )* $( $generic ),* >)? $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $module_path:literal $ty:ident $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? $( where { $($bounds:tt)* } )? as $as_ty:ty = passthrough) => {
-        impl_ndt!(@kind passthrough $module_path $ty $(< $( $lifetime, )* $( $generic ),* >)? $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $module_path:literal $ty:ident $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? $( where { $($bounds:tt)* } )? as $as_ty:ty = named) => {
-        impl_ndt!(@kind named $module_path $ty $(< $( $lifetime, )* $( $generic ),* >)? $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $( $impl_generic:ident ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = inline) => {
-        impl_ndt!(true, false [$( $specta_generic ),*] [$( $impl_generic, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $( $impl_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $( $impl_generic:ident ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = passthrough) => {
-        impl_ndt!(false, true [$( $specta_generic ),*] [$( $impl_generic, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $( $impl_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $( $impl_generic:ident ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = named) => {
-        impl_ndt!(false, false [$( $specta_generic ),*] [$( $impl_generic, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $( $impl_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $first_impl_generic:ident, $second_impl_generic:ident, $third_impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = inline) => {
-        impl_ndt!(true, false [$( $specta_generic ),*] [$first_impl_generic, $second_impl_generic, $third_impl_generic, $( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $first_impl_generic, $second_impl_generic, $third_impl_generic, $( $const_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $first_impl_generic:ident, $second_impl_generic:ident, $third_impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = passthrough) => {
-        impl_ndt!(false, true [$( $specta_generic ),*] [$first_impl_generic, $second_impl_generic, $third_impl_generic, $( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $first_impl_generic, $second_impl_generic, $third_impl_generic, $( $const_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $first_impl_generic:ident, $second_impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = inline) => {
-        impl_ndt!(true, false [$( $specta_generic ),*] [$first_impl_generic, $second_impl_generic, $( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $first_impl_generic, $second_impl_generic, $( $const_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $first_impl_generic:ident, $second_impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = passthrough) => {
-        impl_ndt!(false, true [$( $specta_generic ),*] [$first_impl_generic, $second_impl_generic, $( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $first_impl_generic, $second_impl_generic, $( $const_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $first_impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+, $( $rest_impl_generic:ident ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = inline) => {
-        impl_ndt!(true, false [$( $specta_generic ),*] [$first_impl_generic, $( const $const_generic : $const_ty, )* $( $rest_impl_generic, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $first_impl_generic, $( $const_generic, )* $( $rest_impl_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $first_impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+, $( $rest_impl_generic:ident ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = passthrough) => {
-        impl_ndt!(false, true [$( $specta_generic ),*] [$first_impl_generic, $( const $const_generic : $const_ty, )* $( $rest_impl_generic, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $first_impl_generic, $( $const_generic, )* $( $rest_impl_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = inline) => {
-        impl_ndt!(true, false [$( $specta_generic ),*] [$impl_generic, $( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $impl_generic, $( $const_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( $specta_generic:ident ),* $(,)? > < $impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = passthrough) => {
-        impl_ndt!(false, true [$( $specta_generic ),*] [$impl_generic, $( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+] [< $( $specta_generic ),* >] [< $impl_generic, $( $const_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( const $const_generic:ident : $const_ty:ty ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = inline) => {
-        impl_ndt!(true, false [] [$( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+] [] [< $( $const_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( const $const_generic:ident : $const_ty:ty ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = passthrough) => {
-        impl_ndt!(false, true [] [$( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+] [] [< $( $const_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( const $const_generic:ident : $const_ty:ty ),+, $( $rest_impl_generic:ident ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = inline) => {
-        impl_ndt!(true, false [] [$( const $const_generic : $const_ty, )* $( $rest_impl_generic, )*] [$head :: $( $tail )::+] [] [< $( $const_generic, )* $( $rest_impl_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $( const $const_generic:ident : $const_ty:ty ),+, $( $rest_impl_generic:ident ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = passthrough) => {
-        impl_ndt!(false, true [] [$( const $const_generic : $const_ty, )* $( $rest_impl_generic, )*] [$head :: $( $tail )::+] [] [< $( $const_generic, )* $( $rest_impl_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = inline) => {
-        impl_ndt!(true, false [$impl_generic] [$impl_generic, $( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+] [< $impl_generic >] [< $impl_generic, $( $const_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ < $impl_generic:ident, $( const $const_generic:ident : $const_ty:ty ),+ $(,)? > $( where { $($bounds:tt)* } )? as $as_ty:ty = passthrough) => {
-        impl_ndt!(false, true [$impl_generic] [$impl_generic, $( const $const_generic : $const_ty, )*] [$head :: $( $tail )::+] [< $impl_generic >] [< $impl_generic, $( $const_generic ),* >] $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? $( where { $($bounds:tt)* } )? as $as_ty:ty = inline) => {
-        impl_ndt!(@kind inline $head :: $( $tail )::+ $(< $( $lifetime, )* $( $generic ),* >)? $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? $( where { $($bounds:tt)* } )? as $as_ty:ty = passthrough) => {
-        impl_ndt!(@kind passthrough $head :: $( $tail )::+ $(< $( $lifetime, )* $( $generic ),* >)? $( where { $($bounds)* } )? as $as_ty);
-    };
-    (@single $head:ident :: $( $tail:ident )::+ $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? $( where { $($bounds:tt)* } )? as $as_ty:ty = named) => {
-        impl_ndt!(@kind named $head :: $( $tail )::+ $(< $( $lifetime, )* $( $generic ),* >)? $( where { $($bounds)* } )? as $as_ty);
-    };
-
+    // The `inline` and `container` flags for each kind.
     (@kind inline $($tokens:tt)*) => {
         impl_ndt!(true, false $($tokens)*);
     };
@@ -301,62 +248,42 @@ macro_rules! _impl_ndt {
         impl_ndt!(false, false $($tokens)*);
     };
 
-    // Base implementation. Providing a where clause opts out of automatic Type bounds so
+    // Base implementation, taking `[type path] [module path]` and the type's own
+    // parameters. Providing a where clause opts out of automatic Type bounds so
     // callers can use non-Specta impl generics.
-    ($inline:tt, $container:tt $module_path:literal $ty:ident $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? where { $($bounds:tt)* } as $as_ty:ty) => {
-        impl<$( $( $lifetime, )* $( $generic ),* )?> Type for $ty $(< $( $lifetime, )* $( $generic ),* >)?
+    ($inline:tt, $container:tt [$($ty:tt)*] [$($module_path:tt)*] $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? where { $($bounds:tt)* } as $as_ty:ty) => {
+        impl<$( $( $lifetime, )* $( $generic ),* )?> Type for $($ty)* $(< $( $lifetime, )* $( $generic ),* >)?
         where
             $($bounds)*
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body false impl_ndt!(@identity [$ty $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$ty $(< $( $generic ),* >)?], $module_path, $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body false, false impl_ndt!(@identity [$($ty)* $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$($ty)* $(< $( $generic ),* >)?], $($module_path)*, $inline, $container, $as_ty, types)
             }
         }
     };
-    ($inline:tt, $container:tt $module_path:literal $ty:ident $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? as $as_ty:ty) => {
-        impl<$( $( $lifetime, )* $( $generic ),* )?> Type for $ty $(< $( $lifetime, )* $( $generic ),* >)?
+    ($inline:tt, $container:tt [$($ty:tt)*] [$($module_path:tt)*] $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? as $as_ty:ty) => {
+        impl<$( $( $lifetime, )* $( $generic ),* )?> Type for $($ty)* $(< $( $lifetime, )* $( $generic ),* >)?
         where
             $(
                 $( $generic: Type, )*
             )?
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body true impl_ndt!(@identity [$ty $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$ty $(< $( $generic ),* >)?], $module_path, $inline, $container, $as_ty, types)
-            }
-        }
-    };
-    ($inline:tt, $container:tt $head:ident :: $( $tail:ident )::+ $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? where { $($bounds:tt)* } as $as_ty:ty) => {
-        impl<$( $( $lifetime, )* $( $generic ),* )?> Type for $head :: $( $tail )::+ $(< $( $lifetime, )* $( $generic ),* >)?
-        where
-            $($bounds)*
-        {
-            fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body false impl_ndt!(@identity [$head::$( $tail )::+ $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$head :: $( $tail )::+ $(< $( $generic ),* >)?], impl_ndt!(@module_path $head :: $( $tail )::+), $inline, $container, $as_ty, types)
-            }
-        }
-    };
-    ($inline:tt, $container:tt $head:ident :: $( $tail:ident )::+ $(< $( $lifetime:lifetime, )* $( $generic:ident ),* $(,)? >)? as $as_ty:ty) => {
-        impl<$( $( $lifetime, )* $( $generic ),* )?> Type for $head :: $( $tail )::+ $(< $( $lifetime, )* $( $generic ),* >)?
-        where
-            $(
-                $( $generic: Type, )*
-            )?
-        {
-            fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body true impl_ndt!(@identity [$head::$( $tail )::+ $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$head :: $( $tail )::+ $(< $( $generic ),* >)?], impl_ndt!(@module_path $head :: $( $tail )::+), $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body false, true impl_ndt!(@identity [$($ty)* $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$($ty)* $(< $( $generic ),* >)?], $($module_path)*, $inline, $container, $as_ty, types)
             }
         }
     };
 
-    // Base implementation for types with const generics. Const generics are part of the Rust
-    // implementation but not Specta generic definitions.
+    // Base implementation for types with separate Specta and impl parameters,
+    // taking `[specta params] [impl params] [type path] [specta type params]
+    // [rust type params]`.
     ($inline:tt, $container:tt [$($generic:ident),*] [$($impl_generics:tt)*] [$($ty:tt)*] [$($specta_generics:tt)*] [$($ty_generics:tt)*] where { $($bounds:tt)* } as $as_ty:ty) => {
         impl<$($impl_generics)*> Type for $($ty)* $($ty_generics)*
         where
             $($bounds)*
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body_const false impl_ndt!(@identity [$($ty)* $($ty_generics)*]), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body true, false impl_ndt!(@identity [$($ty)* $($ty_generics)*]), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
             }
         }
     };
@@ -366,20 +293,14 @@ macro_rules! _impl_ndt {
             $($generic: Type,)*
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body_const true impl_ndt!(@identity [$($ty)* $($ty_generics)*]), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body true, true impl_ndt!(@identity [$($ty)* $($ty_generics)*]), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
             }
         }
     };
 
-    (@definition_body $typed_generics:tt $identity:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
-        impl_ndt!(@definition_body_inner false, $typed_generics $identity, [$($generic),*], [$($type_name)*], $module_path, $inline, $container, $as_ty, $types)
-    }};
-    (@definition_body_const $typed_generics:tt $identity:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
-        impl_ndt!(@definition_body_inner true, $typed_generics $identity, [$($generic),*], [$($type_name)*], $module_path, $inline, $container, $as_ty, $types)
-    }};
-
-    // Helpers for determining NDT name
-    (@definition_body_inner $has_const_param:literal, $typed_generics:tt $identity:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
+    // The body of `definition`. The two flags arrive in the order
+    // `has_const_param, typed_generics`.
+    (@definition_body $has_const_param:literal, $typed_generics:tt $identity:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
         // One marker per macro expansion. Items in a function body cannot use
         // the enclosing generics, so a generic type has one marker for all of
         // its instantiations. Two expansions of a `macro_rules!` that emits an
