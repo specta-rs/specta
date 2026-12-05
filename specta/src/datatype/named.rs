@@ -26,16 +26,6 @@ pub fn inline<R>(types: &mut Types, func: impl FnOnce(&mut Types) -> R) -> R {
     }
 }
 
-/// Opaque identity of a named declaration.
-///
-/// Clones of a [`NamedDataType`] keep the same id, and separate declarations
-/// never compare equal, even when they share a name, module and source
-/// location. The value is process-local: it is not stable across runs and must
-/// not be persisted or shown to users.
-#[doc(hidden)]
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct DeclarationId(pub(crate) NamedId);
-
 /// Named datatype with its own export identity.
 ///
 /// Exporters commonly render these as top-level declarations, such as
@@ -71,12 +61,6 @@ pub struct NamedDataType {
 }
 
 impl NamedDataType {
-    /// Returns this declaration's identity.
-    #[doc(hidden)]
-    pub fn declaration_id(&self) -> DeclarationId {
-        DeclarationId(self.id.clone())
-    }
-
     /// Constructs a new named datatype and register it into the [`Types`] collection.
     #[track_caller]
     pub fn new(
