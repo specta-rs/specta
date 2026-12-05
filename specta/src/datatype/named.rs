@@ -11,7 +11,7 @@ use crate::{
         DataType, Generic, NamedReference, NamedReferenceType, RecursiveInlineFrame,
         RecursiveInlineType, Reference, generic::GenericDefinition, reference::NamedId,
     },
-    types::{Identity, Slot},
+    types::{DeclarationIdentity, Identity, Slot},
 };
 
 /// Resolves any named types created by `func` as inline references.
@@ -147,7 +147,7 @@ impl NamedDataType {
     #[doc(hidden)]
     #[track_caller]
     pub fn init_with_sentinel(
-        identity: Identity,
+        identity: DeclarationIdentity,
         instantiation_generics: &[(Generic, DataType)],
         instantiation_generic_identities: &[&'static str],
         has_const_param: bool,
@@ -158,7 +158,7 @@ impl NamedDataType {
         build_ty: fn(&mut Types) -> DataType,
     ) -> Reference {
         Self::init(
-            identity,
+            identity.0,
             instantiation_generics.to_vec(),
             instantiation_generic_identities,
             has_const_param,
@@ -483,8 +483,9 @@ fn file_path_to_module_path(file_path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::file_path_to_module_path;
+    use crate::Types;
     use crate::datatype::DataType;
-    use crate::{Identity, Types};
+    use crate::types::{DeclarationIdentity, Identity};
 
     #[test]
     fn duplicate_identity_reuses_the_first_definition() {
@@ -501,10 +502,7 @@ mod tests {
             unreachable!("inline definitions are not built for a non-inline type")
         }
 
-        let identity = Identity::Key {
-            key: "test::Dup",
-            version: 0,
-        };
+        let identity = DeclarationIdentity::key("test::Dup", 0);
 
         let mut types = Types::default();
         super::NamedDataType::init_with_sentinel(
@@ -549,10 +547,7 @@ mod tests {
             static OTHER: RefCell<Types> = RefCell::new(Types::default());
         }
 
-        let identity = Identity::Key {
-            key: "test::ExtendDuringResolution",
-            version: 0,
-        };
+        let identity = DeclarationIdentity::key("test::ExtendDuringResolution", 0);
 
         fn metadata(ndt: &mut super::NamedDataType) {
             ndt.name = std::borrow::Cow::Borrowed("ExtendDuringResolution");
@@ -628,7 +623,7 @@ mod tests {
 
         let mut types = Types::default();
         types.define_named(
-            Identity::Key { key, version: 1 },
+            DeclarationIdentity::key(key, 1),
             "V1",
             "test",
             "",
@@ -638,7 +633,7 @@ mod tests {
 
         let mut mid = Types::default();
         mid.define_named(
-            Identity::Key { key, version: 2 },
+            DeclarationIdentity::key(key, 2),
             "V2",
             "test",
             "",

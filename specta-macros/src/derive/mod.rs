@@ -204,12 +204,12 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         Some(identity) => {
             let key = &identity.key;
             let version = identity.version;
-            quote!(#crate_ref::Identity::Key { key: #key, version: #version })
+            quote!(#crate_ref::DeclarationIdentity::key(#key, #version))
         }
-        None => quote!(#crate_ref::Identity::Impl {
-            marker: ::core::any::TypeId::of::<__SpectaMarker>(),
-            label: concat!(module_path!(), "::", stringify!(#raw_ident)),
-        }),
+        None => quote!(#crate_ref::DeclarationIdentity::marker(
+            ::core::any::TypeId::of::<__SpectaMarker>(),
+            concat!(module_path!(), "::", stringify!(#raw_ident)),
+        )),
     };
 
     let dt = &names.dt;

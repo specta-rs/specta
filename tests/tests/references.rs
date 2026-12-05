@@ -1,7 +1,7 @@
 use std::any::TypeId;
 
 use specta::{
-    Identity, Type, Types,
+    DeclarationIdentity, Type, Types,
     datatype::{DataType, Reference},
 };
 
@@ -94,14 +94,14 @@ fn tauri_channel_reference(types: &mut Types, opaque: bool) -> Reference {
     }
 
     NamedDataType::init_with_sentinel(
-        Identity::Key {
-            key: if opaque {
+        DeclarationIdentity::key(
+            if opaque {
                 "opaque_channel"
             } else {
                 "legacy_channel"
             },
-            version: 0,
-        },
+            0,
+        ),
         &[],
         &[],
         false,

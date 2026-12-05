@@ -46,10 +46,10 @@ macro_rules! _impl_ndt {
                 fn definition(types: &mut Types) -> DataType {
                     impl_ndt!(@definition_body
                         false, true
-                        $crate::Identity::Key {
-                            key: impl_ndt!(@key $head :: $( $tail )::+),
-                            version: $version,
-                        },
+                        $crate::DeclarationIdentity::key(
+                            impl_ndt!(@key $head :: $( $tail )::+),
+                            $version,
+                        ),
                         [],
                         [$head :: $( $tail )::+],
                         impl_ndt!(@module_path $head :: $( $tail )::+),
@@ -65,11 +65,11 @@ macro_rules! _impl_ndt {
 
     // Marker identity for one `impl Type` block.
     (@identity [$($label:tt)*]) => {
-        $crate::Identity::Impl {
-            marker: ::core::any::TypeId::of::<__SpectaMarker>(),
+        $crate::DeclarationIdentity::marker(
+            ::core::any::TypeId::of::<__SpectaMarker>(),
             // Only used in diagnostics; the path is already absolute.
-            label: stringify!($($label)*),
-        }
+            stringify!($($label)*),
+        )
     };
 
     // Entry parsing. Every entry is forwarded to `@kind` with the type path and
