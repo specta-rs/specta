@@ -44,37 +44,24 @@ macro_rules! _impl_ndt {
         $(
             impl Type for $head :: $( $tail )::+ {
                 fn definition(types: &mut Types) -> DataType {
-                    impl_ndt!(@keyed_definition $version [$head :: $( $tail )::+], $as_ty, types)
+                    impl_ndt!(@definition_body
+                        true
+                        $crate::Identity::Key {
+                            key: impl_ndt!(@key $head :: $( $tail )::+),
+                            version: $version,
+                        },
+                        [],
+                        [$head :: $( $tail )::+],
+                        impl_ndt!(@module_path $head :: $( $tail )::+),
+                        false,
+                        false,
+                        $as_ty,
+                        types
+                    )
                 }
             }
         )+
     };
-
-    (@keyed_definition $version:literal [$($ty:tt)*], $as_ty:ty, $types:ident) => {{
-        static __SPECTA_GENERICS: &[$crate::datatype::GenericDefinition] = &[];
-
-        let (__specta_build_ty, __specta_build_reference_ty) =
-            impl_ndt!(@builders false, false [] $as_ty);
-
-        $types.define_instantiation_params(
-            $crate::Identity::Key {
-                key: impl_ndt!(@key $($ty)*),
-                version: $version,
-            },
-            impl_ndt!(@type_name $($ty)*),
-            impl_ndt!(@module_path $($ty)*),
-            __SPECTA_GENERICS,
-            "",
-            ::core::option::Option::None,
-            &[],
-            &[],
-            false,
-            false,
-            false,
-            __specta_build_ty,
-            __specta_build_reference_ty,
-        )
-    }};
 
     // Marker identity for one `impl Type` block.
     (@identity [$($label:tt)*]) => {
