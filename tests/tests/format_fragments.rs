@@ -102,6 +102,19 @@ fn rust_inline() {
 }
 
 #[test]
+fn java_inline() {
+    check(
+        |dt| {
+            specta_java::Java::default()
+                .inline(&Types::default(), &dt, Contract)
+                .map_err(|err| err.to_string())
+        },
+        "String",
+        "Byte",
+    );
+}
+
+#[test]
 fn typescript_framework_inline() {
     check(
         |dt| {

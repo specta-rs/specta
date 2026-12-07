@@ -147,11 +147,12 @@ impl Java {
         datatype: &DataType,
         format: impl Format,
     ) -> Result<String, Error> {
-        let formatted_types = format
-            .map_types(types)
-            .map_err(|source| Error::format("type graph formatter failed", source))?;
-        let datatype = map_datatype(formatted_types.as_ref(), &format, datatype)?;
-        render::inline(self, formatted_types.as_ref(), &datatype)
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+        // `datatype` is not part of the graph, so `Types::format` did not see it.
+        let datatype = map_datatype(&types, &format, datatype)?;
+        render::inline(self, &types, &datatype)
     }
 
     /// Export types to a file or directory, depending on [`Layout`].
@@ -196,10 +197,21 @@ fn map_datatype(
 ) -> Result<specta::datatype::DataType, Error> {
     use specta::datatype::{DataType, Fields, NamedReferenceType, Reference};
 
-    let mut dt = format
+    // A generic is substituted by its declaration, never formatted.
+    if matches!(dt, DataType::Generic(_)) {
+        return Ok(dt.clone());
+    }
+    // As in `Types::format`: a changed owned result is the format's complete
+    // rendering of the node, so its children are not formatted again. A
+    // borrowed or equal owned result leaves the node unchanged, so its children
+    // are formatted in turn.
+    let mut dt = match format
         .map_type(types, dt)
         .map_err(|source| Error::format("datatype formatter failed", source))?
-        .into_owned();
+    {
+        Cow::Owned(mapped) if mapped != *dt => return Ok(mapped),
+        _ => dt.clone(),
+    };
     let map_fields = |fields: &mut Fields| -> Result<(), Error> {
         match fields {
             Fields::Unit => Ok(()),
