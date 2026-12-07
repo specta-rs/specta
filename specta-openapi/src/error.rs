@@ -37,18 +37,6 @@ pub enum Error {
         second: String,
     },
 
-    /// A format failed while formatting an inline operation body.
-    #[error("format error in {method} {path:?}: {message}")]
-    OperationFormat {
-        /// HTTP method of the operation whose body could not be formatted.
-        method: String,
-        /// Templated path of that operation.
-        path: String,
-        /// The formatter's message, naming the operation's type instead of the
-        /// temporary declaration used to format an inline body.
-        message: String,
-    },
-
     /// An operation references a type that is not in the exported collection.
     #[error(
         "operation references type {type_name:?}, which is not registered in the exported collection"

@@ -1883,8 +1883,8 @@ fn an_inline_body_container_rename_does_not_reach_its_temporary_declaration() {
     }
 }
 
-/// A user type occupying the generated phase name of the temporary declaration
-/// must not be clashed with either.
+/// A user type whose name ends in a phase suffix must not be clashed with the
+/// halves a temporary declaration's split generates.
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
 #[allow(non_camel_case_types)]
@@ -1894,7 +1894,7 @@ struct __specta_openapi_probe_type_Serialize {
 }
 
 #[test]
-fn a_probe_temp_name_cannot_take_a_users_phase_name() {
+fn a_users_phase_suffixed_name_does_not_collide_with_a_temporary() {
     let document = OpenApi::default()
         .operation(
             Operation::post("/halves")
@@ -1952,7 +1952,7 @@ impl Format for RejectU8 {
 }
 
 #[test]
-fn a_formatter_error_in_an_inline_body_names_the_operation() {
+fn a_formatter_error_in_an_inline_body_names_the_real_type() {
     let err = OpenApi::default()
         .operation(Operation::post("/reject").request_body::<InlineRejectedBody>())
         .export_document(&Types::default(), RejectU8)
@@ -1961,7 +1961,126 @@ fn a_formatter_error_in_an_inline_body_names_the_operation() {
 
     assert_eq!(
         err,
-        "format error in POST \"/reject\": while formatting test::openapi::InlineRejectedBody.field: u8 is rejected"
+        "format error: while formatting test::openapi::InlineRejectedBody.field: u8 is rejected"
+    );
+    assert!(
+        !err.contains("__specta_openapi_probe"),
+        "the internal declaration must not be named: {err}"
+    );
+}
+
+/// A generic inline body: its temporary declaration is named for the outer type,
+/// without the arguments that would make the name unreadable (and can contain
+/// `::` themselves).
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+struct GenericWrapper<T> {
+    #[allow(dead_code)]
+    fixed: u8,
+    #[allow(dead_code)]
+    value: T,
+}
+
+#[test]
+fn a_generic_inline_body_is_named_without_its_arguments() {
+    let err = OpenApi::default()
+        .operation(Operation::post("/wrapper").request_body::<GenericWrapper<u8>>())
+        .export_document(&Types::default(), RejectU8)
+        .expect_err("the formatter rejects u8")
+        .to_string();
+
+    assert_eq!(
+        err,
+        "format error: while formatting test::openapi::GenericWrapper.fixed: u8 is rejected"
+    );
+}
+
+/// A component and an inline body whose Rust type names are both `Body`.
+mod named_component {
+    use serde::{Deserialize, Serialize};
+    use specta::Type;
+
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false)]
+    pub struct Body {
+        #[allow(dead_code)]
+        pub value: u64,
+    }
+}
+
+mod inline_body {
+    use serde::{Deserialize, Serialize};
+    use specta::Type;
+
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false, inline)]
+    pub struct Body {
+        #[allow(dead_code)]
+        pub other: u32,
+    }
+}
+
+struct RejectU32;
+
+impl Format for RejectU32 {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        match dt {
+            DataType::Primitive(Primitive::u32) => Err("u32 is rejected".into()),
+            dt => Ok(std::borrow::Cow::Borrowed(dt)),
+        }
+    }
+}
+
+#[test]
+fn an_inline_body_named_like_a_component_takes_a_suffix() {
+    let types = Types::default().register::<named_component::Body>();
+
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/suffix")
+                .request_body::<inline_body::Body>()
+                .response::<named_component::Body>(200, "Created"),
+        )
+        .export_document(&types, specta_serde::Format)
+        .expect("export should succeed");
+
+    assert_eq!(
+        component_names(&document),
+        ["Body"],
+        "the temporary must be removed, leaving the user's component: {document}"
+    );
+    let request = &document["paths"]["/suffix"]["post"]["requestBody"]["content"]["application/json"]
+        ["schema"];
+    assert!(
+        request.get("$ref").is_none(),
+        "the inline body stays in place: {request}"
+    );
+    assert_eq!(
+        request["properties"]["other"]["type"], "integer",
+        "{request}"
+    );
+
+    // The temporary is named after the body's Rust type, and the clash with the
+    // component appends a suffix, which the error surfaces.
+    let err = OpenApi::default()
+        .operation(Operation::post("/suffix").request_body::<inline_body::Body>())
+        .export_document(&types, RejectU32)
+        .expect_err("the formatter rejects u32")
+        .to_string();
+    assert!(
+        err.contains("test::openapi::inline_body::Body_1.other"),
+        "the temporary must take a suffixed copy of the body's name: {err}"
     );
     assert!(
         !err.contains("__specta_openapi_probe"),

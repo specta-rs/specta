@@ -16,6 +16,8 @@
 //! declared as a synthetic named type before the graph is formatted, which applies the caller's
 //! field rules to it and lets `PhasesFormat` split it like any declaration. Its rendered body is
 //! read back and inlined, and the synthetic declarations are removed from the components again.
+//! Each one is named for the body's Rust type, so a formatting error names the type the user
+//! declared instead of an internal name.
 //!
 //! Resolution is phase-aware: request-side types (bodies and parameters, the shapes the server
 //! deserializes) resolve through the deserialize phase, response-side types through the serialize
@@ -27,7 +29,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 use specta::{
-    Format, FormatError, Types,
+    Format, Types,
     datatype::{
         DataType, Field, NamedDataType, NamedReference, NamedReferenceType, Reference, Struct,
     },
@@ -103,28 +105,22 @@ pub(crate) fn resolve(
     let mut probe_types = types.clone();
     let mut names = visible_names(types);
     let mut synthetic = HashMap::<DataType, NamedReference>::new();
-    let mut temporary_context = HashMap::<NamedReference, OperationContext>::new();
-    for (dt, operation, type_name) in request_types.iter().chain(&response_types) {
+    for (dt, type_name) in request_types.iter().chain(&response_types) {
         if is_component_datatype(dt) || synthetic.contains_key(dt) {
             continue;
         }
-        let name = unique_name(&mut names, "type");
+        // Naming the temporary for the body's Rust type is what makes a
+        // formatter failure name the type the user declared.
+        let (module, base) = temporary_name(type_name);
+        let name = unique_name(&mut names, &base);
         let mut ndt = NamedDataType::new(name);
+        ndt.module_path = module.into();
         ndt.ty = Some(declared_body(dt));
         let reference = probe_types.declare(ndt);
-        temporary_context
-            .entry(reference.clone())
-            .or_insert_with(|| OperationContext {
-                method: crate::paths::method_key(operation.method).to_uppercase(),
-                path: operation.path.to_string(),
-                type_name,
-            });
         synthetic.insert(dt.clone(), reference);
     }
 
-    let mapped = probe_types
-        .format(&format)
-        .map_err(|err| operation_format_error(err, &temporary_context, &probe_types))?;
+    let mapped = probe_types.format(&format)?;
 
     // (declared type, datatype to render) per side.
     let mut request = Vec::new();
@@ -134,7 +130,7 @@ pub(crate) fn resolve(
         (Phase::Deserialize, &request_types, &mut request),
         (Phase::Serialize, &response_types, &mut response),
     ] {
-        for (original, _, _) in originals {
+        for (original, _) in originals {
             let field = phase_datatype(original, &synthetic, &mapped, phase)?;
             if !probe_fields.contains(&field) {
                 probe_fields.push(field.clone());
@@ -162,7 +158,7 @@ pub(crate) fn resolve(
     for (index, dt) in probe_fields.iter().enumerate() {
         probe = probe.field(field_name(index), Field::new(dt.clone()));
     }
-    let probe_name = unique_name(&mut names, "probe");
+    let probe_name = unique_name(&mut names, PROBE);
     let mut ndt = NamedDataType::new(probe_name.clone());
     ndt.ty = Some(probe.build());
     render_types.declare(ndt);
@@ -200,13 +196,12 @@ pub(crate) fn resolve(
     Ok((components, resolved))
 }
 
-/// The deduplicated datatypes one side references, with the operation that
-/// first named each.
+/// The deduplicated datatypes one side references, with each type's Rust name.
 fn operation_types<'a, I>(
     operations: &'a [Operation],
     types: &Types,
     side: impl Fn(&'a Operation) -> I,
-) -> Result<Vec<(DataType, &'a Operation, &'static str)>, Error>
+) -> Result<Vec<(DataType, &'static str)>, Error>
 where
     I: Iterator<Item = (&'a DataType, &'static str)>,
 {
@@ -224,59 +219,12 @@ where
                     type_name: type_name.to_string(),
                 });
             }
-            if !output.iter().any(|(candidate, _, _)| candidate == dt) {
-                output.push((dt.clone(), operation, type_name));
+            if !output.iter().any(|(candidate, _)| candidate == dt) {
+                output.push((dt.clone(), type_name));
             }
         }
     }
     Ok(output)
-}
-
-/// Whether the context names a declaration path rather than one that merely
-/// starts with it.
-fn is_named_in(message: &str, path: &str) -> bool {
-    message.contains(&format!("{path}.")) || message.contains(&format!("{path}:"))
-}
-
-/// The operation a temporary declaration was built for.
-struct OperationContext {
-    method: String,
-    path: String,
-    type_name: &'static str,
-}
-
-/// Names the operation instead of the temporary declaration when a format
-/// fails inside an inline body.
-fn operation_format_error(
-    err: FormatError,
-    temporary: &HashMap<NamedReference, OperationContext>,
-    types: &Types,
-) -> Error {
-    let message = err.to_string();
-    for (reference, context) in temporary {
-        let Some(ndt) = types.get(reference) else {
-            continue;
-        };
-        let path = if ndt.module_path.is_empty() {
-            ndt.name.to_string()
-        } else {
-            format!("{}::{}", ndt.module_path, ndt.name)
-        };
-        // The walk names the declaration by its module path; fall back to the
-        // bare name in case a format renamed it before failing. A declaration
-        // is always followed by a segment separator in the context.
-        let named = is_named_in(&message, &path).then_some(path.as_str());
-        let named =
-            named.or_else(|| is_named_in(&message, ndt.name.as_ref()).then_some(ndt.name.as_ref()));
-        if let Some(named) = named {
-            return Error::OperationFormat {
-                method: context.method.clone(),
-                path: context.path.clone(),
-                message: message.replace(named, context.type_name),
-            };
-        }
-    }
-    Error::Format(err)
 }
 
 /// The datatype that renders `original` for `phase`.
@@ -380,15 +328,10 @@ fn visible_names(types: &Types) -> HashSet<String> {
 
 /// A name no visible declaration uses, reserved in `names`.
 ///
-/// The phase names a `PhasesFormat` split derives from it are reserved with it,
-/// so a later declaration (or a user's type) cannot take one.
-fn unique_name(names: &mut HashSet<String>, kind: &str) -> String {
-    let base = match kind {
-        "probe" => PROBE.to_string(),
-        _ => format!("{PROBE}_type"),
-    };
-    // The temporary declarations are declarations too: a later split renames
-    // their halves to `{name}_Serialize` and `{name}_Deserialize`.
+/// The base is used as is, then with a `_1`, `_2`, ... suffix. The phase names
+/// a `PhasesFormat` split derives from it are reserved with it, so a later
+/// declaration (or a user's type) cannot take one.
+fn unique_name(names: &mut HashSet<String>, base: &str) -> String {
     let is_free = |names: &HashSet<String>, name: &str| {
         ["", "_Serialize", "_Deserialize"]
             .iter()
@@ -403,9 +346,9 @@ fn unique_name(names: &mut HashSet<String>, kind: &str) -> String {
     let mut index = 0;
     loop {
         let name = if index == 0 {
-            base.clone()
+            base.to_string()
         } else {
-            format!("{base}_{}", index - 1)
+            format!("{base}_{index}")
         };
         if is_free(names, &name) {
             reserve(names, &name);
@@ -413,6 +356,40 @@ fn unique_name(names: &mut HashSet<String>, kind: &str) -> String {
         }
         index += 1;
     }
+}
+
+/// The module path and declaration name a temporary takes from the body's Rust
+/// type name.
+///
+/// Generic arguments are dropped first: they can contain `::` (`Vec<foo::Bar>`)
+/// and are not part of the declaration's name. The last path segment is the
+/// name (`Wrapper` for `module::Wrapper<u8>`) and everything before it is the
+/// module; a type with no path keeps its name and an empty module (`bool`, or
+/// `Vec` once its arguments are dropped). A name that is not an identifier — a
+/// tuple, reference or array — has its other characters replaced with `_` so it
+/// remains a valid component name.
+fn temporary_name(type_name: &str) -> (String, String) {
+    let path = type_name.split('<').next().unwrap_or(type_name).trim();
+    let (module, name) = match path.rsplit_once("::") {
+        Some((module, name)) => (module.to_owned(), name),
+        None => (String::new(), path),
+    };
+
+    let mut name = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    if name.is_empty() || name.starts_with(|character: char| character.is_ascii_digit()) {
+        name.insert_str(0, "Type");
+    }
+
+    (module, name)
 }
 
 /// Removes the declarations that only existed for the formatter, and the phase
