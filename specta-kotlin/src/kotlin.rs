@@ -202,7 +202,7 @@ impl Kotlin {
             .format(&format)
             .map_err(|err| Error::format("type graph formatter failed", err))?;
 
-        render::render_file(self, &types, None, render::Selection::All)
+        render::render_file(self, &types, render::Selection::All)
     }
 
     /// Exports types to a file, or to a directory for [`Layout::Files`].
@@ -220,7 +220,7 @@ impl Kotlin {
         let types = &types;
 
         if self.layout != Layout::Files {
-            let source = render::render_file(self, types, None, render::Selection::All)?;
+            let source = render::render_file(self, types, render::Selection::All)?;
             if let Some(parent) = path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
@@ -250,7 +250,7 @@ impl Kotlin {
             {
                 return Err(Error::DuplicateTypeName { name: filename });
             }
-            let source = render::render_file(self, types, None, render::Selection::One(ndt))?;
+            let source = render::render_file(self, types, render::Selection::One(ndt))?;
             files.push((filename, source));
         }
 
@@ -260,7 +260,7 @@ impl Kotlin {
                     name: "Specta.kt".into(),
                 });
             }
-            let source = render::render_file(self, types, None, render::Selection::RawOnly)?;
+            let source = render::render_file(self, types, render::Selection::RawOnly)?;
             filenames.insert("Specta.kt".into());
             files.push(("Specta.kt".into(), source));
         }
