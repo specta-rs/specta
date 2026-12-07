@@ -117,14 +117,15 @@ pub enum MyEnum {
     C,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // GenericType and MyEnum do not need registering: resolving TypeOne
     // registers every named type it references.
     let types = Types::default().register::<TypeOne>();
 
     Typescript::default()
-        .export_to("./bindings.ts", &types, specta_serde::Format)
-        .unwrap();
+        .export_to("./bindings.ts", &types, specta_serde::Format)?;
+
+    Ok(())
 }
 ~~~
 
@@ -141,11 +142,12 @@ pub struct User {
     pub name: String,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let types = Types::default().register::<User>();
     Effect::default()
-        .export_to("./schemas.ts", &types, specta_serde::Format)
-        .unwrap();
+        .export_to("./schemas.ts", &types, specta_serde::Format)?;
+
+    Ok(())
 }
 ~~~
 
@@ -168,16 +170,16 @@ pub struct User {
     pub email: Option<String>,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let types = Types::default().register::<User>();
 
     Typescript::default()
-        .export_to("./types.ts", &types, specta_serde::Format)
-        .unwrap();
+        .export_to("./types.ts", &types, specta_serde::Format)?;
 
     Swift::default()
-        .export_to("./Types.swift", &types, specta_serde::Format)
-        .unwrap();
+        .export_to("./Types.swift", &types, specta_serde::Format)?;
+
+    Ok(())
 }
 ~~~
 
@@ -221,11 +223,12 @@ pub struct DontExportMe {
     field: String,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let types = specta::collect();
     Typescript::default()
-        .export_to("./bindings.ts", &types, specta::Identity)
-        .unwrap();
+        .export_to("./bindings.ts", &types, specta::Identity)?;
+
+    Ok(())
 }
 ~~~
 

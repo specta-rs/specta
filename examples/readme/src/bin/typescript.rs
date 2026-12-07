@@ -27,14 +27,19 @@ pub enum MyEnum {
     C,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // GenericType and MyEnum do not need registering: resolving TypeOne
     // registers every named type it references.
     let types = Types::default().register::<TypeOne>();
 
-    let output = Typescript::default()
-        .export(&types, specta_serde::Format)
-        .unwrap();
+    let output = Typescript::default().export(&types, specta_serde::Format)?;
 
+    check(&output);
+
+    Ok(())
+}
+
+/// The README promises this output.
+fn check(output: &str) {
     assert!(output.contains("cccccc"), "{output}");
 }

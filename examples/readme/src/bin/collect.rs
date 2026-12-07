@@ -31,12 +31,17 @@ pub struct DontExportMe {
     field: String,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let types = specta::collect();
-    let output = Typescript::default()
-        .export(&types, specta::Identity)
-        .unwrap();
+    let output = Typescript::default().export(&types, specta::Identity)?;
 
+    check(&output);
+
+    Ok(())
+}
+
+/// The README promises this output.
+fn check(output: &str) {
     assert!(output.contains("MyEnum"), "{output}");
     assert!(!output.contains("DontExportMe"), "{output}");
 }

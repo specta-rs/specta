@@ -12,9 +12,9 @@ pub struct User {
     pub name: String,
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let types = Types::default().register::<User>();
-    Effect::default()
-        .export_to("./schemas.ts", &types, specta_serde::Format)
-        .unwrap();
+    Effect::default().export_to("./schemas.ts", &types, specta_serde::Format)?;
+
+    Ok(())
 }
