@@ -62,8 +62,6 @@ pub mod semantic;
 mod types;
 mod typescript;
 
-#[doc(hidden)]
-pub use branded::BRAND_ATTRIBUTE;
 pub use branded::Branded;
 pub use error::{Error, ErrorTraceFrame};
 pub use exporter::{BrandedTypeExporter, Exporter, FrameworkExporter, Layout};
