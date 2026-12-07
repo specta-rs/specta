@@ -26,9 +26,11 @@ pub enum Reference {
 
 /// Reference to a [`NamedDataType`](crate::datatype::NamedDataType).
 ///
-/// This is a declaration's identity: registration returns it, other datatypes
-/// refer to the declaration through it, and equality means the same
-/// declaration. Generic arguments are part of the use site, not the identity.
+/// Registration returns one, and other datatypes refer to the declaration
+/// through it. Equality and hashing compare the use site as well as the
+/// declaration, so references to one declaration with different generic
+/// arguments are not equal. [`NamedReference::with_generics`] with no
+/// arguments gives a key for the declaration alone.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct NamedReference {
