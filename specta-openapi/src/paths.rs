@@ -35,7 +35,7 @@ pub(crate) fn paths(operations: &[Operation], resolved: &Resolved) -> Result<Val
     Ok(Value::Object(paths))
 }
 
-fn method_key(method: Method) -> &'static str {
+pub(crate) fn method_key(method: Method) -> &'static str {
     match method {
         Method::Get => "get",
         Method::Post => "post",

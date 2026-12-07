@@ -1920,3 +1920,51 @@ fn a_probe_temp_name_cannot_take_a_users_phase_name() {
         "#/components/schemas/__specta_openapi_probe_type_Serialize"
     );
 }
+
+/// An inline body whose field type the formatter below rejects.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+struct InlineRejectedBody {
+    #[allow(dead_code)]
+    field: u8,
+}
+
+struct RejectU8;
+
+impl Format for RejectU8 {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        match dt {
+            DataType::Primitive(Primitive::u8) => Err("u8 is rejected".into()),
+            dt => Ok(std::borrow::Cow::Borrowed(dt)),
+        }
+    }
+}
+
+#[test]
+fn a_formatter_error_in_an_inline_body_names_the_operation() {
+    let err = OpenApi::default()
+        .operation(Operation::post("/reject").request_body::<InlineRejectedBody>())
+        .export_document(&Types::default(), RejectU8)
+        .expect_err("the formatter rejects u8")
+        .to_string();
+
+    assert_eq!(
+        err,
+        "format error in POST \"/reject\": while formatting test::openapi::InlineRejectedBody.field: u8 is rejected"
+    );
+    assert!(
+        !err.contains("__specta_openapi_probe"),
+        "the internal declaration must not be named: {err}"
+    );
+}

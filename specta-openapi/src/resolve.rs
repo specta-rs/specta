@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 use specta::{
-    Format, Types,
+    Format, FormatError, Types,
     datatype::{
         DataType, Field, NamedDataType, NamedReference, NamedReferenceType, Reference, Struct,
     },
@@ -103,7 +103,8 @@ pub(crate) fn resolve(
     let mut probe_types = types.clone();
     let mut names = visible_names(types);
     let mut synthetic = HashMap::<DataType, NamedReference>::new();
-    for dt in request_types.iter().chain(&response_types) {
+    let mut temporary_context = HashMap::<NamedReference, OperationContext>::new();
+    for (dt, operation, type_name) in request_types.iter().chain(&response_types) {
         if is_component_datatype(dt) || synthetic.contains_key(dt) {
             continue;
         }
@@ -111,10 +112,19 @@ pub(crate) fn resolve(
         let mut ndt = NamedDataType::new(name);
         ndt.ty = Some(declared_body(dt));
         let reference = probe_types.declare(ndt);
+        temporary_context
+            .entry(reference.clone())
+            .or_insert_with(|| OperationContext {
+                method: crate::paths::method_key(operation.method).to_uppercase(),
+                path: operation.path.to_string(),
+                type_name,
+            });
         synthetic.insert(dt.clone(), reference);
     }
 
-    let mapped = probe_types.format(&format)?;
+    let mapped = probe_types
+        .format(&format)
+        .map_err(|err| operation_format_error(err, &temporary_context, &probe_types))?;
 
     // (declared type, datatype to render) per side.
     let mut request = Vec::new();
@@ -124,7 +134,7 @@ pub(crate) fn resolve(
         (Phase::Deserialize, &request_types, &mut request),
         (Phase::Serialize, &response_types, &mut response),
     ] {
-        for original in originals {
+        for (original, _, _) in originals {
             let field = phase_datatype(original, &synthetic, &mapped, phase)?;
             if !probe_fields.contains(&field) {
                 probe_fields.push(field.clone());
@@ -190,12 +200,13 @@ pub(crate) fn resolve(
     Ok((components, resolved))
 }
 
-/// The deduplicated datatypes one side references.
+/// The deduplicated datatypes one side references, with the operation that
+/// first named each.
 fn operation_types<'a, I>(
     operations: &'a [Operation],
     types: &Types,
     side: impl Fn(&'a Operation) -> I,
-) -> Result<Vec<DataType>, Error>
+) -> Result<Vec<(DataType, &'a Operation, &'static str)>, Error>
 where
     I: Iterator<Item = (&'a DataType, &'static str)>,
 {
@@ -213,12 +224,59 @@ where
                     type_name: type_name.to_string(),
                 });
             }
-            if !output.contains(dt) {
-                output.push(dt.clone());
+            if !output.iter().any(|(candidate, _, _)| candidate == dt) {
+                output.push((dt.clone(), operation, type_name));
             }
         }
     }
     Ok(output)
+}
+
+/// Whether the context names a declaration path rather than one that merely
+/// starts with it.
+fn is_named_in(message: &str, path: &str) -> bool {
+    message.contains(&format!("{path}.")) || message.contains(&format!("{path}:"))
+}
+
+/// The operation a temporary declaration was built for.
+struct OperationContext {
+    method: String,
+    path: String,
+    type_name: &'static str,
+}
+
+/// Names the operation instead of the temporary declaration when a format
+/// fails inside an inline body.
+fn operation_format_error(
+    err: FormatError,
+    temporary: &HashMap<NamedReference, OperationContext>,
+    types: &Types,
+) -> Error {
+    let message = err.to_string();
+    for (reference, context) in temporary {
+        let Some(ndt) = types.get(reference) else {
+            continue;
+        };
+        let path = if ndt.module_path.is_empty() {
+            ndt.name.to_string()
+        } else {
+            format!("{}::{}", ndt.module_path, ndt.name)
+        };
+        // The walk names the declaration by its module path; fall back to the
+        // bare name in case a format renamed it before failing. A declaration
+        // is always followed by a segment separator in the context.
+        let named = is_named_in(&message, &path).then_some(path.as_str());
+        let named =
+            named.or_else(|| is_named_in(&message, ndt.name.as_ref()).then_some(ndt.name.as_ref()));
+        if let Some(named) = named {
+            return Error::OperationFormat {
+                method: context.method.clone(),
+                path: context.path.clone(),
+                message: message.replace(named, context.type_name),
+            };
+        }
+    }
+    Error::Format(err)
 }
 
 /// The datatype that renders `original` for `phase`.
