@@ -182,15 +182,22 @@ pub(crate) fn resolve(
     let mut render_types = mapped.clone();
     let mut imported = false;
     for body in request_bodies.iter().chain(&response_bodies) {
-        if is_component_datatype(&body.dt) || !mergeable(&body.dt, &body.types, types) {
+        if is_component_datatype(&body.dt) {
             continue;
         }
-        // Only a capture that adds a declaration is worth a merge. An empty one
-        // (a primitive, say) or one the exported graph already has adds nothing,
-        // and extending with it would enable the second render below for no
-        // change in the probe.
-        if adds_declarations(&body.types, &render_types) {
-            render_types.extend(&body.types);
+        // A capture that declared nothing (a primitive, say) has no identity to
+        // import.
+        let Some(captured) = body.types.as_deref() else {
+            continue;
+        };
+        if !mergeable(&body.dt, captured, types) {
+            continue;
+        }
+        // Only a capture that adds a declaration is worth a merge. One the
+        // exported graph already has adds nothing, and extending with it would
+        // enable the second render below for no change in the probe.
+        if adds_declarations(captured, &render_types) {
+            render_types.extend(captured);
             imported = true;
         }
     }
