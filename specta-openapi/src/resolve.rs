@@ -24,6 +24,14 @@
 //! exporter matches `format` annotations on. Without it a top-level `Uuid` or `DateTime` would
 //! render as a bare string while the same type gets `uuid`/`date-time` as a component field.
 //!
+//! The identity's declaration has to be in the graph the probe renders against, and an inline
+//! type's declaration is only registered where a use site resolves it: the exported collection may
+//! never mention `uuid::Uuid`. Each operation type therefore carries the collection that resolved
+//! it, and a copy of the formatted graph is extended with those declarations for the probe. Only
+//! declarations without a body are imported, and only when the exported graph does not already give
+//! a component their name, so the returned components are still exactly the user's: they are
+//! rendered from the graph without the captured declarations.
+//!
 //! Resolution is phase-aware: request-side types (bodies and parameters, the shapes the server
 //! deserializes) resolve through the deserialize phase, response-side types through the serialize
 //! phase. Under [`specta_serde::Format`] the phases are unified and both resolve identically;
@@ -43,7 +51,7 @@ use specta_serde::{Phase, select_phase_datatype};
 
 use crate::{
     Error, OasVersion, SchemaMode,
-    operation::Operation,
+    operation::{Body, Operation},
     transform::{component_name, components},
 };
 
@@ -100,9 +108,9 @@ pub(crate) fn resolve(
     mode: SchemaMode,
     version: OasVersion,
 ) -> Result<(BTreeMap<String, Value>, Resolved), Error> {
-    // The types each side references, as the operation declared them.
-    let request_types = operation_types(operations, types, Operation::request_types)?;
-    let response_types = operation_types(operations, types, Operation::response_types)?;
+    // The bodies each side references, as the operation declared them.
+    let request_bodies = operation_bodies(operations, types, Operation::request_bodies)?;
+    let response_bodies = operation_bodies(operations, types, Operation::response_bodies)?;
 
     // `Types::format` only walks declarations, so an inline body has to be
     // declared before formatting for the formatter to see it. The declarations
@@ -110,19 +118,19 @@ pub(crate) fn resolve(
     let mut probe_types = types.clone();
     let mut names = visible_names(types);
     let mut synthetic = HashMap::<DataType, NamedReference>::new();
-    for (dt, type_name) in request_types.iter().chain(&response_types) {
-        if is_component_datatype(dt) || synthetic.contains_key(dt) {
+    for body in request_bodies.iter().chain(&response_bodies) {
+        if is_component_datatype(&body.dt) || synthetic.contains_key(&body.dt) {
             continue;
         }
         // Naming the temporary for the body's Rust type is what makes a
         // formatter failure name the type the user declared.
-        let (module, base) = temporary_name(type_name);
+        let (module, base) = temporary_name(body.type_name);
         let name = unique_name(&mut names, &base);
         let mut ndt = NamedDataType::new(name);
         ndt.module_path = module.into();
-        ndt.ty = Some(declared_body(dt));
+        ndt.ty = Some(declared_body(&body.dt));
         let reference = probe_types.declare(ndt);
-        synthetic.insert(dt.clone(), reference);
+        synthetic.insert(body.dt.clone(), reference);
     }
 
     let mapped = probe_types.format(&format)?;
@@ -132,15 +140,15 @@ pub(crate) fn resolve(
     let mut response = Vec::new();
     let mut probe_fields: Vec<DataType> = Vec::new();
     for (phase, originals, side) in [
-        (Phase::Deserialize, &request_types, &mut request),
-        (Phase::Serialize, &response_types, &mut response),
+        (Phase::Deserialize, &request_bodies, &mut request),
+        (Phase::Serialize, &response_bodies, &mut response),
     ] {
-        for (original, _) in originals {
-            let field = phase_datatype(original, &synthetic, &mapped, phase)?;
+        for body in originals {
+            let field = phase_datatype(&body.dt, &synthetic, &mapped, phase)?;
             if !probe_fields.contains(&field) {
                 probe_fields.push(field.clone());
             }
-            side.push((original.clone(), field));
+            side.push((body.dt.clone(), field));
         }
     }
 
@@ -158,7 +166,27 @@ pub(crate) fn resolve(
 
     // The probe renders every resolved datatype once; the same formatted graph
     // names its components, so a `$ref` and its definition always agree.
+    //
+    // An inline type's identity declaration (a built-in's `Uuid`, say) is only
+    // registered where a use site resolves it, so the exported graph may not
+    // have one. The operation captured the collection that does, and extending
+    // a copy of the formatted graph with it lets the exporter look the identity
+    // up and annotate the use site with its `format`. Only declarations
+    // without a body are imported (a body would export a component the user
+    // never registered), and only when the name is one the exported graph does
+    // not already give a component, so component names cannot shift. The
+    // imported declarations are never rendered as components: `mapped`, not
+    // this graph, is what the returned components come from.
     let mut render_types = mapped.clone();
+    let mut imported = false;
+    let exported = visible_names(types);
+    for body in request_bodies.iter().chain(&response_bodies) {
+        if !is_component_datatype(&body.dt) && mergeable(&body.types, types, &exported) {
+            render_types.extend(&body.types);
+            imported = true;
+        }
+    }
+
     let mut probe = Struct::named();
     for (index, dt) in probe_fields.iter().enumerate() {
         probe = probe.field(field_name(index), Field::new(dt.clone()));
@@ -168,9 +196,16 @@ pub(crate) fn resolve(
     ndt.ty = Some(probe.build());
     render_types.declare(ndt);
 
-    let mut components = components(&render_types, AlreadyFormatted, mode, version)?;
-    let Some(probe) = components.remove(&component_name(&probe_name)) else {
+    let mut probe_components = components(&render_types, AlreadyFormatted, mode, version)?;
+    let Some(probe) = probe_components.remove(&component_name(&probe_name)) else {
         return Err(Error::UnresolvedOperationTypes);
+    };
+    let mut components = if imported {
+        // The probe's graph is only a lookup aid: what the user's collection
+        // exports is rendered from the graph without the captured declarations.
+        components(&mapped, AlreadyFormatted, mode, version)?
+    } else {
+        probe_components
     };
 
     let schema_for = |selected: &DataType| -> Result<Value, Error> {
@@ -201,35 +236,51 @@ pub(crate) fn resolve(
     Ok((components, resolved))
 }
 
-/// The deduplicated datatypes one side references, with each type's Rust name.
-fn operation_types<'a, I>(
+/// The deduplicated bodies one side references.
+fn operation_bodies<'a, I>(
     operations: &'a [Operation],
     types: &Types,
     side: impl Fn(&'a Operation) -> I,
-) -> Result<Vec<(DataType, &'static str)>, Error>
+) -> Result<Vec<&'a Body>, Error>
 where
-    I: Iterator<Item = (&'a DataType, &'static str)>,
+    I: Iterator<Item = &'a Body>,
 {
-    let mut output = Vec::new();
+    let mut output: Vec<&Body> = Vec::new();
     for operation in operations {
-        for (dt, type_name) in side(operation) {
+        for body in side(operation) {
             // A named type is exported as a component, so it has to be in the
             // collection being exported. Anything else is written in place and
             // needs no registration.
-            if let DataType::Reference(Reference::Named(reference)) = dt
+            if let DataType::Reference(Reference::Named(reference)) = &body.dt
                 && is_component(reference)
                 && types.get(reference).is_none()
             {
                 return Err(Error::UnregisteredOperationType {
-                    type_name: type_name.to_string(),
+                    type_name: body.type_name.to_string(),
                 });
             }
-            if !output.iter().any(|(candidate, _)| candidate == dt) {
-                output.push((dt.clone(), type_name));
+            if !output.iter().any(|candidate| candidate.dt == body.dt) {
+                output.push(body);
             }
         }
     }
     Ok(output)
+}
+
+/// Whether a body's captured collection can join the probe's graph.
+///
+/// A declaration the exported collection already has is redundant there. Any
+/// other declaration must be an identity only (no body), or importing it would
+/// export a component the user never registered; that also keeps a nested
+/// named type the user did not register failing as a dangling reference instead
+/// of silently gaining a component. Its name must not be one the exported graph
+/// can give a component either, because same-named declarations are
+/// disambiguated by module path and the user's component would be renamed.
+fn mergeable(captured: &Types, types: &Types, exported: &HashSet<String>) -> bool {
+    captured.iter_references().all(|(reference, ndt)| {
+        types.get(&reference).is_some()
+            || (ndt.ty.is_none() && !exported.contains(ndt.name.as_ref()))
+    })
 }
 
 /// The datatype that renders `original` for `phase`.
@@ -319,7 +370,9 @@ fn is_component_datatype(dt: &DataType) -> bool {
 ///
 /// Container renames are read from the declaration and from a struct or enum
 /// body, matching `specta_serde`'s lookup, and the phase suffixes a split
-/// generates are reserved too.
+/// generates are reserved too. Both the raw name and its sanitised component
+/// key are reserved: the exporter disambiguates by raw name while components
+/// are keyed by the sanitised one, and an imported declaration must avoid both.
 fn visible_names(types: &Types) -> HashSet<String> {
     let mut names = HashSet::new();
     for ndt in types.iter_sorted() {
@@ -338,13 +391,13 @@ fn visible_names(types: &Types) -> HashSet<String> {
             }
         }
         for name in visible {
-            // Components are keyed by a sanitised name, so two declarations can
-            // collide even when their Rust names differ ("my-type" and
-            // "my_type"). Reserve the keys the exporter will actually use.
-            let name = component_name(&name);
-            names.insert(format!("{name}_Serialize"));
-            names.insert(format!("{name}_Deserialize"));
-            names.insert(name);
+            for suffix in ["", "_Serialize", "_Deserialize"] {
+                // Components are keyed by a sanitised name, so two declarations
+                // can collide even when their Rust names differ ("my-type" and
+                // "my_type"). Reserve the keys the exporter will actually use.
+                names.insert(component_name(&format!("{name}{suffix}")));
+                names.insert(format!("{name}{suffix}"));
+            }
         }
     }
     names

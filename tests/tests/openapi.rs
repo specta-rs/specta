@@ -1568,6 +1568,176 @@ fn operation_types_keep_the_formats_their_fields_get() {
     }
 }
 
+/// A built-in used directly by an operation keeps its format even when the
+/// exported collection contains no declaration for it at all: an API whose
+/// registered models have no `Uuid` field still documents a `Uuid` path
+/// parameter as a UUID.
+#[test]
+fn top_level_builtins_keep_formats_without_registered_models() {
+    let formats: [(&str, Box<dyn Format>); 2] = [
+        ("unified", Box::new(specta_serde::Format)),
+        ("phased", Box::new(specta_serde::PhasesFormat)),
+    ];
+    for (name, format) in formats {
+        let document = OpenApi::default()
+            .operation(
+                Operation::post("/builtins/{id}")
+                    .path_param::<uuid::Uuid>("id")
+                    .request_body::<chrono::DateTime<chrono::Utc>>()
+                    .response::<Vec<url::Url>>(200, "Links"),
+            )
+            .export_document(&Types::default(), format)
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+
+        let post = &document["paths"]["/builtins/{id}"]["post"];
+        assert_eq!(
+            post["parameters"][0]["schema"],
+            serde_json::json!({"type": "string", "format": "uuid"}),
+            "{name}: a Uuid path parameter"
+        );
+        assert_eq!(
+            post["requestBody"]["content"]["application/json"]["schema"],
+            serde_json::json!({"type": "string", "format": "date-time"}),
+            "{name}: a DateTime<Utc> request body"
+        );
+        assert_eq!(
+            post["responses"]["200"]["content"]["application/json"]["schema"],
+            serde_json::json!({"type": "array", "items": {"type": "string", "format": "uri"}}),
+            "{name}: a Vec<Url> response"
+        );
+        assert_eq!(
+            document["components"],
+            serde_json::json!({}),
+            "{name}: the built-ins' identity declarations must not become components: {document}"
+        );
+    }
+}
+
+/// A named type an inline operation body refers to is a component the user
+/// must have registered; resolving the body against the operation's own
+/// collection must not conjure one.
+#[derive(Type)]
+#[specta(collect = false)]
+struct UnregisteredNamedField {
+    #[allow(dead_code)]
+    value: u32,
+}
+
+#[derive(Type)]
+#[specta(collect = false, inline)]
+struct InlineWithNamedField {
+    nested: UnregisteredNamedField,
+}
+
+#[test]
+fn an_inline_body_with_an_unregistered_named_field_still_fails() {
+    // The same operation also uses a built-in, whose captured declaration is
+    // importable; that must not hide the dangling reference.
+    let error = OpenApi::default()
+        .operation(
+            Operation::post("/nested/{id}")
+                .path_param::<uuid::Uuid>("id")
+                .response::<InlineWithNamedField>(200, "nested"),
+        )
+        .export_document(&Types::default(), specta_serde::Format)
+        .expect_err("a named field the user did not register must not resolve");
+
+    assert!(
+        matches!(&error, specta_openapi::Error::JsonSchema(_)),
+        "expected the exporter's dangling reference, got {error}"
+    );
+    assert!(
+        error.to_string().contains("dangling named reference"),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("UnregisteredNamedField"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_operation_type_outside_the_collection_is_rejected() {
+    let error = OpenApi::default()
+        .operation(Operation::get("/recipe").response::<Recipe>(200, "ok"))
+        .export_document(&Types::default(), specta_serde::Format)
+        .expect_err("an unexported component must not resolve");
+
+    assert!(
+        matches!(
+            &error,
+            specta_openapi::Error::UnregisteredOperationType { type_name }
+                if type_name.contains("Recipe")
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_inline_body_with_a_registered_named_field_still_inlines() {
+    let document = OpenApi::default()
+        .operation(Operation::get("/nested").response::<InlineWithNamedField>(200, "nested"))
+        .export_document(
+            &Types::default().register::<UnregisteredNamedField>(),
+            specta_serde::Format,
+        )
+        .expect("a registered field should resolve");
+
+    assert_eq!(component_names(&document), ["UnregisteredNamedField"]);
+    let schema = &document["paths"]["/nested"]["get"]["responses"]["200"]["content"]["application/json"]
+        ["schema"];
+    assert!(
+        schema.get("$ref").is_none(),
+        "the inline body stays in place: {schema}"
+    );
+    assert_eq!(
+        schema["properties"]["nested"]["$ref"],
+        "#/components/schemas/UnregisteredNamedField"
+    );
+}
+
+/// Resolving an operation's built-ins must not change the components the user's
+/// own collection exports: no built-in becomes a component, and no existing
+/// component is renamed or added.
+#[test]
+fn operation_builtins_do_not_add_components() {
+    let types = recipe_types();
+    let formats: [(&str, fn() -> Box<dyn Format>); 2] = [
+        ("unified", || Box::new(specta_serde::Format)),
+        ("phased", || Box::new(specta_serde::PhasesFormat)),
+    ];
+    for (name, format) in formats {
+        let with_operations = OpenApi::default()
+            .operation(
+                Operation::post("/format/{id}")
+                    .path_param::<uuid::Uuid>("id")
+                    .request_body::<chrono::DateTime<chrono::Utc>>()
+                    .response::<Recipe>(200, "The recipe")
+                    .response::<Vec<url::Url>>(201, "Links"),
+            )
+            .export_document(&types, format())
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+        let without_operations = OpenApi::default()
+            .export_document(&types, format())
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+
+        assert_eq!(
+            with_operations["components"], without_operations["components"],
+            "{name}: describing built-in operation types changed the exported components"
+        );
+        assert_eq!(
+            component_names(&with_operations),
+            ["ApiError", "NewRecipe", "Recipe"],
+            "{name}"
+        );
+        assert_eq!(
+            with_operations["paths"]["/format/{id}"]["post"]["parameters"][0]["schema"]["format"],
+            "uuid",
+            "{name}"
+        );
+    }
+}
+
 /// Operations resolve per phase: request bodies and parameters describe what
 /// the server deserializes, responses what it serializes. Under the unified
 /// format both sides are one component; under `PhasesFormat` a type whose
