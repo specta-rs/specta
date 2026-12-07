@@ -59,10 +59,11 @@ pub trait Format {
     /// Returns [`Cow::Borrowed`] when no changes are needed, or
     /// [`Cow::Owned`] when the formatter produces a transformed datatype.
     ///
-    /// [`Types::format`] then descends into the children of a borrowed result
-    /// or of an owned result equal to `dt`. An owned result that differs from
-    /// `dt` ends the walk at that node: the formatter owns that subtree, so a
-    /// formatter that rewrites a struct's fields never sees the nodes inside it.
+    /// [`Types::format`] then descends into the children of a result equal to
+    /// `dt`, borrowed or owned. A result that differs from `dt`, borrowed or
+    /// owned, ends the walk at that node: the formatter owns that subtree, so a
+    /// formatter that rewrites a struct's fields never sees the nodes inside
+    /// it, and the children of a replacement it returns are not formatted.
     fn map_type<'a>(
         &'a self,
         types: &'a Types,
