@@ -1492,11 +1492,15 @@ impl Types {
 ///
 /// See [`Types::format`] for the contract. Named references are not followed:
 /// their declaration body is mapped by the declaration walk.
-fn format_datatype(
-    dt: &DataType,
+///
+/// `dt` is the node as it was given: it supplies both the children and the path
+/// segments, while `node` holds the clone being rebuilt, so a path segment can
+/// borrow its name for as long as the walk.
+fn format_datatype<'a>(
+    dt: &'a DataType,
     types: &Types,
     format: &dyn Format,
-    path: &mut FormatPath<'_>,
+    path: &mut FormatPath<'a>,
 ) -> Result<DataType, FormatError> {
     if matches!(dt, DataType::Generic(_)) {
         return Ok(dt.clone());
@@ -1519,88 +1523,130 @@ fn format_datatype(
     match &mut node {
         DataType::Primitive(_) | DataType::Generic(_) => {}
         DataType::List(list) => {
-            *list.ty = path.with(Segment::Static("<list_item>"), |path| {
-                format_datatype(&list.ty, types, format, path)
-            })?;
+            if let DataType::List(original) = dt {
+                *list.ty = path.with(Segment::Static("<list_item>"), |path| {
+                    format_datatype(&original.ty, types, format, path)
+                })?;
+            }
         }
         DataType::Map(map) => {
-            let key = path.with(Segment::Static("<map_key>"), |path| {
-                format_datatype(map.key_ty(), types, format, path)
-            })?;
-            let value = path.with(Segment::Static("<map_value>"), |path| {
-                format_datatype(map.value_ty(), types, format, path)
-            })?;
-            map.set_key_ty(key);
-            map.set_value_ty(value);
+            if let DataType::Map(original) = dt {
+                let key = path.with(Segment::Static("<map_key>"), |path| {
+                    format_datatype(original.key_ty(), types, format, path)
+                })?;
+                let value = path.with(Segment::Static("<map_value>"), |path| {
+                    format_datatype(original.value_ty(), types, format, path)
+                })?;
+                map.set_key_ty(key);
+                map.set_value_ty(value);
+            }
         }
         DataType::Nullable(inner) => {
-            **inner = format_datatype(inner, types, format, path)?;
+            if let DataType::Nullable(original) = dt {
+                **inner = format_datatype(original, types, format, path)?;
+            }
         }
         DataType::Tuple(tuple) => {
-            for (index, element) in tuple.elements.iter_mut().enumerate() {
-                *element = path.with(Segment::Index(index), |path| {
-                    format_datatype(element, types, format, path)
-                })?;
+            if let DataType::Tuple(original) = dt {
+                for (index, (element, original)) in tuple
+                    .elements
+                    .iter_mut()
+                    .zip(&original.elements)
+                    .enumerate()
+                {
+                    *element = path.with(Segment::Index(index), |path| {
+                        format_datatype(original, types, format, path)
+                    })?;
+                }
             }
         }
         DataType::Intersection(parts) => {
-            for part in parts {
-                *part = format_datatype(part, types, format, path)?;
-            }
-        }
-        DataType::Struct(data) => format_fields(&mut data.fields, types, format, path)?,
-        DataType::Enum(data) => {
-            for (name, variant) in &mut data.variants {
-                let name = name.clone();
-                path.with(Segment::Name(name), |path| {
-                    format_fields(&mut variant.fields, types, format, path)
-                })?;
-            }
-        }
-        DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
-            NamedReferenceType::Inline { dt } => {
-                **dt = format_datatype(dt, types, format, path)?;
-            }
-            NamedReferenceType::Reference { generics } => {
-                for (_, ty) in generics {
-                    *ty = format_datatype(ty, types, format, path)?;
+            if let DataType::Intersection(original) = dt {
+                for (part, original) in parts.iter_mut().zip(original) {
+                    *part = format_datatype(original, types, format, path)?;
                 }
             }
-            NamedReferenceType::Recursive(_) => {}
-        },
+        }
+        DataType::Struct(data) => {
+            if let DataType::Struct(original) = dt {
+                format_fields(&original.fields, &mut data.fields, types, format, path)?;
+            }
+        }
+        DataType::Enum(data) => {
+            if let DataType::Enum(original) = dt {
+                for (original, (_, variant)) in original.variants.iter().zip(&mut data.variants) {
+                    let (name, original_variant) = original;
+                    path.with(Segment::Name(name.as_ref()), |path| {
+                        format_fields(
+                            &original_variant.fields,
+                            &mut variant.fields,
+                            types,
+                            format,
+                            path,
+                        )
+                    })?;
+                }
+            }
+        }
+        DataType::Reference(Reference::Named(reference)) => {
+            if let DataType::Reference(Reference::Named(original)) = dt {
+                match (&mut reference.inner, &original.inner) {
+                    (
+                        NamedReferenceType::Inline { dt },
+                        NamedReferenceType::Inline { dt: original },
+                    ) => {
+                        **dt = format_datatype(original, types, format, path)?;
+                    }
+                    (
+                        NamedReferenceType::Reference { generics },
+                        NamedReferenceType::Reference { generics: original },
+                    ) => {
+                        for ((_, ty), (_, original)) in generics.iter_mut().zip(original) {
+                            *ty = format_datatype(original, types, format, path)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         DataType::Reference(Reference::Opaque(_)) => {}
     }
 
     Ok(node)
 }
 
-fn format_fields(
+/// Formats `fields` in place, reading names and children from `original`.
+fn format_fields<'a>(
+    original: &'a Fields,
     fields: &mut Fields,
     types: &Types,
     format: &dyn Format,
-    path: &mut FormatPath<'_>,
+    path: &mut FormatPath<'a>,
 ) -> Result<(), FormatError> {
-    match fields {
-        Fields::Unit => {}
-        Fields::Unnamed(unnamed) => {
-            for (index, field) in unnamed.fields.iter_mut().enumerate() {
-                if let Some(ty) = &mut field.ty {
+    match (original, fields) {
+        (Fields::Unit, _) => {}
+        (Fields::Unnamed(original), Fields::Unnamed(fields)) => {
+            for (index, (original, field)) in
+                original.fields.iter().zip(&mut fields.fields).enumerate()
+            {
+                if let (Some(original), Some(ty)) = (original.ty.as_ref(), field.ty.as_mut()) {
                     *ty = path.with(Segment::Index(index), |path| {
-                        format_datatype(ty, types, format, path)
+                        format_datatype(original, types, format, path)
                     })?;
                 }
             }
         }
-        Fields::Named(named) => {
-            for (name, field) in &mut named.fields {
-                if let Some(ty) = &mut field.ty {
-                    let name = name.clone();
-                    *ty = path.with(Segment::Name(name), |path| {
-                        format_datatype(ty, types, format, path)
+        (Fields::Named(original), Fields::Named(fields)) => {
+            for (original, (_, field)) in original.fields.iter().zip(&mut fields.fields) {
+                let (name, original) = original;
+                if let (Some(original), Some(ty)) = (original.ty.as_ref(), field.ty.as_mut()) {
+                    *ty = path.with(Segment::Name(name.as_ref()), |path| {
+                        format_datatype(original, types, format, path)
                     })?;
                 }
             }
         }
+        _ => {}
     }
     Ok(())
 }
@@ -1617,29 +1663,30 @@ enum PathRoot<'a> {
 
 /// Location within the datatype currently being formatted, for error messages.
 ///
-/// Segments are pushed and popped on a single stack as the recursion descends,
-/// so no string is built per node: the path is joined only when a format fails.
+/// Segments are pushed and popped on a single stack as the recursion descends
+/// and borrow the names they report, so no string is built per node: the path
+/// is joined only when a format fails.
 struct FormatPath<'a> {
-    root: Option<PathRoot<'a>>,
-    segments: Vec<Segment>,
+    root: PathRoot<'a>,
+    segments: Vec<Segment<'a>>,
 }
 
-enum Segment {
+enum Segment<'a> {
     Static(&'static str),
     Index(usize),
-    Name(Cow<'static, str>),
+    Name(&'a str),
 }
 
 impl<'a> FormatPath<'a> {
     fn new(root: PathRoot<'a>) -> Self {
         Self {
-            root: Some(root),
+            root,
             segments: Vec::new(),
         }
     }
 
     /// Runs `f` with `segment` appended to the path.
-    fn with<T>(&mut self, segment: Segment, f: impl FnOnce(&mut Self) -> T) -> T {
+    fn with<T>(&mut self, segment: Segment<'a>, f: impl FnOnce(&mut Self) -> T) -> T {
         self.segments.push(segment);
         let out = f(self);
         self.segments.pop();
@@ -1648,13 +1695,12 @@ impl<'a> FormatPath<'a> {
 
     /// Builds the path only when it has to be reported.
     fn join(&self) -> String {
-        let mut out = match self.root.as_ref() {
-            Some(PathRoot::Named(ndt)) => named_datatype_path(ndt),
-            Some(PathRoot::Index(index)) => format!("root type #{index}"),
-            Some(PathRoot::GenericDefault(ndt, generic)) => {
+        let mut out = match &self.root {
+            PathRoot::Named(ndt) => named_datatype_path(ndt),
+            PathRoot::Index(index) => format!("root type #{index}"),
+            PathRoot::GenericDefault(ndt, generic) => {
                 format!("{}<{generic}> default", named_datatype_path(ndt))
             }
-            None => String::new(),
         };
         for segment in &self.segments {
             out.push('.');
@@ -1678,7 +1724,6 @@ fn named_datatype_path(ndt: &NamedDataType) -> String {
         format!("{}::{}", ndt.module_path, ndt.name)
     }
 }
-
 struct UnsortedIter<'a> {
     iter: hash_map::Iter<'a, NamedId, Slot>,
     count: usize,
