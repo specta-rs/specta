@@ -309,6 +309,51 @@ fn inline_datatype(ty: &DataType) -> &DataType {
     ty
 }
 
+/// A generic default is formatted like any other datatype, rather than being
+/// rendered as written.
+#[test]
+fn generic_defaults_are_formatted() {
+    struct U32AsString;
+
+    impl Format for U32AsString {
+        fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
+            Ok(Cow::Owned(types.clone()))
+        }
+
+        fn map_type<'a>(
+            &'a self,
+            _: &'a Types,
+            dt: &'a DataType,
+        ) -> Result<Cow<'a, DataType>, FormatError> {
+            Ok(Cow::Owned(match dt {
+                DataType::Primitive(Primitive::u32) => DataType::Primitive(Primitive::str),
+                dt => dt.clone(),
+            }))
+        }
+    }
+
+    let mut types = Types::default();
+    let mut ndt = NamedDataType::new("Defaulted");
+    ndt.generics = vec![GenericDefinition::new(
+        "T".into(),
+        Some(Primitive::u32.into()),
+    )]
+    .into();
+    ndt.ty = Some(specta::datatype::Generic::new("T".into()).into());
+    types.declare(ndt);
+
+    let formatted = types.format(&U32AsString).expect("formatting succeeds");
+
+    let declaration = formatted
+        .iter_sorted()
+        .find(|ndt| ndt.name == "Defaulted")
+        .expect("Defaulted is exported");
+    assert_eq!(
+        declaration.generics[0].default,
+        Some(DataType::Primitive(Primitive::str))
+    );
+}
+
 /// A failure in a generic default names the declaration it belongs to, as a
 /// failure in its body does.
 /// https://github.com/specta-rs/specta/pull/645
