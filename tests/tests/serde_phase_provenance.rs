@@ -190,3 +190,45 @@ fn map_type_keeps_copies_of_registered_bodies() {
         .expect("the body should map");
     assert_eq!(result.as_ref(), &body);
 }
+
+#[derive(Clone, Type, Serialize)]
+#[specta(collect = false)]
+#[serde(into = "Vec<T>")]
+struct GenericConversion<T: Clone> {
+    value: T,
+}
+
+impl<T: Clone> From<GenericConversion<T>> for Vec<T> {
+    fn from(value: GenericConversion<T>) -> Self {
+        vec![value.value]
+    }
+}
+
+// A body whose own mapping *changes* it is still a registered body. The
+// serialize twin carries the converted shape (`Vec<T>`), while the deserialize
+// twin keeps the struct - with the serialize-only `into` attribute still on it -
+// so mapping that body again under the serialize phase would replace it. The
+// body check is what keeps the deserialize shape.
+#[test]
+fn map_type_keeps_a_body_its_own_mapping_would_change() {
+    let types = Types::default().register::<GenericConversion<String>>();
+    let mapped = specta_serde::PhasesFormat
+        .map_types(&types)
+        .expect("the conversion should format")
+        .into_owned();
+
+    let body = mapped
+        .iter_unsorted()
+        .find(|ndt| ndt.name == "GenericConversion_Deserialize")
+        .and_then(|ndt| ndt.ty.as_ref())
+        .expect("the deserialize twin keeps a body");
+
+    let result = specta_serde::PhasesFormat
+        .map_type(&mapped, body)
+        .expect("the body should map");
+    assert_eq!(
+        result.as_ref(),
+        body,
+        "the deserialize twin must keep its own shape"
+    );
+}

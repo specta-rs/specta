@@ -582,6 +582,14 @@ impl specta::Format for PhasesFormat {
 /// That means `map` also runs on already-formatted declaration bodies, and its
 /// result is discarded for them, so it must not panic on one.
 ///
+/// A changed result does not prove that `dt` is not a body. `map_types` gives a
+/// declaration whose shapes differ by direction one twin per direction, and the
+/// direction that does not take a conversion keeps the declared shape with the
+/// other direction's conversion attribute still on it. Mapping that twin's body
+/// again - `map_type` selects the serialize shape - changes it, so the check is
+/// what preserves the twin's own shape and cannot be skipped for a changed
+/// result.
+///
 /// Callers return the result as `Cow::Owned`, never `Cow::Borrowed`: exporters
 /// read `Borrowed` as "unchanged, so format the children too".
 fn prefer_registered_definition(
