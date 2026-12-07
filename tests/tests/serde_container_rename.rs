@@ -637,3 +637,33 @@ fn a_container_override_keeps_the_container_rename() {
     assert!(ts.contains("export type WireName = string;"), "{ts}");
     assert!(!ts.contains("RenamedOverride"), "{ts}");
 }
+
+/// A container rename must survive a `#[specta(type = ..)]` override for a
+/// generic type too. Generic instantiations record declaration attributes
+/// through a different derive path from plain types, and that path stored
+/// them as `&str` while readers ask for `String`, so the rename was silently
+/// dropped.
+#[test]
+fn generic_type_override_keeps_the_container_rename() {
+    #[derive(Type, Serialize)]
+    #[specta(collect = false)]
+    #[specta(type = String)]
+    #[serde(rename = "RenamedGenericOverride")]
+    struct Generic<T> {
+        #[allow(dead_code)]
+        value: T,
+    }
+
+    let ts = Typescript::default()
+        .export(
+            &Types::default().register::<Generic<u32>>(),
+            specta_serde::Format,
+        )
+        .expect("export should succeed");
+
+    assert!(
+        ts.contains("export type RenamedGenericOverride = string;"),
+        "{ts}"
+    );
+    assert!(!ts.contains("export type Generic"), "{ts}");
+}

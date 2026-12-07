@@ -414,7 +414,8 @@ struct Instantiation<'a> {
     /// monomorphised `definition` would need a drop flag, drop glue and a
     /// cleanup path for.
     deprecated: Option<&'a Deprecated>,
-    /// Declaration-level metadata recorded from the container's attributes.
+    /// Declaration-level string metadata recorded from the container's
+    /// attributes, such as its Serde rename.
     attributes: &'static [(&'static str, &'static str)],
     instantiation_generics: Vec<(Generic, DataType)>,
     instantiation_generic_identities: &'a [&'static str],
@@ -828,7 +829,10 @@ impl Types {
             ndt.docs = Cow::Borrowed(docs);
             ndt.deprecated = deprecated.cloned();
             for (key, value) in attributes {
-                ndt.attributes.insert(*key, *value);
+                // Stored as `String`, the type every attribute reader expects;
+                // the `&`static str` in the parameter is only a way to pass a
+                // constant from generated code.
+                ndt.attributes.insert(*key, String::from(*value));
             }
             if !inline && !passthrough {
                 ndt.ty = Some(build_reference_ty(types));
