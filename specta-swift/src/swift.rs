@@ -225,9 +225,6 @@ impl Swift {
             .format(&format)
             .map_err(|err| Error::format("type graph formatter failed", err))?;
         let raw_types = &formatted_types;
-        // The graph went through the caller's formatter, which is what makes
-        // serde's payload wrapping visible to the renderer.
-        let formatted = true;
         let recursion = Recursion::new(raw_types);
         validate_type_names(&exporter, raw_types, &recursion)?;
         validate_member_names(&exporter, raw_types)?;
@@ -261,7 +258,7 @@ impl Swift {
 
         // An `unknown` variant case carries an arbitrary JSON payload, so the
         // `JSONValue` type it refers to has to be injected once up front.
-        if needs_json_value(&exporter, formatted, raw_types) {
+        if needs_json_value(&exporter, raw_types) {
             result.push_str(&generate_json_value_helper(&exporter));
         }
 
@@ -273,7 +270,7 @@ impl Swift {
 
         // Export types
         for ndt in raw_types.iter_sorted() {
-            let exported = export_type(&exporter, formatted, raw_types, ndt, &recursion)?;
+            let exported = export_type(&exporter, raw_types, ndt, &recursion)?;
             if !exported.is_empty() {
                 result.push_str(&exported);
                 result.push_str("\n\n");
