@@ -1234,9 +1234,17 @@ impl Types {
             let Some(target) = output.get_mut(&reference) else {
                 continue;
             };
-            for (generic, default) in target.generics.to_mut().iter_mut().zip(defaults) {
-                if default.is_some() {
-                    generic.default = default;
+            // Only unbind borrowed generics when formatting actually changed a
+            // default; most declarations have none.
+            let defaults_changed = defaults
+                .iter()
+                .zip(ndt.generics.iter())
+                .any(|(default, generic)| default.as_ref() != generic.default.as_ref());
+            if defaults_changed {
+                for (generic, default) in target.generics.to_mut().iter_mut().zip(defaults) {
+                    if default.is_some() {
+                        generic.default = default;
+                    }
                 }
             }
             target.ty = ty;
