@@ -93,15 +93,16 @@ impl Python {
         if self.layout == Layout::Files {
             return Err(Error::unsupported_layout(Layout::Files, "Python::export"));
         }
-        let types = format_types(types, &format)?;
-        validate_names(self, types.as_ref())?;
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+        validate_names(self, &types)?;
 
         let mut out = render_file_header(self);
         match self.layout {
-            Layout::Namespaces => render_namespaces(&mut out, self, types.as_ref())?,
+            Layout::Namespaces => render_namespaces(&mut out, self, &types)?,
             Layout::FlatFile | Layout::ModulePrefixedName => {
-                let body =
-                    primitives::export(self, types.as_ref(), types.as_ref().iter_sorted(), "")?;
+                let body = primitives::export(self, &types, types.iter_sorted(), "")?;
                 append_section(&mut out, &body);
             }
             Layout::Files => unreachable!("files layout was rejected above"),
@@ -128,9 +129,11 @@ impl Python {
                 .map_err(|source| Error::write_file(path.to_path_buf(), source));
         }
 
-        let types = format_types(types, &format)?;
-        validate_names(self, types.as_ref())?;
-        export_files(self, path, types.as_ref())
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+        validate_names(self, &types)?;
+        export_files(self, path, &types)
     }
 }
 
@@ -656,11 +659,4 @@ fn remove_empty_ancestors(mut path: PathBuf, root: &Path) -> Result<(), Error> {
         path = parent.to_path_buf();
     }
     Ok(())
-}
-
-fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
-    types
-        .format(format)
-        .map(Cow::Owned)
-        .map_err(|err| Error::format("type graph formatter failed", err))
 }

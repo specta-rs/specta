@@ -90,8 +90,10 @@ impl Go {
         }
 
         validate_package_name(&self.package_name)?;
-        let types = format_types(types, &format)?;
-        let body = primitives::export(self, types.as_ref(), types.as_ref().iter_sorted())?;
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph", err))?;
+        let body = primitives::export(self, &types, types.iter_sorted())?;
         Ok(self.render_file(&body, true))
     }
 
@@ -107,8 +109,10 @@ impl Go {
     ) -> Result<(), Error> {
         validate_package_name(&self.package_name)?;
         let path = path.as_ref();
-        let types = format_types(types, &format)?;
-        let types = types.as_ref();
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph", err))?;
+        let types = &types;
 
         match self.layout {
             Layout::FlatFile => write_file(
@@ -193,13 +197,6 @@ impl AsMut<Go> for Go {
     fn as_mut(&mut self) -> &mut Go {
         self
     }
-}
-
-fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
-    types
-        .format(format)
-        .map(Cow::Owned)
-        .map_err(|err| Error::format("type graph", err))
 }
 
 fn validate_package_name(name: &str) -> Result<(), Error> {

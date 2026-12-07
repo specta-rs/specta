@@ -118,8 +118,10 @@ impl Zod {
     /// Export files into a single string.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         let exporter = self.clone();
-        let formatted_types = format_types(types, &format)?;
-        let types = formatted_types.as_ref();
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+        let types = &types;
 
         if let Layout::Files = exporter.layout {
             return Err(Error::unable_to_export(exporter.layout));
@@ -161,8 +163,10 @@ impl Zod {
         format: impl Format,
     ) -> Result<(), Error> {
         let exporter = self.clone();
-        let formatted_types = format_types(types, &format)?;
-        let types = formatted_types.as_ref();
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+        let types = &types;
         let path = path.as_ref();
 
         if exporter.layout != Layout::Files {
@@ -388,13 +392,6 @@ impl Zod {
 
         Ok(())
     }
-}
-
-fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
-    types
-        .format(format)
-        .map(Cow::Owned)
-        .map_err(|err| Error::format("type graph formatter failed", err))
 }
 
 fn map_datatype_format(

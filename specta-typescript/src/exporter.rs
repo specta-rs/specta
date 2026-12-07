@@ -188,8 +188,8 @@ impl Exporter {
     /// Note: This returns an error if the format is `Format::Files`.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         fn inner(exporter: Exporter, types: &Types, format: &dyn Format) -> Result<String, Error> {
-            let types = format_types(types, &format)?;
-            let types = types.as_ref();
+            let types = format_graph(types, &format)?;
+            let types = &types;
 
             if let Layout::Files = exporter.layout {
                 return Err(Error::export_requires_export_to(exporter.layout));
@@ -252,8 +252,8 @@ impl Exporter {
             types: &Types,
             format: &dyn Format,
         ) -> Result<(), Error> {
-            let formatted_types = format_types(types, &format)?;
-            let types = formatted_types.as_ref();
+            let types = format_graph(types, &format)?;
+            let types = &types;
 
             if exporter.layout != Layout::Files {
                 let mut result = render_file_header(&exporter)?;
@@ -507,11 +507,11 @@ fn reference_module_path(types: &Types, r: &NamedReference) -> Result<Option<Str
     }
 }
 
-fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
+fn format_graph(types: &Types, format: &dyn Format) -> Result<Types, Error> {
     let formatted = types
         .format(format)
         .map_err(|err| Error::format("type graph formatter failed", err))?;
-    format_branded_payloads(formatted, format).map(Cow::Owned)
+    format_branded_payloads(formatted, format)
 }
 
 /// Formats the payload of every [`Branded`] in `types`.

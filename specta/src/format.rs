@@ -28,17 +28,6 @@ pub(crate) fn with_context(context: String, source: FormatError) -> FormatError 
     Box::new(FormatContext { context, source })
 }
 
-/// Applies `format` to `types` and returns the graph an exporter should render.
-///
-/// This is the free-function form of [`Types::format`], which documents the
-/// traversal contract shared by every exporter.
-pub fn format_types(
-    types: &crate::Types,
-    format: &dyn Format,
-) -> std::result::Result<crate::Types, FormatError> {
-    types.format(format)
-}
-
 /// The format is used to inform Specta how the Serialize/Deserialization layer handles types.
 ///
 /// This allows them to rewrite the collected types and encountered datatypes to apply format-specific macro attributes or behaviour.

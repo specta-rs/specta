@@ -134,7 +134,9 @@ impl Java {
         if self.layout == Layout::Files {
             return Err(Error::export_requires_export_to(self.layout));
         }
-        let types = format_types(types, &format)?;
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
         render::flat_file(self, &types)
     }
 
@@ -159,7 +161,9 @@ impl Java {
         types: &Types,
         format: impl Format,
     ) -> Result<(), Error> {
-        let types = format_types(types, &format)?;
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
         match self.layout {
             Layout::FlatFile | Layout::ModulePrefixedName => {
                 let path = path.as_ref();
@@ -183,12 +187,6 @@ impl Java {
             Layout::Files => render::files(self, path.as_ref(), &types),
         }
     }
-}
-
-fn format_types(types: &Types, format: &dyn Format) -> Result<Types, Error> {
-    types
-        .format(format)
-        .map_err(|err| Error::format("type graph formatter failed", err))
 }
 
 fn map_datatype(

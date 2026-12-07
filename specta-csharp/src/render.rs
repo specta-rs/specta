@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
@@ -22,7 +21,9 @@ pub(crate) fn export(
     types: &Types,
     format: &dyn Format,
 ) -> Result<String, Error> {
-    let types = format_types(types, format)?;
+    let types = types
+        .format(format)
+        .map_err(|err| Error::format("type graph formatter failed", err))?;
     validate_names(exporter, &types)?;
     validate_non_object_roots(&types)?;
     let ndts = types
@@ -56,7 +57,9 @@ pub(crate) fn export_to(
         return std::fs::write(path, output).map_err(|err| Error::io(path, err));
     }
 
-    let types = format_types(types, format)?;
+    let types = types
+        .format(format)
+        .map_err(|err| Error::format("type graph formatter failed", err))?;
     validate_names(exporter, &types)?;
     validate_non_object_roots(&types)?;
 
@@ -1920,13 +1923,6 @@ fn reference_name(out: &mut String, exporter: &CSharp, ndt: &NamedDataType) {
             out.push_str(&exported_name(exporter, ndt))
         }
     }
-}
-
-fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
-    types
-        .format(format)
-        .map(Cow::Owned)
-        .map_err(|err| Error::format("type graph formatter failed", err))
 }
 
 fn validate_names(exporter: &CSharp, types: &Types) -> Result<(), Error> {

@@ -120,8 +120,10 @@ impl Effect {
     /// Export files into a single string.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         let exporter = self.clone();
-        let formatted_types = format_types(types, &format)?;
-        let types = formatted_types.as_ref();
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+        let types = &types;
 
         if let Layout::Files = exporter.layout {
             return Err(Error::unable_to_export(exporter.layout));
@@ -166,8 +168,10 @@ impl Effect {
         format: impl Format,
     ) -> Result<(), Error> {
         let exporter = self.clone();
-        let formatted_types = format_types(types, &format)?;
-        let types = formatted_types.as_ref();
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+        let types = &types;
         let path = path.as_ref();
 
         if exporter.layout != Layout::Files {
@@ -465,13 +469,6 @@ impl Effect {
 
 /// Formats the graph through the shared [`Types::format`] traversal, so the
 /// formatter runs exactly once per node before rendering.
-fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
-    types
-        .format(format)
-        .map(Cow::Owned)
-        .map_err(|err| Error::format("type graph formatter failed", err))
-}
-
 fn contains_generic_reference(dt: &DataType) -> bool {
     match dt {
         DataType::Primitive(_) => false,

@@ -111,7 +111,7 @@ impl Default for Swift {
     }
 }
 
-/// A no-op formatter for a graph [`format_types`] has already formatted.
+/// A no-op formatter for a graph [`Types::format`] has already formatted.
 ///
 /// Rendering still consults a formatter to decide whether the graph carries
 /// Serde shapes, and re-applying the caller's format would format it twice.
@@ -242,7 +242,9 @@ impl Swift {
         let exporter = self.clone();
         // The graph is formatted once here; rendering must not apply the
         // formatter a second time.
-        let formatted_types = format_types(types, &format)?.into_owned();
+        let formatted_types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
         let raw_types = &formatted_types;
         let format = AlreadyFormatted;
         let recursion = Recursion::new(raw_types);
@@ -444,13 +446,6 @@ fn validate_member_names(exporter: &Swift, types: &Types) -> Result<(), Error> {
     }
 
     Ok(())
-}
-
-fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
-    types
-        .format(format)
-        .map(Cow::Owned)
-        .map_err(|err| Error::format("type graph formatter failed", err))
 }
 
 impl NamingConvention {

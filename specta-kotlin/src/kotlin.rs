@@ -198,9 +198,11 @@ impl Kotlin {
         if self.layout == Layout::Files {
             return Err(Error::ExportRequiresExportTo(self.layout));
         }
-        let types = format_types(types, &format)?;
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
 
-        render::render_file(self, types.as_ref(), None, render::Selection::All)
+        render::render_file(self, &types, None, render::Selection::All)
     }
 
     /// Exports types to a file, or to a directory for [`Layout::Files`].
@@ -211,9 +213,11 @@ impl Kotlin {
         format: impl Format,
     ) -> Result<(), Error> {
         let path = path.as_ref();
-        let types = format_types(types, &format)?;
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
 
-        let types = types.as_ref();
+        let types = &types;
 
         if self.layout != Layout::Files {
             let source = render::render_file(self, types, None, render::Selection::All)?;
@@ -318,13 +322,6 @@ impl Kotlin {
             IndentStyle::Tabs => "\t".repeat(depth),
         }
     }
-}
-
-fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
-    types
-        .format(format)
-        .map(Cow::Owned)
-        .map_err(|source| Error::format("type graph formatter failed", source))
 }
 
 impl fmt::Display for Layout {
