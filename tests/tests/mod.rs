@@ -51,6 +51,7 @@ mod serde_default_phases;
 mod serde_empty_payloads;
 mod serde_enum_rewrite;
 mod serde_enum_variant_flatten;
+mod serde_flatten_chain;
 mod serde_flatten_option;
 mod serde_format_fragments;
 mod serde_identifiers;

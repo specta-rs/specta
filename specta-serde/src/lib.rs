@@ -1545,16 +1545,56 @@ fn flattened_payload_datatype_inner(
     Ok(payload)
 }
 
+/// A flattened payload whose aliases are still to be checked, and the guard
+/// entry that must be released once the payload and everything it reaches are
+/// done.
+///
+/// The guard is taken when a payload is reached, not when it is queued, so a
+/// queued sibling never looks like an ancestor and the walk sees the same
+/// active chain the recursive version did.
+enum FlattenedAliasWork {
+    Payload(DataType, (NamedReference, Vec<DataType>)),
+    Exit((NamedReference, Vec<DataType>)),
+}
+
 fn datatype_has_flattened_aliases(
     ty: &DataType,
     mode: PhaseRewrite,
     types: &Types,
     visited: &mut FlattenedAliasVisits,
 ) -> bool {
-    match ty {
-        DataType::Struct(strct) => {
-            fields_have_flattened_aliases(&strct.fields, mode, types, visited)
+    let mut work = Vec::new();
+    let mut found = datatype_has_flattened_aliases_inner(ty, mode, types, &mut work);
+
+    // A chain of flattened declarations used to nest once per link here.
+    while let Some(item) = work.pop() {
+        match item {
+            FlattenedAliasWork::Exit(identity) => visited.exit(&identity),
+            // Nothing was entered for a payload that is never walked.
+            FlattenedAliasWork::Payload(..) if found => {}
+            FlattenedAliasWork::Payload(payload, identity) => {
+                if !visited.enter(identity.clone()) {
+                    continue;
+                }
+                work.push(FlattenedAliasWork::Exit(identity));
+                if datatype_has_flattened_aliases_inner(&payload, mode, types, &mut work) {
+                    found = true;
+                }
+            }
         }
+    }
+
+    found
+}
+
+fn datatype_has_flattened_aliases_inner(
+    ty: &DataType,
+    mode: PhaseRewrite,
+    types: &Types,
+    work: &mut Vec<FlattenedAliasWork>,
+) -> bool {
+    match ty {
+        DataType::Struct(strct) => fields_have_flattened_aliases(&strct.fields, mode, types, work),
         DataType::Enum(enm) => {
             let representation_flattens_payloads = matches!(
                 EnumRepr::from_attrs(&enm.attributes),
@@ -1571,21 +1611,21 @@ fn datatype_has_flattened_aliases(
 
                 match &variant.fields {
                     Fields::Named(_) => {
-                        fields_have_flattened_aliases(&variant.fields, mode, types, visited)
+                        fields_have_flattened_aliases(&variant.fields, mode, types, work)
                     }
                     Fields::Unnamed(fields) => fields.fields.iter().any(|field| {
                         field.ty.as_ref().is_some_and(|ty| {
-                            datatype_has_flattened_aliases(ty, mode, types, visited)
+                            datatype_has_flattened_aliases_inner(ty, mode, types, work)
                         })
                     }),
                     Fields::Unit => false,
                 }
             })
         }
-        DataType::Nullable(inner) => datatype_has_flattened_aliases(inner, mode, types, visited),
+        DataType::Nullable(inner) => datatype_has_flattened_aliases_inner(inner, mode, types, work),
         DataType::Reference(Reference::Named(reference)) => {
             if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
-                return datatype_has_flattened_aliases(dt, mode, types, visited);
+                return datatype_has_flattened_aliases_inner(dt, mode, types, work);
             }
             let Some(referenced) = types.get(reference) else {
                 return false;
@@ -1597,19 +1637,16 @@ fn datatype_has_flattened_aliases(
                     .map(|(_, ty)| ty.clone())
                     .collect(),
             );
-            if !visited.enter(identity.clone()) {
+            let Some(body) = referenced.ty.as_ref() else {
                 return false;
+            };
+            let mut body = body.clone();
+            substitute_generics(&mut body, named_reference_generics(reference));
+            if let Ok(Some(converted)) = conversion_datatype_for_mode(&body, mode) {
+                body = converted;
             }
-            let has_aliases = referenced.ty.as_ref().is_some_and(|ty| {
-                let mut ty = ty.clone();
-                substitute_generics(&mut ty, named_reference_generics(reference));
-                if let Ok(Some(converted)) = conversion_datatype_for_mode(&ty, mode) {
-                    ty = converted;
-                }
-                datatype_has_flattened_aliases(&ty, mode, types, visited)
-            });
-            visited.exit(&identity);
-            has_aliases
+            work.push(FlattenedAliasWork::Payload(body, identity));
+            false
         }
         _ => false,
     }
@@ -1619,7 +1656,7 @@ fn fields_have_flattened_aliases(
     fields: &Fields,
     mode: PhaseRewrite,
     types: &Types,
-    visited: &mut FlattenedAliasVisits,
+    work: &mut Vec<FlattenedAliasWork>,
 ) -> bool {
     let Fields::Named(fields) = fields else {
         return false;
@@ -1650,11 +1687,7 @@ fn fields_have_flattened_aliases(
                 .map(|(_, ty)| ty.clone())
                 .collect(),
         );
-        if !visited.enter(identity.clone()) {
-            return false;
-        }
         let Some(mut payload) = referenced.ty.clone() else {
-            visited.exit(&identity);
             return false;
         };
         substitute_generics(&mut payload, named_reference_generics(&reference));
@@ -1668,12 +1701,10 @@ fn fields_have_flattened_aliases(
                 payload = converted_payload;
             }
         }
-        let has_aliases = datatype_has_flattened_aliases(&payload, mode, types, visited);
-        visited.exit(&identity);
-        has_aliases
+        work.push(FlattenedAliasWork::Payload(payload, identity));
+        false
     })
 }
-
 #[derive(Default)]
 struct FlattenedAliasVisits {
     active: Vec<(NamedReference, Vec<DataType>)>,
@@ -1850,6 +1881,17 @@ fn lower_field_aliases_for_phase(
     lower_field_aliases_for_phase_with_relaxed_names(fields, mode, exclude_other_names, None)
 }
 
+/// A declaration body whose flattened keys are still to be collected, and the
+/// guard entry that must be released once it and everything it reaches are done.
+///
+/// The guard is taken when a body is reached, not when it is queued, so a queued
+/// sibling never looks like an ancestor and the walk sees the same active chain
+/// the recursive version did.
+enum FlattenedKeyWork {
+    Body(DataType, (NamedReference, Vec<DataType>)),
+    Exit((NamedReference, Vec<DataType>)),
+}
+
 fn collect_flattened_keys(
     ty: &DataType,
     mode: PhaseRewrite,
@@ -1857,10 +1899,68 @@ fn collect_flattened_keys(
     visited: &mut FlattenedAliasVisits,
     keys: &mut FlattenedKeys,
 ) {
+    let mut work = Vec::new();
+    collect_flattened_keys_inner(ty, mode, types, visited, keys, &mut work);
+    drain_flattened_key_work(work, mode, types, visited, keys);
+}
+
+fn collect_field_keys(
+    fields: &Fields,
+    rename_all_rule: Option<RenameRule>,
+    mode: PhaseRewrite,
+    types: &Types,
+    visited: &mut FlattenedAliasVisits,
+    keys: &mut FlattenedKeys,
+) {
+    let mut work = Vec::new();
+    collect_field_keys_inner(
+        fields,
+        rename_all_rule,
+        mode,
+        types,
+        visited,
+        keys,
+        &mut work,
+    );
+    drain_flattened_key_work(work, mode, types, visited, keys);
+}
+
+/// Walks the bodies queued by [`collect_flattened_keys_inner`].
+///
+/// A chain of flattened declarations used to nest once per link here.
+fn drain_flattened_key_work(
+    mut work: Vec<FlattenedKeyWork>,
+    mode: PhaseRewrite,
+    types: &Types,
+    visited: &mut FlattenedAliasVisits,
+    keys: &mut FlattenedKeys,
+) {
+    while let Some(item) = work.pop() {
+        match item {
+            FlattenedKeyWork::Exit(identity) => visited.exit(&identity),
+            FlattenedKeyWork::Body(body, identity) => {
+                if !visited.enter(identity.clone()) {
+                    continue;
+                }
+                work.push(FlattenedKeyWork::Exit(identity));
+                collect_flattened_keys_inner(&body, mode, types, visited, keys, &mut work);
+            }
+        }
+    }
+}
+
+fn collect_flattened_keys_inner(
+    ty: &DataType,
+    mode: PhaseRewrite,
+    types: &Types,
+    visited: &mut FlattenedAliasVisits,
+    keys: &mut FlattenedKeys,
+    work: &mut Vec<FlattenedKeyWork>,
+) {
     if let Ok(Some(converted)) = conversion_datatype_for_mode(ty, mode)
         && converted != *ty
     {
-        collect_flattened_keys(&converted, mode, types, visited, keys);
+        collect_flattened_keys_inner(&converted, mode, types, visited, keys, work);
         return;
     }
     match ty {
@@ -1883,7 +1983,7 @@ fn collect_flattened_keys(
                 if let (Some(field), None) = (live.next(), live.next())
                     && let Some(ty) = &field.ty
                 {
-                    collect_flattened_keys(ty, mode, types, visited, keys);
+                    collect_flattened_keys_inner(ty, mode, types, visited, keys, work);
                 }
                 return;
             }
@@ -1901,7 +2001,7 @@ fn collect_flattened_keys(
                     && !should_skip_field_for_mode(field, mode).unwrap_or(false)
                     && let Some(ty) = &field.ty
                 {
-                    collect_flattened_keys(ty, mode, types, visited, keys);
+                    collect_flattened_keys_inner(ty, mode, types, visited, keys, work);
                 }
                 return;
             }
@@ -1914,7 +2014,7 @@ fn collect_flattened_keys(
             )
             .ok()
             .flatten();
-            collect_field_keys(&strct.fields, rename_rule, mode, types, visited, keys);
+            collect_field_keys_inner(&strct.fields, rename_rule, mode, types, visited, keys, work);
         }
         DataType::Enum(enm) => {
             let container_attrs = SerdeContainerAttrs::from_attributes(&enm.attributes)
@@ -1946,19 +2046,20 @@ fn collect_flattened_keys(
                                 .ok()
                                 .flatten();
                                 match &variant.fields {
-                                    Fields::Named(_) => collect_field_keys(
+                                    Fields::Named(_) => collect_field_keys_inner(
                                         &variant.fields,
                                         rename_rule,
                                         mode,
                                         types,
                                         visited,
                                         keys,
+                                        work,
                                     ),
                                     Fields::Unnamed(fields) => {
                                         for field in &fields.fields {
                                             if let Some(ty) = &field.ty {
-                                                collect_flattened_keys(
-                                                    ty, mode, types, visited, keys,
+                                                collect_flattened_keys_inner(
+                                                    ty, mode, types, visited, keys, work,
                                                 );
                                             }
                                         }
@@ -2016,13 +2117,19 @@ fn collect_flattened_keys(
                         .ok()
                         .flatten();
                 match &variant.fields {
-                    Fields::Named(_) => {
-                        collect_field_keys(&variant.fields, rename_rule, mode, types, visited, keys)
-                    }
+                    Fields::Named(_) => collect_field_keys_inner(
+                        &variant.fields,
+                        rename_rule,
+                        mode,
+                        types,
+                        visited,
+                        keys,
+                        work,
+                    ),
                     Fields::Unnamed(fields) => {
                         for field in &fields.fields {
                             if let Some(ty) = &field.ty {
-                                collect_flattened_keys(ty, mode, types, visited, keys);
+                                collect_flattened_keys_inner(ty, mode, types, visited, keys, work);
                             }
                         }
                     }
@@ -2032,19 +2139,24 @@ fn collect_flattened_keys(
         }
         DataType::Intersection(elements) => {
             for element in elements {
-                collect_flattened_keys(element, mode, types, visited, keys);
+                collect_flattened_keys_inner(element, mode, types, visited, keys, work);
             }
         }
-        DataType::Nullable(inner) => collect_flattened_keys(inner, mode, types, visited, keys),
+        DataType::Nullable(inner) => {
+            collect_flattened_keys_inner(inner, mode, types, visited, keys, work)
+        }
         DataType::Map(_) => {
             keys.any = true;
         }
         DataType::Reference(Reference::Named(reference)) => {
             if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
-                collect_flattened_keys(dt, mode, types, visited, keys);
+                collect_flattened_keys_inner(dt, mode, types, visited, keys, work);
                 return;
             }
             let Some(ndt) = types.get(reference) else {
+                return;
+            };
+            let Some(body) = ndt.ty.as_ref() else {
                 return;
             };
             let identity = (
@@ -2054,26 +2166,22 @@ fn collect_flattened_keys(
                     .map(|(_, ty)| ty.clone())
                     .collect(),
             );
-            if visited.enter(identity.clone()) {
-                if let Some(ty) = &ndt.ty {
-                    let mut ty = ty.clone();
-                    substitute_generics(&mut ty, named_reference_generics(reference));
-                    collect_flattened_keys(&ty, mode, types, visited, keys);
-                }
-                visited.exit(&identity);
-            }
+            let mut body = body.clone();
+            substitute_generics(&mut body, named_reference_generics(reference));
+            work.push(FlattenedKeyWork::Body(body, identity));
         }
         _ => {}
     }
 }
 
-fn collect_field_keys(
+fn collect_field_keys_inner(
     fields: &Fields,
     rename_all_rule: Option<RenameRule>,
     mode: PhaseRewrite,
     types: &Types,
     visited: &mut FlattenedAliasVisits,
     keys: &mut FlattenedKeys,
+    work: &mut Vec<FlattenedKeyWork>,
 ) {
     let Fields::Named(named) = fields else {
         return;
@@ -2083,12 +2191,13 @@ fn collect_field_keys(
             continue;
         }
         if field_is_flattened(field) {
-            collect_flattened_keys(
+            collect_flattened_keys_inner(
                 field.ty.as_ref().expect("checked above"),
                 mode,
                 types,
                 visited,
                 keys,
+                work,
             );
         } else {
             let attrs = SerdeFieldAttrs::from_attributes(&field.attributes)
@@ -2101,7 +2210,6 @@ fn collect_field_keys(
         }
     }
 }
-
 fn relax_alias_exclusions(ty: &mut DataType, keys: &FlattenedKeys) {
     relax_alias_exclusions_inner(ty, keys);
 }
