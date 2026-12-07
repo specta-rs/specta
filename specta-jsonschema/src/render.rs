@@ -57,7 +57,14 @@ impl<'a> Renderer<'a> {
     ) -> Self {
         let mut name_counts = BTreeMap::new();
         for ndt in types.iter_sorted() {
-            *name_counts.entry(ndt.name.clone()).or_default() += 1;
+            // A declaration without a body is written inline at its use sites
+            // and never becomes a definition, so it cannot collide with one:
+            // counting an inline-only declaration would qualify a same-named
+            // component for nothing. Exporters that resolve a type against
+            // another collection add inline identities on that basis.
+            if ndt.ty.is_some() {
+                *name_counts.entry(ndt.name.clone()).or_default() += 1;
+            }
         }
 
         Self {

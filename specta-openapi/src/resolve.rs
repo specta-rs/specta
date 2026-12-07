@@ -28,9 +28,9 @@
 //! type's declaration is only registered where a use site resolves it: the exported collection may
 //! never mention `uuid::Uuid`. Each operation type therefore carries the collection that resolved
 //! it, and a copy of the formatted graph is extended with those declarations for the probe. Only
-//! declarations without a body are imported, and only when the exported graph does not already give
-//! a component their name, so the returned components are still exactly the user's: they are
-//! rendered from the graph without the captured declarations.
+//! declarations without a body are imported, and those are never definitions, so the returned
+//! components are still exactly the user's: they are rendered from the graph without the captured
+//! declarations, and a body-less identity may share a name with an exported component.
 //!
 //! Resolution is phase-aware: request-side types (bodies and parameters, the shapes the server
 //! deserializes) resolve through the deserialize phase, response-side types through the serialize
@@ -44,7 +44,8 @@ use serde_json::Value;
 use specta::{
     Format, Types,
     datatype::{
-        DataType, Field, NamedDataType, NamedReference, NamedReferenceType, Reference, Struct,
+        DataType, Field, Fields, NamedDataType, NamedReference, NamedReferenceType, Reference,
+        Struct,
     },
 };
 use specta_serde::{Phase, select_phase_datatype};
@@ -173,15 +174,15 @@ pub(crate) fn resolve(
     // a copy of the formatted graph with it lets the exporter look the identity
     // up and annotate the use site with its `format`. Only declarations
     // without a body are imported (a body would export a component the user
-    // never registered), and only when the name is one the exported graph does
-    // not already give a component, so component names cannot shift. The
-    // imported declarations are never rendered as components: `mapped`, not
-    // this graph, is what the returned components come from.
+    // never registered), and the exporter does not count body-less declarations
+    // when qualifying duplicate names, so importing an identity cannot rename a
+    // user component. The imported declarations are never rendered as
+    // components: `mapped`, not this graph, is what the returned components
+    // come from.
     let mut render_types = mapped.clone();
     let mut imported = false;
-    let exported = visible_names(types);
     for body in request_bodies.iter().chain(&response_bodies) {
-        if is_component_datatype(&body.dt) || !mergeable(&body.types, types, &exported) {
+        if is_component_datatype(&body.dt) || !mergeable(&body.dt, &body.types, types) {
             continue;
         }
         // Only a capture that adds a declaration is worth a merge. An empty one
@@ -278,16 +279,76 @@ where
 ///
 /// A declaration the exported collection already has is redundant there. Any
 /// other declaration must be an identity only (no body), or importing it would
-/// export a component the user never registered; that also keeps a nested
-/// named type the user did not register failing as a dangling reference instead
-/// of silently gaining a component. Its name must not be one the exported graph
-/// can give a component either, because same-named declarations are
-/// disambiguated by module path and the user's component would be renamed.
-fn mergeable(captured: &Types, types: &Types, exported: &HashSet<String>) -> bool {
-    captured.iter_references().all(|(reference, ndt)| {
-        types.get(&reference).is_some()
-            || (ndt.ty.is_none() && !exported.contains(ndt.name.as_ref()))
-    })
+/// export a component the user never registered; that also keeps a nested named
+/// type the user did not register failing as a dangling reference instead of
+/// silently gaining a component. A plain `$ref` to a declaration the exported
+/// collection lacks stays dangling for the same reason, even when that
+/// declaration has no body.
+///
+/// Identity declarations may share a name with an exported component: the
+/// exporter does not count a declaration without a body when it qualifies
+/// duplicate names, because it never becomes a definition.
+fn mergeable(dt: &DataType, captured: &Types, types: &Types) -> bool {
+    captured
+        .iter_references()
+        .all(|(reference, ndt)| types.get(&reference).is_some() || ndt.ty.is_none())
+        && !plain_references(dt)
+            .iter()
+            .any(|reference| types.get(reference).is_none())
+}
+
+/// Every declaration `dt` refers to with a plain `$ref` rather than inlining.
+fn plain_references(dt: &DataType) -> HashSet<NamedReference> {
+    fn fields(fields: &Fields, out: &mut HashSet<NamedReference>) {
+        match fields {
+            Fields::Unit => {}
+            Fields::Unnamed(fields) => fields.fields.iter().for_each(|field| {
+                if let Some(ty) = &field.ty {
+                    walk(ty, out);
+                }
+            }),
+            Fields::Named(fields) => fields.fields.iter().for_each(|(_, field)| {
+                if let Some(ty) = &field.ty {
+                    walk(ty, out);
+                }
+            }),
+        }
+    }
+
+    fn walk(dt: &DataType, out: &mut HashSet<NamedReference>) {
+        match dt {
+            DataType::Struct(strct) => fields(&strct.fields, out),
+            DataType::Enum(enm) => enm
+                .variants
+                .iter()
+                .for_each(|(_, variant)| fields(&variant.fields, out)),
+            DataType::Tuple(tuple) => tuple.elements.iter().for_each(|dt| walk(dt, out)),
+            DataType::List(list) => walk(&list.ty, out),
+            DataType::Map(map) => {
+                walk(map.key_ty(), out);
+                walk(map.value_ty(), out);
+            }
+            DataType::Intersection(parts) => parts.iter().for_each(|dt| walk(dt, out)),
+            DataType::Nullable(inner) => walk(inner, out),
+            DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+                NamedReferenceType::Inline { dt, .. } => walk(dt, out),
+                NamedReferenceType::Reference { generics, .. } => {
+                    // Equality includes the use site, so normalise to the
+                    // declaration alone, matching `Types::iter_references`.
+                    out.insert(reference.with_generics(Vec::new()));
+                    generics.iter().for_each(|(_, dt)| walk(dt, out));
+                }
+                _ => {}
+            },
+            DataType::Reference(Reference::Opaque(_))
+            | DataType::Primitive(_)
+            | DataType::Generic(_) => {}
+        }
+    }
+
+    let mut out = HashSet::new();
+    walk(dt, &mut out);
+    out
 }
 
 /// Whether `captured` holds a declaration the render graph does not have yet.
@@ -388,9 +449,7 @@ fn is_component_datatype(dt: &DataType) -> bool {
 ///
 /// Container renames are read from the declaration and from a struct or enum
 /// body, matching `specta_serde`'s lookup, and the phase suffixes a split
-/// generates are reserved too. Both the raw name and its sanitised component
-/// key are reserved: the exporter disambiguates by raw name while components
-/// are keyed by the sanitised one, and an imported declaration must avoid both.
+/// generates are reserved too.
 fn visible_names(types: &Types) -> HashSet<String> {
     let mut names = HashSet::new();
     for ndt in types.iter_sorted() {
@@ -409,13 +468,13 @@ fn visible_names(types: &Types) -> HashSet<String> {
             }
         }
         for name in visible {
-            for suffix in ["", "_Serialize", "_Deserialize"] {
-                // Components are keyed by a sanitised name, so two declarations
-                // can collide even when their Rust names differ ("my-type" and
-                // "my_type"). Reserve the keys the exporter will actually use.
-                names.insert(component_name(&format!("{name}{suffix}")));
-                names.insert(format!("{name}{suffix}"));
-            }
+            // Components are keyed by a sanitised name, so two declarations can
+            // collide even when their Rust names differ ("my-type" and
+            // "my_type"). Reserve the keys the exporter will actually use.
+            let name = component_name(&name);
+            names.insert(format!("{name}_Serialize"));
+            names.insert(format!("{name}_Deserialize"));
+            names.insert(name);
         }
     }
     names

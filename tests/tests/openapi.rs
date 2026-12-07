@@ -1738,6 +1738,61 @@ fn operation_builtins_do_not_add_components() {
     }
 }
 
+/// A user component named like a built-in. Its component key must not move
+/// when an operation also uses the built-in directly.
+mod mine {
+    use specta::Type;
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    pub struct Uuid {
+        pub value: u32,
+    }
+}
+
+#[test]
+fn a_user_component_sharing_a_builtins_name_keeps_its_key() {
+    let types = Types::default().register::<mine::Uuid>();
+    let formats: [(&str, fn() -> Box<dyn Format>); 2] = [
+        ("unified", || Box::new(specta_serde::Format)),
+        ("phased", || Box::new(specta_serde::PhasesFormat)),
+    ];
+    for (name, format) in formats {
+        let document = OpenApi::default()
+            .operation(
+                Operation::get("/by-id/{id}")
+                    .path_param::<uuid::Uuid>("id")
+                    .response::<mine::Uuid>(200, "The user's type"),
+            )
+            .export_document(&types, format())
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+        let without_operations = OpenApi::default()
+            .export_document(&types, format())
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+
+        let get = &document["paths"]["/by-id/{id}"]["get"];
+        assert_eq!(
+            get["parameters"][0]["schema"],
+            serde_json::json!({"type": "string", "format": "uuid"}),
+            "{name}: a uuid::Uuid path parameter"
+        );
+        assert_eq!(
+            get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/Uuid",
+            "{name}: the user's component keeps its key"
+        );
+        assert_eq!(
+            component_names(&document),
+            ["Uuid"],
+            "{name}: the built-in must not add a component"
+        );
+        assert_eq!(
+            document["components"], without_operations["components"],
+            "{name}: the user's component is unchanged"
+        );
+    }
+}
+
 /// Operations resolve per phase: request bodies and parameters describe what
 /// the server deserializes, responses what it serializes. Under the unified
 /// format both sides are one component; under `PhasesFormat` a type whose
