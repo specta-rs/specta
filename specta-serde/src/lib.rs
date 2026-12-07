@@ -159,8 +159,8 @@ impl specta::Format for Format {
         validate::validate_for_mode(types, validate::ApplyMode::Unified)?;
 
         let mut out = types.clone();
-        let generated = HashMap::<DeclarationKey, SplitGeneratedTypes>::new();
-        let split_types = HashSet::<DeclarationKey>::new();
+        let generated = HashMap::<NamedReference, SplitGeneratedTypes>::new();
+        let split_types = HashSet::<NamedReference>::new();
         let mut rewrite_err = None;
 
         out.iter_mut(|ndt| {
@@ -253,8 +253,8 @@ impl specta::Format for PhasesFormat {
         validate::validate_for_mode(types, validate::ApplyMode::Phases)?;
 
         let originals = types.into_unsorted_iter().collect::<Vec<_>>();
-        let mut dependencies = HashMap::<DeclarationKey, HashSet<DeclarationKey>>::new();
-        let mut reverse_dependencies = HashMap::<DeclarationKey, HashSet<DeclarationKey>>::new();
+        let mut dependencies = HashMap::<NamedReference, HashSet<NamedReference>>::new();
+        let mut reverse_dependencies = HashMap::<NamedReference, HashSet<NamedReference>>::new();
 
         for original in &originals {
             let key = declaration_key(original);
@@ -294,8 +294,8 @@ impl specta::Format for PhasesFormat {
         }
 
         let mut out = types.clone();
-        let mut generated = HashMap::<DeclarationKey, SplitGeneratedTypes>::new();
-        let mut generated_types = HashSet::<DeclarationKey>::new();
+        let mut generated = HashMap::<NamedReference, SplitGeneratedTypes>::new();
+        let mut generated_types = HashSet::<NamedReference>::new();
 
         for original in &originals {
             let key = declaration_key(original);
@@ -866,15 +866,12 @@ struct SplitGeneratedTypes {
 
 /// Identity of one declaration in a [`Types`] graph.
 ///
-/// The empty-generic reference carries the declaration's [`NamedReference`],
-/// which distinguishes declarations that share a name, module and source
-/// location and survives cloning a graph.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct DeclarationKey(NamedReference);
-
-fn declaration_key(ndt: &NamedDataType) -> DeclarationKey {
+/// The empty-generic reference carries the declaration's identity, which
+/// distinguishes declarations that share a name, module and source location
+/// and survives cloning a graph.
+fn declaration_key(ndt: &NamedDataType) -> NamedReference {
     match ndt.reference(Vec::new()) {
-        Reference::Named(reference) => DeclarationKey(reference),
+        Reference::Named(reference) => reference,
         Reference::Opaque(_) => {
             unreachable!("a named datatype always produces a named reference")
         }
@@ -897,8 +894,8 @@ fn rewrite_datatype_for_phase(
     ty: &mut DataType,
     mode: PhaseRewrite,
     original_types: &Types,
-    generated: &HashMap<DeclarationKey, SplitGeneratedTypes>,
-    split_types: &HashSet<DeclarationKey>,
+    generated: &HashMap<NamedReference, SplitGeneratedTypes>,
+    split_types: &HashSet<NamedReference>,
     container_name: Option<&str>,
 ) -> Result<(), Error> {
     rewrite_datatype_for_phase_inner(
@@ -918,10 +915,10 @@ fn rewrite_datatype_for_phase_inner(
     ty: &mut DataType,
     mode: PhaseRewrite,
     original_types: &Types,
-    generated: &HashMap<DeclarationKey, SplitGeneratedTypes>,
-    split_types: &HashSet<DeclarationKey>,
+    generated: &HashMap<NamedReference, SplitGeneratedTypes>,
+    split_types: &HashSet<NamedReference>,
     container_name: Option<&str>,
-    expanding_flattened: &mut HashSet<(DeclarationKey, String)>,
+    expanding_flattened: &mut HashSet<(NamedReference, String)>,
 ) -> Result<(), Error> {
     if let Some(resolved) = resolve_phased_type(ty, mode, "type")? {
         *ty = resolved;
@@ -1243,8 +1240,8 @@ fn lower_flattened_struct(
     strct: &mut Struct,
     mode: PhaseRewrite,
     original_types: &Types,
-    generated: &HashMap<DeclarationKey, SplitGeneratedTypes>,
-    split_types: &HashSet<DeclarationKey>,
+    generated: &HashMap<NamedReference, SplitGeneratedTypes>,
+    split_types: &HashSet<NamedReference>,
 ) -> Result<Option<DataType>, Error> {
     lower_flattened_struct_inner(
         strct,
@@ -1260,9 +1257,9 @@ fn lower_flattened_struct_inner(
     strct: &mut Struct,
     mode: PhaseRewrite,
     original_types: &Types,
-    generated: &HashMap<DeclarationKey, SplitGeneratedTypes>,
-    split_types: &HashSet<DeclarationKey>,
-    expanding_flattened: &mut HashSet<(DeclarationKey, String)>,
+    generated: &HashMap<NamedReference, SplitGeneratedTypes>,
+    split_types: &HashSet<NamedReference>,
+    expanding_flattened: &mut HashSet<(NamedReference, String)>,
 ) -> Result<Option<DataType>, Error> {
     let Fields::Named(named) = &mut strct.fields else {
         return Ok(None);
@@ -1381,8 +1378,8 @@ fn flattened_payload_datatype(
     ty: DataType,
     mode: PhaseRewrite,
     original_types: &Types,
-    generated: &HashMap<DeclarationKey, SplitGeneratedTypes>,
-    split_types: &HashSet<DeclarationKey>,
+    generated: &HashMap<NamedReference, SplitGeneratedTypes>,
+    split_types: &HashSet<NamedReference>,
 ) -> Result<DataType, Error> {
     flattened_payload_datatype_inner(
         ty,
@@ -1398,9 +1395,9 @@ fn flattened_payload_datatype_inner(
     ty: DataType,
     mode: PhaseRewrite,
     original_types: &Types,
-    generated: &HashMap<DeclarationKey, SplitGeneratedTypes>,
-    split_types: &HashSet<DeclarationKey>,
-    expanding_flattened: &mut HashSet<(DeclarationKey, String)>,
+    generated: &HashMap<NamedReference, SplitGeneratedTypes>,
+    split_types: &HashSet<NamedReference>,
+    expanding_flattened: &mut HashSet<(NamedReference, String)>,
 ) -> Result<DataType, Error> {
     let DataType::Reference(Reference::Named(reference)) = &ty else {
         return Ok(ty);
@@ -1593,11 +1590,11 @@ fn fields_have_flattened_aliases(
 
 #[derive(Default)]
 struct FlattenedAliasVisits {
-    active: Vec<(DeclarationKey, Vec<DataType>)>,
+    active: Vec<(NamedReference, Vec<DataType>)>,
 }
 
 impl FlattenedAliasVisits {
-    fn enter(&mut self, identity: (DeclarationKey, Vec<DataType>)) -> bool {
+    fn enter(&mut self, identity: (NamedReference, Vec<DataType>)) -> bool {
         if self.active.iter().any(|active| active == &identity)
             || self.active.iter().any(|(base, previous)| {
                 base == &identity.0
@@ -1618,7 +1615,7 @@ impl FlattenedAliasVisits {
         true
     }
 
-    fn exit(&mut self, identity: &(DeclarationKey, Vec<DataType>)) {
+    fn exit(&mut self, identity: &(NamedReference, Vec<DataType>)) {
         let popped = self.active.pop();
         debug_assert_eq!(popped.as_ref(), Some(identity));
     }
@@ -2455,8 +2452,8 @@ fn rewrite_fields_for_phase(
     fields: &mut Fields,
     mode: PhaseRewrite,
     original_types: &Types,
-    generated: &HashMap<DeclarationKey, SplitGeneratedTypes>,
-    split_types: &HashSet<DeclarationKey>,
+    generated: &HashMap<NamedReference, SplitGeneratedTypes>,
+    split_types: &HashSet<NamedReference>,
     rename_all_rule: Option<RenameRule>,
     container_default: bool,
     preserve_skipped_unnamed_fields: bool,
@@ -2585,8 +2582,8 @@ fn rewrite_field_for_phase(
     field: &mut Field,
     mode: PhaseRewrite,
     original_types: &Types,
-    generated: &HashMap<DeclarationKey, SplitGeneratedTypes>,
-    split_types: &HashSet<DeclarationKey>,
+    generated: &HashMap<NamedReference, SplitGeneratedTypes>,
+    split_types: &HashSet<NamedReference>,
     conditional_omission_applies: bool,
 ) -> Result<(), Error> {
     if let Some(attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)?
@@ -3043,8 +3040,8 @@ fn rewrite_identifier_enum_for_phase(
     e: &mut Enum,
     mode: PhaseRewrite,
     original_types: &Types,
-    generated: &HashMap<DeclarationKey, SplitGeneratedTypes>,
-    split_types: &HashSet<DeclarationKey>,
+    generated: &HashMap<NamedReference, SplitGeneratedTypes>,
+    split_types: &HashSet<NamedReference>,
 ) -> Result<bool, Error> {
     let Some(attrs) = SerdeContainerAttrs::from_attributes(&e.attributes)? else {
         return Ok(false);
@@ -5462,7 +5459,7 @@ fn variant_has_local_difference(variant: &Variant) -> Result<bool, Error> {
 fn collect_dependencies(
     dt: &DataType,
     types: &Types,
-    deps: &mut HashSet<DeclarationKey>,
+    deps: &mut HashSet<NamedReference>,
 ) -> Result<(), Error> {
     match dt {
         DataType::Struct(s) => {
@@ -5527,7 +5524,7 @@ fn collect_dependencies(
 fn collect_conversion_dependencies(
     attrs: &specta::datatype::Attributes,
     types: &Types,
-    deps: &mut HashSet<DeclarationKey>,
+    deps: &mut HashSet<NamedReference>,
 ) -> Result<(), Error> {
     let Some(conversions) = SerdeContainerAttrs::from_attributes(attrs)? else {
         return Ok(());
@@ -5550,7 +5547,7 @@ fn collect_conversion_dependencies(
 fn collect_fields_dependencies(
     fields: &Fields,
     types: &Types,
-    deps: &mut HashSet<DeclarationKey>,
+    deps: &mut HashSet<NamedReference>,
 ) -> Result<(), Error> {
     match fields {
         Fields::Unit => {}
@@ -5572,7 +5569,7 @@ fn collect_fields_dependencies(
 fn collect_field_dependencies(
     field: &Field,
     types: &Types,
-    deps: &mut HashSet<DeclarationKey>,
+    deps: &mut HashSet<NamedReference>,
 ) -> Result<(), Error> {
     // See `field_is_dead_in_both_phases`: such a field renders in neither
     // half, so it cannot tie its container to a referenced type's phase
