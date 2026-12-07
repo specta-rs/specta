@@ -279,12 +279,6 @@ fn python_applies_datatype_formatters_with_paths() {
         .export(&Types::default().register::<Demo>(), FailingMapTypeFormat)
         .unwrap_err();
     assert!(error.to_string().contains("Demo"));
-    assert_eq!(
-        error
-            .named_datatype()
-            .map(|datatype| datatype.name.as_ref()),
-        Some("Demo")
-    );
 }
 
 #[test]

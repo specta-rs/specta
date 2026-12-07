@@ -190,7 +190,7 @@ impl Rust {
         let formatted = specta::format_types(types, &format)
             .map_err(|source| Error::format("type graph formatter failed", "<inline>", source))?;
         let types = &formatted;
-        let ty = map_datatype(Some(&specta::Identity), types, ty, "<inline>")?;
+        let ty = map_datatype(Some(&Identity), types, ty, "<inline>")?;
         render_datatype(self, None, types, &ty, "<inline>")
     }
 
@@ -215,7 +215,7 @@ impl Rust {
         let formatted = specta::format_types(types, &format)
             .map_err(|source| Error::format("type graph formatter failed", "", source))?;
         let types = &formatted;
-        let format = specta::Identity;
+        let format = Identity;
         validate_names(self, types)?;
 
         let mut out = render_header(self);
@@ -252,7 +252,7 @@ impl Rust {
         let formatted = specta::format_types(types, &format)
             .map_err(|source| Error::format("type graph formatter failed", "", source))?;
         let types = &formatted;
-        let format = specta::Identity;
+        let format = Identity;
         validate_names(self, types)?;
         export_files(self, path, Some(&format), types)
     }

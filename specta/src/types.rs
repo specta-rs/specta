@@ -1188,7 +1188,7 @@ impl Types {
                     || format!("root type #{index}"),
                     |ndt| format!("root type {}", ndt.name),
                 );
-                crate::format::with_context(context, named.cloned(), err)
+                crate::format::with_context(context, err)
             })?);
         }
         output.roots = formatted_roots;
@@ -1197,13 +1197,8 @@ impl Types {
         // `map_type` receives, so a formatter can recognise a declaration body
         // by address instead of comparing it with every declaration.
         for (reference, ndt) in source.iter_references() {
-            let context = |err| {
-                crate::format::with_context(
-                    format!("named type `{}`", ndt.name),
-                    Some(ndt.clone()),
-                    err,
-                )
-            };
+            let context =
+                |err| crate::format::with_context(format!("named type `{}`", ndt.name), err);
 
             let defaults = ndt
                 .generics
@@ -1493,9 +1488,6 @@ fn format_datatype(
         // that a child formatter rewrites.
         Ok(std::borrow::Cow::Owned(node)) => node,
         Ok(std::borrow::Cow::Borrowed(node)) => node.clone(),
-        Err(err) if contains_generic(dt) && crate::format::is_unresolved_generic(err.as_ref()) => {
-            dt.clone()
-        }
         Err(err) => return Err(err),
     };
 
@@ -1569,47 +1561,6 @@ fn format_fields(
         }
     }
     Ok(())
-}
-
-/// Whether `dt` contains a [`DataType::Generic`] placeholder.
-fn contains_generic(dt: &DataType) -> bool {
-    match dt {
-        DataType::Generic(_) => true,
-        DataType::Primitive(_) | DataType::Reference(Reference::Opaque(_)) => false,
-        DataType::List(list) => contains_generic(&list.ty),
-        DataType::Map(map) => contains_generic(map.key_ty()) || contains_generic(map.value_ty()),
-        DataType::Nullable(inner) => contains_generic(inner),
-        DataType::Tuple(tuple) => tuple.elements.iter().any(contains_generic),
-        DataType::Intersection(parts) => parts.iter().any(contains_generic),
-        DataType::Struct(data) => fields_contain_generic(&data.fields),
-        DataType::Enum(data) => data
-            .variants
-            .iter()
-            .any(|(_, variant)| fields_contain_generic(&variant.fields)),
-        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-            NamedReferenceType::Inline { dt } => contains_generic(dt),
-            NamedReferenceType::Reference { generics } => {
-                generics.iter().any(|(_, ty)| contains_generic(ty))
-            }
-            NamedReferenceType::Recursive(_) => false,
-        },
-    }
-}
-
-fn fields_contain_generic(fields: &Fields) -> bool {
-    match fields {
-        Fields::Unit => false,
-        Fields::Unnamed(unnamed) => unnamed
-            .fields
-            .iter()
-            .filter_map(|field| field.ty.as_ref())
-            .any(contains_generic),
-        Fields::Named(named) => named
-            .fields
-            .iter()
-            .filter_map(|(_, field)| field.ty.as_ref())
-            .any(contains_generic),
-    }
 }
 
 struct UnsortedIter<'a> {

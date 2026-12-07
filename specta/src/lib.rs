@@ -18,10 +18,7 @@ mod r#type;
 mod types;
 
 #[doc(inline)]
-pub use format::{
-    Format, FormatError, Identity, UnresolvedGeneric, format_types, is_unresolved_generic,
-    named_datatype,
-};
+pub use format::{Format, FormatError, format_types};
 #[doc(inline)]
 pub use r#type::Type;
 #[doc(inline)]

@@ -104,18 +104,11 @@ impl Error {
     }
 
     pub(crate) fn format(message: &'static str, source: specta::FormatError) -> Self {
-        let named_datatype = specta::named_datatype(source.as_ref())
-            .cloned()
-            .map(Box::new);
-        Self {
-            kind: ErrorKind::Format {
-                message,
-                path: None,
-                source,
-            },
-            named_datatype,
-            trace: Vec::new(),
-        }
+        Self::new(ErrorKind::Format {
+            message,
+            path: None,
+            source,
+        })
     }
 
     pub(crate) fn invalid_name(path: String, name: impl Into<String>) -> Self {

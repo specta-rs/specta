@@ -2,10 +2,30 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use specta::{
-    Type, Types,
+    Format, Type, Types,
     datatype::{DataType, Field, NamedDataType, Primitive, Struct},
 };
 use specta_openapi::{OasVersion, OpenApi, Operation, OutputFormat, SchemaMode};
+
+/// A no-op formatter for a graph with no serde attributes to apply.
+struct NoSerdeAttrs;
+
+impl Format for NoSerdeAttrs {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(dt))
+    }
+}
 
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
@@ -1643,7 +1663,7 @@ fn responses_with_the_same_status_merge_content_types() {
                 .response::<bool>(200, "Success")
                 .response_as::<String>(200, "Success", "text/plain"),
         )
-        .export_document(&Types::default(), specta::Identity)
+        .export_document(&Types::default(), NoSerdeAttrs)
         .expect("distinct content types merge");
 
     let content = &document["paths"]["/merged"]["get"]["responses"]["200"]["content"];
@@ -1662,7 +1682,7 @@ fn duplicate_responses_are_rejected() {
                 .response::<bool>(200, "Success")
                 .response::<u32>(200, "Success"),
         )
-        .export_document(&Types::default(), specta::Identity)
+        .export_document(&Types::default(), NoSerdeAttrs)
         .expect_err("a duplicate status and media type must not be overwritten");
 
     assert!(matches!(
@@ -1682,7 +1702,7 @@ fn conflicting_response_descriptions_are_rejected() {
                 .response::<bool>(200, "First")
                 .response_as::<String>(200, "Second", "text/plain"),
         )
-        .export_document(&Types::default(), specta::Identity)
+        .export_document(&Types::default(), NoSerdeAttrs)
         .expect_err("a second description for one status must not be dropped");
 
     assert!(matches!(

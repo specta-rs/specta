@@ -111,6 +111,27 @@ impl Default for Swift {
     }
 }
 
+/// A no-op formatter for a graph [`format_types`] has already formatted.
+///
+/// Rendering still consults a formatter to decide whether the graph carries
+/// Serde shapes, and re-applying the caller's format would format it twice.
+#[derive(Debug, Clone, Copy)]
+struct AlreadyFormatted;
+
+impl specta::Format for AlreadyFormatted {
+    fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, specta::FormatError> {
+        Ok(Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<Cow<'a, DataType>, specta::FormatError> {
+        Ok(Cow::Borrowed(dt))
+    }
+}
+
 impl Swift {
     /// Create a new Swift exporter with default configuration.
     pub fn new() -> Self {
@@ -223,7 +244,7 @@ impl Swift {
         // formatter a second time.
         let formatted_types = format_types(types, &format)?.into_owned();
         let raw_types = &formatted_types;
-        let format = specta::Identity;
+        let format = AlreadyFormatted;
         let recursion = Recursion::new(raw_types);
         validate_type_names(&exporter, raw_types, &recursion)?;
         validate_member_names(&exporter, raw_types)?;

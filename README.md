@@ -88,8 +88,7 @@ cargo add specta-rescript    # ReScript (experimental)
 ### TypeScript example
 
 `export` takes the formatter to apply. Use `specta_serde::Format` when the
-types derive Serde, so renames and other Serde behaviour reach the output;
-use `specta::Identity` for a purely structural export.
+types derive Serde, so renames and other Serde behaviour reach the output.
 
 ~~~rust
 use serde::Serialize;
@@ -195,29 +194,30 @@ specta = { version = "2", features = ["derive", "collect"] }
 ```
 
 ~~~rust
+use serde::Serialize;
 use specta::Type;
 use specta_typescript::Typescript;
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 pub enum MyEither<L, R> {
     Left(L),
     Right(R),
 }
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 pub struct GenericType<A> {
     pub my_field: String,
     pub generic: A,
 }
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 pub enum MyEnum {
     A,
     B,
     C,
 }
 
-#[derive(Type)]
+#[derive(Type, Serialize)]
 #[specta(collect = false)]
 pub struct DontExportMe {
     field: String,
@@ -226,7 +226,7 @@ pub struct DontExportMe {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let types = specta::collect();
     Typescript::default()
-        .export_to("./bindings.ts", &types, specta::Identity)?;
+        .export_to("./bindings.ts", &types, specta_serde::Format)?;
 
     Ok(())
 }

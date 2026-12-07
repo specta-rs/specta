@@ -1,6 +1,26 @@
 use serde::Serialize;
-use specta::{Format, Type, Types};
+use specta::{Format, Type, Types, datatype::DataType};
 use specta_jsonschema::{JsonSchema, SchemaVersion};
+
+/// A no-op formatter for a graph with no serde attributes to apply.
+struct NoSerdeAttrs;
+
+impl Format for NoSerdeAttrs {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(dt))
+    }
+}
 
 #[test]
 fn jsonschema_export() {
@@ -618,7 +638,7 @@ fn draft7_root_reference_does_not_shadow_its_definitions() {
     let types = Types::default().register::<Draft7Item>();
     let schema = JsonSchema::default()
         .schema_version(SchemaVersion::Draft7)
-        .export_ref_value(&types, specta::Identity, "Draft7Item")
+        .export_ref_value(&types, NoSerdeAttrs, "Draft7Item")
         .expect("draft 7 reference export succeeds");
 
     assert!(schema.get("$ref").is_none(), "{schema}");

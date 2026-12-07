@@ -28,6 +28,26 @@ use specta_serde::{Phase, select_phase_datatype};
 
 use crate::{Error, OasVersion, SchemaMode, operation::Operation, transform::components};
 
+/// A no-op formatter for a graph this module has already formatted.
+struct AlreadyFormatted;
+
+impl specta::Format for AlreadyFormatted {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(dt))
+    }
+}
+
 /// Preferred name of the probe definition. It is only a hint: the resolver
 /// checks the exported component names and picks another name if a user type
 /// already occupies it.
@@ -103,7 +123,7 @@ pub(crate) fn resolve(
         }
     }
 
-    let existing_components = components(&mapped, specta::Identity, mode, version)?;
+    let existing_components = components(&mapped, AlreadyFormatted, mode, version)?;
 
     if probe_fields.is_empty() {
         return Ok((
@@ -134,7 +154,7 @@ pub(crate) fn resolve(
         probe_types.declare(ndt)
     };
 
-    let mut components = components(&probe_types, specta::Identity, mode, version)?;
+    let mut components = components(&probe_types, AlreadyFormatted, mode, version)?;
     let Some(probe) = components.remove(&probe_name) else {
         return Err(Error::UnresolvedOperationTypes);
     };
