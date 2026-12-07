@@ -162,3 +162,22 @@ fn zod_framework_inline() {
         "z.int()",
     );
 }
+
+#[test]
+fn valibot_framework_inline() {
+    check(
+        |dt| {
+            specta_valibot::Valibot::default()
+                .framework_runtime(move |exporter| {
+                    Ok(Cow::Owned(format!(
+                        "const fragment = {};",
+                        exporter.inline(&dt)?
+                    )))
+                })
+                .export(&Types::default(), Contract)
+                .map_err(|err| err.to_string())
+        },
+        "v.string()",
+        "v.number()",
+    );
+}

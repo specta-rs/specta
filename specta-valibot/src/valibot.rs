@@ -651,32 +651,25 @@ fn map_datatype_format(
         }
     }
 
-    if contains_generic_reference(dt) {
-        let Some(format) = format else {
-            return map_datatype_format_children(None, types, dt.clone());
-        };
-
-        return match format.map_type(types, dt) {
-            Ok(Cow::Borrowed(dt)) => map_datatype_format_children(Some(format), types, dt.clone()),
-            Ok(Cow::Owned(dt)) => map_datatype_format_children(Some(format), types, dt),
-            Err(err) if is_unresolved_generic_format_error(err.as_ref()) => {
-                map_datatype_format_children(Some(format), types, dt.clone())
-            }
-            Err(err) => Err(Error::format("datatype formatter failed", err)),
-        };
-    }
-
     let Some(format) = format else {
         return Ok(dt.clone());
     };
 
-    let mapped = format
-        .map_type(types, dt)
-        .map_err(|err| Error::format("datatype formatter failed", err))?;
-
-    match mapped {
-        Cow::Borrowed(dt) => map_datatype_format_children(Some(format), types, dt.clone()),
-        Cow::Owned(dt) => map_datatype_format_children(Some(format), types, dt),
+    // As in `Types::format`: a changed owned result is the format's complete
+    // rendering of the node, so its children are not formatted again. A
+    // borrowed or equal owned result leaves the node unchanged, so its children
+    // are formatted in turn. Formats commonly reject an unresolved generic, so
+    // a rejected node containing one is still offered child by child.
+    match format.map_type(types, dt) {
+        Ok(Cow::Owned(mapped)) if mapped != *dt => Ok(mapped),
+        Ok(_) => map_datatype_format_children(Some(format), types, dt.clone()),
+        Err(err)
+            if is_unresolved_generic_format_error(err.as_ref())
+                && contains_generic_reference(dt) =>
+        {
+            map_datatype_format_children(Some(format), types, dt.clone())
+        }
+        Err(err) => Err(Error::format("datatype formatter failed", err)),
     }
 }
 
