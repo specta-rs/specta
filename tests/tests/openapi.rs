@@ -2087,3 +2087,65 @@ fn an_inline_body_named_like_a_component_takes_a_suffix() {
         "the internal declaration must not be named: {err}"
     );
 }
+
+/// A container rename that only collides after sanitisation. `component_name`
+/// turns "my-type" into "my_type", which is also the temporary declaration's
+/// name, so the temporary must take a suffix and leave the user's component
+/// unchanged.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(rename = "my-type")]
+struct HyphenRename {
+    #[allow(dead_code)]
+    value: u64,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+#[allow(non_camel_case_types)]
+struct my_type {
+    #[allow(dead_code)]
+    other: u32,
+}
+
+#[test]
+fn a_rename_that_collides_after_sanitising_takes_a_suffix() {
+    let types = Types::default().register::<HyphenRename>();
+    for (name, format) in [
+        ("unified", Box::new(specta_serde::Format) as Box<dyn Format>),
+        (
+            "phased",
+            Box::new(specta_serde::PhasesFormat) as Box<dyn Format>,
+        ),
+    ] {
+        let document = OpenApi::default()
+            .operation(
+                Operation::post("/sanitised")
+                    .request_body::<my_type>()
+                    .response::<HyphenRename>(200, "Created"),
+            )
+            .export_document(&types, format)
+            .unwrap_or_else(|err| panic!("{name} export failed: {err}"));
+
+        assert_eq!(
+            component_names(&document),
+            ["my_type"],
+            "the user's sanitised component must survive alone: {document}"
+        );
+        let request = &document["paths"]["/sanitised"]["post"]["requestBody"]["content"]["application/json"]
+            ["schema"];
+        assert!(
+            request.get("$ref").is_none(),
+            "the inline body stays in place: {request}"
+        );
+        assert_eq!(
+            request["properties"]["other"]["type"], "integer",
+            "{request}"
+        );
+        assert_eq!(
+            document["paths"]["/sanitised"]["post"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/my_type"
+        );
+    }
+}

@@ -318,6 +318,10 @@ fn visible_names(types: &Types) -> HashSet<String> {
             }
         }
         for name in visible {
+            // Components are keyed by a sanitised name, so two declarations can
+            // collide even when their Rust names differ ("my-type" and
+            // "my_type"). Reserve the keys the exporter will actually use.
+            let name = component_name(&name);
             names.insert(format!("{name}_Serialize"));
             names.insert(format!("{name}_Deserialize"));
             names.insert(name);
@@ -332,26 +336,23 @@ fn visible_names(types: &Types) -> HashSet<String> {
 /// a `PhasesFormat` split derives from it are reserved with it, so a later
 /// declaration (or a user's type) cannot take one.
 fn unique_name(names: &mut HashSet<String>, base: &str) -> String {
-    let is_free = |names: &HashSet<String>, name: &str| {
-        ["", "_Serialize", "_Deserialize"]
-            .iter()
-            .all(|suffix| !names.contains(&format!("{name}{suffix}")))
-    };
-    let reserve = |names: &mut HashSet<String>, name: &str| {
-        for suffix in ["", "_Serialize", "_Deserialize"] {
-            names.insert(format!("{name}{suffix}"));
-        }
+    // Compare and reserve the component key, not the raw name: `component_name`
+    // maps different Rust names to one key ("my-type" and "my_type").
+    let keys = |name: &str| {
+        ["", "_Serialize", "_Deserialize"].map(|suffix| component_name(&format!("{name}{suffix}")))
     };
 
     let mut index = 0;
     loop {
-        let name = if index == 0 {
+        let raw = if index == 0 {
             base.to_string()
         } else {
             format!("{base}_{index}")
         };
-        if is_free(names, &name) {
-            reserve(names, &name);
+        let name = component_name(&raw);
+        let candidate = keys(&name);
+        if candidate.iter().all(|key| !names.contains(key)) {
+            names.extend(candidate);
             return name;
         }
         index += 1;
