@@ -186,6 +186,13 @@ struct ValidationVisits {
     /// [`validate_for_mode`], which walks each one with both flatten directions
     /// live, so a closed reference reached live needs no second walk.
     graph_validated: bool,
+    /// Declaration bodies queued instead of followed recursively.
+    ///
+    /// Every entry was already claimed in `active_root`, so the walk that drains
+    /// it sees the same cycle guard the recursive follow did. Only references
+    /// that add no generic bindings are queued (see `follow_adds_no_bindings`),
+    /// so the body can be walked later without the caller's frames.
+    pending: Vec<(NamedReference, FlattenDirections)>,
 }
 
 impl ValidationVisits {
@@ -344,6 +351,13 @@ impl ValidationPath {
     }
 }
 
+/// Walks `dt`, then walks the declaration bodies that the walk queued instead
+/// of following recursively.
+///
+/// A named reference normally nests one call per link, which overflows the
+/// stack on a long chain of declarations. References that add no generic
+/// bindings are queued in [`ValidationVisits::pending`] and walked here in a
+/// loop, so the recursion depth follows the datatype tree, not the chain.
 fn inner(
     dt: &DataType,
     types: &Types,
@@ -354,8 +368,70 @@ fn inner(
     env: Option<&GenericEnv<'_>>,
     root_directions: FlattenDirections,
 ) -> Result<(), Error> {
+    walk_datatype(
+        dt,
+        types,
+        checked_references,
+        path,
+        mode,
+        follow_named_references,
+        env,
+        root_directions,
+    )?;
+
+    while let Some((reference, directions)) = checked_references.pending.pop() {
+        let Some(ndt) = types.get(&reference) else {
+            continue;
+        };
+        let Some(ty) = ndt.ty.as_ref() else {
+            continue;
+        };
+        // The recursive follow reset the path to the declaration's own name so
+        // an error names that declaration; do the same from the queue.
+        let mut path = ValidationPath::new(ndt.name.as_ref());
+        walk_datatype(
+            ty,
+            types,
+            checked_references,
+            &mut path,
+            mode,
+            follow_named_references,
+            None,
+            directions,
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Whether following `reference` binds no concrete type to a generic parameter.
+///
+/// A plain reference adds an empty frame, and a reference whose arguments are
+/// all placeholders only renames placeholders; neither makes a lookup resolve to
+/// a concrete datatype, so the body can be validated later in the enclosing
+/// (unbound) environment. A reference that binds a concrete argument must be
+/// walked in the caller's frame.
+fn follow_adds_no_bindings(reference: &NamedReference) -> bool {
+    match &reference.inner {
+        NamedReferenceType::Reference { generics, .. } => generics
+            .iter()
+            .all(|(_, ty)| matches!(ty, DataType::Generic(_))),
+        NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => false,
+    }
+}
+
+fn walk_datatype(
+    dt: &DataType,
+    types: &Types,
+    checked_references: &mut ValidationVisits,
+    path: &mut ValidationPath,
+    mode: ApplyMode,
+    follow_named_references: bool,
+    env: Option<&GenericEnv<'_>>,
+    root_directions: FlattenDirections,
+) -> Result<(), Error> {
     match dt {
-        DataType::Nullable(ty) => inner(
+        DataType::Nullable(ty) => walk_datatype(
             ty,
             types,
             checked_references,
@@ -367,7 +443,7 @@ fn inner(
         )?,
         DataType::Map(map) => {
             path.with_suffix(".<map_key>", |path| {
-                inner(
+                walk_datatype(
                     map.key_ty(),
                     types,
                     checked_references,
@@ -379,7 +455,7 @@ fn inner(
                 )
             })?;
             path.with_suffix(".<map_value>", |path| {
-                inner(
+                walk_datatype(
                     map.value_ty(),
                     types,
                     checked_references,
@@ -393,7 +469,7 @@ fn inner(
         }
         DataType::List(list) => {
             path.with_suffix(".<list_item>", |path| {
-                inner(
+                walk_datatype(
                     &list.ty,
                     types,
                     checked_references,
@@ -497,7 +573,7 @@ fn inner(
                     {
                         let directions = root_directions.and(FlattenDirections::for_field(field)?);
                         path.with_index(idx, |path| {
-                            inner(
+                            walk_datatype(
                                 ty,
                                 types,
                                 checked_references,
@@ -543,7 +619,7 @@ fn inner(
                     {
                         let directions = root_directions.and(FlattenDirections::for_field(field)?);
                         path.with_field(name, |path| {
-                            inner(
+                            walk_datatype(
                                 ty,
                                 types,
                                 checked_references,
@@ -667,7 +743,7 @@ fn inner(
                                 let directions =
                                     variant_directions.and(FlattenDirections::for_field(field)?);
                                 path.with_field(name, |path| {
-                                    inner(
+                                    walk_datatype(
                                         ty,
                                         types,
                                         checked_references,
@@ -710,7 +786,7 @@ fn inner(
                                 let directions =
                                     variant_directions.and(FlattenDirections::for_field(field)?);
                                 path.with_index(idx, |path| {
-                                    inner(
+                                    walk_datatype(
                                         ty,
                                         types,
                                         checked_references,
@@ -731,7 +807,7 @@ fn inner(
         DataType::Tuple(tuple) => {
             for (idx, ty) in tuple.elements.iter().enumerate() {
                 path.with_index(idx, |path| {
-                    inner(
+                    walk_datatype(
                         ty,
                         types,
                         checked_references,
@@ -748,7 +824,7 @@ fn inner(
             for (idx, ty) in types_.iter().enumerate() {
                 let suffix = format!(".<intersection_{idx}>");
                 path.with_suffix(&suffix, |path| {
-                    inner(
+                    walk_datatype(
                         ty,
                         types,
                         checked_references,
@@ -770,7 +846,7 @@ fn inner(
                 {
                     for (_, dt) in reference_generics {
                         path.with_suffix(".<generic>", |path| {
-                            inner(
+                            walk_datatype(
                                 dt,
                                 types,
                                 checked_references,
@@ -804,41 +880,52 @@ fn inner(
                     && checked_references.enter(reference, env, root_directions)
                     && let Some(ty) = named_reference_ty(reference, types)
                 {
-                    // The traversal resets the path to the declaration's own
-                    // name, so an error surfaced inside the definition names
-                    // that declaration instead of the whole chain of use
-                    // sites.
-                    let saved = types
-                        .get(reference)
-                        .map(|ndt| path.swap_root(ndt.name.as_ref()));
-                    // A resolved definition's `Generic` placeholders are
-                    // bound by *this* reference's concrete arguments,
-                    // which were written in the current scope - hence a
-                    // new frame with `parent: env`. Inline datatypes were
-                    // written at the use site, so they keep the current
-                    // scope.
-                    let reference_frame = match &reference.inner {
-                        NamedReferenceType::Reference { generics, .. } => {
-                            Some(GenericEnv::new(generics, env))
+                    // Following a reference nests one call per link, so a long
+                    // chain of declarations overflowed the stack. When the
+                    // follow binds no concrete generic argument the body can be
+                    // walked later in the same (unbound) environment, so queue
+                    // it instead and let `inner` drain the queue iteratively.
+                    if env.is_none_or(|env| !env.has_bindings) && follow_adds_no_bindings(reference)
+                    {
+                        checked_references
+                            .pending
+                            .push((reference.clone(), root_directions));
+                    } else {
+                        // The traversal resets the path to the declaration's
+                        // own name, so an error surfaced inside the definition
+                        // names that declaration instead of the whole chain of
+                        // use sites.
+                        let saved = types
+                            .get(reference)
+                            .map(|ndt| path.swap_root(ndt.name.as_ref()));
+                        // A resolved definition's `Generic` placeholders are
+                        // bound by *this* reference's concrete arguments,
+                        // which were written in the current scope - hence a
+                        // new frame with `parent: env`. Inline datatypes were
+                        // written at the use site, so they keep the current
+                        // scope.
+                        let reference_frame = match &reference.inner {
+                            NamedReferenceType::Reference { generics, .. } => {
+                                Some(GenericEnv::new(generics, env))
+                            }
+                            NamedReferenceType::Inline { .. }
+                            | NamedReferenceType::Recursive(_) => None,
+                        };
+                        let result = walk_datatype(
+                            ty,
+                            types,
+                            checked_references,
+                            path,
+                            mode,
+                            follow_named_references,
+                            reference_frame.as_ref().or(env),
+                            root_directions,
+                        );
+                        if let Some(saved) = saved {
+                            path.restore(saved);
                         }
-                        NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => {
-                            None
-                        }
-                    };
-                    let result = inner(
-                        ty,
-                        types,
-                        checked_references,
-                        path,
-                        mode,
-                        follow_named_references,
-                        reference_frame.as_ref().or(env),
-                        root_directions,
-                    );
-                    if let Some(saved) = saved {
-                        path.restore(saved);
+                        result?;
                     }
-                    result?;
                 }
             }
             Reference::Opaque(reference) => {
@@ -853,7 +940,7 @@ fn inner(
                     // Each phased side is only ever rendered for its own
                     // phase, so flatten liveness narrows accordingly.
                     path.with_suffix(".<phased_serialize>", |path| {
-                        inner(
+                        walk_datatype(
                             &phased.serialize,
                             types,
                             checked_references,
@@ -865,7 +952,7 @@ fn inner(
                         )
                     })?;
                     path.with_suffix(".<phased_deserialize>", |path| {
-                        inner(
+                        walk_datatype(
                             &phased.deserialize,
                             types,
                             checked_references,
@@ -987,7 +1074,7 @@ fn validate_container_attributes(
     ] {
         if let Some(target) = target {
             path.with_suffix(suffix, |path| {
-                inner(
+                walk_datatype(
                     target,
                     types,
                     checked_references,

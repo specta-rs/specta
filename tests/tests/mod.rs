@@ -44,6 +44,7 @@ mod references;
 mod repr_transparent;
 mod rust;
 mod semantic;
+mod serde_chain_depth;
 mod serde_container_rename;
 mod serde_conversions;
 mod serde_default_phases;
