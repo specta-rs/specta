@@ -26,10 +26,10 @@ fn graph(
     let mut types = Types::default();
     let nodes = (0..count)
         .map(|i| {
-            NamedDataType::new(format!("Node{i:04}"), &mut types, |_, _, ndt| {
-                ndt.module_path = "alias_analysis".into();
-                ndt.ty = Some(Primitive::str.into());
-            })
+            let mut ndt = NamedDataType::new(format!("Node{i:04}"));
+            ndt.module_path = "alias_analysis".into();
+            ndt.ty = Some(Primitive::str.into());
+            types.declare(ndt)
         })
         .collect::<Vec<_>>();
     types.for_each_named_mut(|ndt| {

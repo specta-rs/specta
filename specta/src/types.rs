@@ -1237,6 +1237,31 @@ impl Types {
         Ok(output)
     }
 
+    /// Registers `ndt` as a new declaration and returns the [`NamedReference`]
+    /// that identifies it.
+    ///
+    /// Every call declares a distinct type, even if `ndt` equals one already
+    /// registered. To refer to the declaration from its own body, declare it
+    /// first and fill it in through [`Types::get_mut`]; see
+    /// [`NamedDataType::new`].
+    pub fn declare(&mut self, ndt: NamedDataType) -> NamedReference {
+        let reference = NamedReference {
+            id: NamedId::Dynamic(std::sync::Arc::new(())),
+            inner: NamedReferenceType::Reference {
+                generics: Vec::new(),
+            },
+        };
+        self.types.insert(
+            reference.id.clone(),
+            Slot::Done {
+                version: 0,
+                ndt: Box::new(ndt),
+            },
+        );
+        self.len += 1;
+        reference
+    }
+
     /// Gets the named datatype targeted by a [`NamedReference`].
     ///
     /// Returns `None` if the reference is unknown or currently only has an

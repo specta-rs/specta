@@ -758,9 +758,11 @@ fn named_type_identity_survives_graph_copies() {
     assert_eq!(original, copied);
 
     // A different declaration is a different identity.
-    let other = specta::datatype::NamedDataType::new("Other", &mut types.clone(), |_, _, ndt| {
+    let other = {
+        let mut ndt = specta::datatype::NamedDataType::new("Other");
         ndt.ty = Some(bool::definition(&mut Types::default()));
-    });
+        types.clone().declare(ndt)
+    };
     assert_ne!(original, other);
 }
 
@@ -772,12 +774,16 @@ fn editing_a_named_type_keeps_its_identity() {
     use specta::datatype::{NamedDataType, Primitive};
 
     let mut types = Types::default();
-    let a = NamedDataType::new("A", &mut types, |_, _, ndt| {
+    let a = {
+        let mut ndt = NamedDataType::new("A");
         ndt.ty = Some(Primitive::bool.into());
-    });
-    let b = NamedDataType::new("B", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    let b = {
+        let mut ndt = NamedDataType::new("B");
         ndt.ty = Some(Primitive::u32.into());
-    });
+        types.declare(ndt)
+    };
 
     assert_ne!(a, b, "different declarations have different identities");
 

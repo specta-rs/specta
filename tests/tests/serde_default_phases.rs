@@ -1061,14 +1061,16 @@ fn non_trailing_hand_built_tuple_default_does_not_split() {
     use specta::datatype::{Field, NamedDataType, Primitive, Struct};
 
     let mut types = Types::default();
-    NamedDataType::new("HandBuilt", &mut types, |_, _, ndt| {
+    {
+        let mut ndt = NamedDataType::new("HandBuilt");
         let mut s = Struct::unnamed();
         let mut first = Field::new(DataType::Primitive(Primitive::u8));
         first.attributes.insert("serde:field:default", true);
         s.field_mut(first);
         s.field_mut(Field::new(DataType::Primitive(Primitive::u8)));
         ndt.ty = Some(s.build());
-    });
+        types.declare(ndt)
+    };
 
     let rendered = Typescript::default()
         .export(&types, PhasesFormat)
@@ -1186,7 +1188,8 @@ fn hand_built_skip_variant_with_default_payload_does_not_split() {
     use specta::datatype::{Enum, Field, NamedDataType, Primitive, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("HandBuiltEnum", &mut types, |_, _, ndt| {
+    {
+        let mut ndt = NamedDataType::new("HandBuiltEnum");
         let mut hidden_payload = Field::new(DataType::Primitive(Primitive::u8));
         hidden_payload
             .attributes
@@ -1200,7 +1203,8 @@ fn hand_built_skip_variant_with_default_payload_does_not_split() {
         e.variants.push(("Hidden".into(), hidden));
         e.variants.push(("Visible".into(), visible));
         ndt.ty = Some(DataType::Enum(e));
-    });
+        types.declare(ndt)
+    };
 
     let rendered = Typescript::default()
         .export(&types, PhasesFormat)

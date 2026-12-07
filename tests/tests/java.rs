@@ -463,10 +463,12 @@ fn field_suffixes_skip_existing_normalized_names() {
 #[test]
 fn empty_generic_enums_return_an_export_error() {
     let mut types = Types::default();
-    specta::datatype::NamedDataType::new("EmptyGeneric", &mut types, |_, _, datatype| {
+    {
+        let mut datatype = specta::datatype::NamedDataType::new("EmptyGeneric");
         datatype.generics = vec![specta::datatype::GenericDefinition::new("T".into(), None)].into();
         datatype.ty = Some(specta::datatype::Enum::default().into());
-    });
+        types.declare(datatype)
+    };
 
     let error = Java::default().export(&types, IdentityFormat).unwrap_err();
     assert!(error.to_string().contains("at least one non-skipped"));
@@ -498,11 +500,14 @@ fn string_enum_backing_fields_do_not_collide_with_constants() {
 #[test]
 fn files_layout_rejects_default_package_references_from_named_packages() {
     let mut types = Types::default();
-    let root = specta::datatype::NamedDataType::new("Root", &mut types, |_, _, datatype| {
+    let root = {
+        let mut datatype = specta::datatype::NamedDataType::new("Root");
         datatype.module_path = "".into();
         datatype.ty = Some(specta::datatype::Struct::unit().into());
-    });
-    specta::datatype::NamedDataType::new("Nested", &mut types, |_, _, datatype| {
+        types.declare(datatype)
+    };
+    {
+        let mut datatype = specta::datatype::NamedDataType::new("Nested");
         datatype.module_path = "nested".into();
         datatype.ty = Some(
             specta::datatype::Struct::named()
@@ -512,7 +517,8 @@ fn files_layout_rejects_default_package_references_from_named_packages() {
                 )
                 .build(),
         );
-    });
+        types.declare(datatype)
+    };
 
     let error = Java::default()
         .layout(Layout::Files)
@@ -524,8 +530,9 @@ fn files_layout_rejects_default_package_references_from_named_packages() {
 #[test]
 fn definition_less_named_references_return_an_export_error() {
     let mut types = Types::default();
-    let missing = specta::datatype::NamedDataType::new("Missing", &mut types, |_, _, _datatype| {});
-    specta::datatype::NamedDataType::new("Container", &mut types, |_, _, datatype| {
+    let missing = types.declare(specta::datatype::NamedDataType::new("Missing"));
+    {
+        let mut datatype = specta::datatype::NamedDataType::new("Container");
         datatype.ty = Some(
             specta::datatype::Struct::named()
                 .field(
@@ -534,7 +541,8 @@ fn definition_less_named_references_return_an_export_error() {
                 )
                 .build(),
         );
-    });
+        types.declare(datatype)
+    };
 
     let error = Java::default().export(&types, IdentityFormat).unwrap_err();
     assert!(error.to_string().contains("Missing"));
@@ -911,10 +919,12 @@ fn java_11_flat_file_compiles_without_records_or_sealed_types() {
         .register::<ExplicitOptionalField>()
         .register::<ExplicitOptionalTupleVariant>()
         .register::<UnderscoreGeneric<String>>();
-    specta::datatype::NamedDataType::new("Labels", &mut types, |_, _, datatype| {
+    {
+        let mut datatype = specta::datatype::NamedDataType::new("Labels");
         datatype.ty =
             Some(specta::datatype::List::new(specta::datatype::Primitive::str.into()).into());
-    });
+        types.declare(datatype)
+    };
 
     let temp = temp_dir();
     let path = temp.path().join("Bindings.java");

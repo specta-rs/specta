@@ -321,14 +321,16 @@ mod tests {
     #[test]
     fn remaps_named_type_bodies() {
         let mut types = Types::default();
-        NamedDataType::new("User", &mut types, |_, _, ty| {
+        {
+            let mut ty = NamedDataType::new("User");
             ty.ty = Some(
                 Struct::named()
                     .field("id", Field::new(Primitive::u32.into()))
                     .field("active", Field::new(Primitive::i32.into()))
                     .build(),
             );
-        });
+            types.declare(ty)
+        };
 
         let types = Remapper::new()
             .rule(Primitive::u32.into(), Primitive::str.into())

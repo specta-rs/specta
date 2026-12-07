@@ -204,12 +204,16 @@ mod tests {
     #[test]
     fn duplicate_display_names_keep_distinct_identities() {
         let mut types = Types::default();
-        NamedDataType::new("Duplicate", &mut types, |_, _, ty| {
+        {
+            let mut ty = NamedDataType::new("Duplicate");
             ty.ty = Some(Primitive::str.into());
-        });
-        NamedDataType::new("Duplicate", &mut types, |_, _, ty| {
+            types.declare(ty)
+        };
+        {
+            let mut ty = NamedDataType::new("Duplicate");
             ty.ty = Some(Primitive::i32.into());
-        });
+            types.declare(ty)
+        };
 
         assert_eq!(topological_sort(&types).into_iter().flatten().count(), 2);
     }

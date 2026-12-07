@@ -3,7 +3,6 @@ use std::{
     borrow::Cow,
     mem,
     panic::{self, AssertUnwindSafe, Location},
-    sync::Arc,
 };
 
 use crate::{
@@ -68,29 +67,42 @@ pub struct NamedDataType {
 }
 
 impl NamedDataType {
-    /// Constructs a new named datatype, registers it into the [`Types`]
-    /// collection, and returns its identity.
+    /// Constructs a named datatype with no body.
     ///
-    /// The returned [`NamedReference`] is how other datatypes refer to this
-    /// one. `build` also receives it so the datatype can point at itself, for
-    /// example to declare a recursive type.
+    /// The value is only the declaration's contents. Register it with
+    /// [`Types::declare`], which returns the [`NamedReference`] other datatypes
+    /// use to refer to it.
+    ///
+    /// The module path and source location are taken from the caller.
+    ///
+    /// ```rust
+    /// use specta::{
+    ///     Types,
+    ///     datatype::{Field, NamedDataType, Primitive, Struct},
+    /// };
+    ///
+    /// let mut types = Types::default();
+    ///
+    /// let mut user = NamedDataType::new("User");
+    /// user.ty = Some(
+    ///     Struct::named()
+    ///         .field("id", Field::new(Primitive::u32.into()))
+    ///         .build(),
+    /// );
+    /// let user = types.declare(user);
+    ///
+    /// // A recursive type is declared first, then refers to itself.
+    /// let node = types.declare(NamedDataType::new("Node"));
+    /// let next = Field::new(node.reference(vec![]).into());
+    /// types.get_mut(&node).expect("declared").ty =
+    ///     Some(Struct::named().field("next", next).build());
+    ///
+    /// assert_eq!(types.get(&user).map(|ndt| ndt.name.as_ref()), Some("User"));
+    /// ```
     #[track_caller]
-    // Registration returns the declaration's identity, not the value: the
-    // value is read back through [`Types::get`].
-    #[allow(clippy::new_ret_no_self)]
-    pub fn new(
-        name: impl Into<Cow<'static, str>>,
-        types: &mut Types,
-        build: impl FnOnce(&mut Types, &NamedReference, &mut NamedDataType),
-    ) -> NamedReference {
+    pub fn new(name: impl Into<Cow<'static, str>>) -> Self {
         let location = Location::caller();
-        let reference = NamedReference {
-            id: NamedId::Dynamic(Arc::new(())),
-            inner: NamedReferenceType::Reference {
-                generics: Vec::new(),
-            },
-        };
-        let mut ndt = Self {
+        Self {
             name: name.into(),
             docs: Cow::Borrowed(""),
             deprecated: None,
@@ -101,17 +113,7 @@ impl NamedDataType {
             generics: Cow::Borrowed(&[]),
             attributes: Attributes::default(),
             ty: None,
-        };
-        build(types, &reference, &mut ndt);
-        types.types.insert(
-            reference.id.clone(),
-            Slot::Done {
-                version: 0,
-                ndt: Box::new(ndt),
-            },
-        );
-        types.len += 1;
-        reference
+        }
     }
 
     /// Initializes a named type for `identity`.

@@ -138,9 +138,11 @@ fn non_duplicate_typenames_layouts() {
 fn empty_module_path_layouts() {
     let mut types = Types::default();
 
-    let testing = NamedDataType::new("testing", &mut types, |_, _, ndt| {
+    let testing = {
+        let mut ndt = NamedDataType::new("testing");
         ndt.ty = Some(DataType::Primitive(Primitive::i8));
-    });
+        types.declare(ndt)
+    };
     types
         .get_mut(&testing)
         .expect("testing is registered")

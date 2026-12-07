@@ -2789,10 +2789,10 @@ mod tests {
     fn syntactic_key_fallback_does_not_reuse_the_roots_visits() {
         let t = Generic::new("T".into());
         let generic = |name: &'static str, types: &mut Types, ty: DataType| {
-            NamedDataType::new(name, types, |_, _, ndt| {
-                ndt.generics = Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
-                ndt.ty = Some(ty);
-            })
+            let mut ndt = NamedDataType::new(name);
+            ndt.generics = Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
+            ndt.ty = Some(ty);
+            types.declare(ndt)
         };
 
         let mut types = Types::default();
@@ -2825,13 +2825,15 @@ mod tests {
             .build();
         let outer_of = |arg| DataType::from(outer.reference(vec![(t.clone(), arg)]));
 
-        let closed = NamedDataType::new("Closed", &mut types, |_, _, ndt| {
+        let closed = {
+            let mut ndt = NamedDataType::new("Closed");
             ndt.ty = Some(
                 Struct::named()
                     .field("bad", Field::new(outer_of(List::new(big.clone()).into())))
                     .build(),
             );
-        });
+            types.declare(ndt)
+        };
         let closed: DataType = closed.reference(vec![]).into();
 
         let first = Struct::named()

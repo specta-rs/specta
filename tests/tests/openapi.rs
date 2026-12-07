@@ -581,12 +581,16 @@ fn openapi_carries_wide_integer_bounds_in_extensions() {
 #[test]
 fn openapi_rejects_component_name_collisions() {
     let mut types = Types::default();
-    NamedDataType::new("A-B", &mut types, |_, _, ndt| {
+    {
+        let mut ndt = NamedDataType::new("A-B");
         ndt.ty = Some(DataType::Primitive(Primitive::str));
-    });
-    NamedDataType::new("A_B", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("A_B");
         ndt.ty = Some(DataType::Primitive(Primitive::bool));
-    });
+        types.declare(ndt)
+    };
 
     let error = OpenApi::default()
         .export(&types, specta_serde::Format)
@@ -597,16 +601,20 @@ fn openapi_rejects_component_name_collisions() {
 #[test]
 fn openapi_sanitizes_escaped_definition_names_and_rewrites_refs() {
     let mut types = Types::default();
-    let escaped = NamedDataType::new("A/B~%#é", &mut types, |_, _, ndt| {
+    let escaped = {
+        let mut ndt = NamedDataType::new("A/B~%#é");
         ndt.ty = Some(DataType::Primitive(Primitive::str));
-    });
-    NamedDataType::new("EscapedHolder", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("EscapedHolder");
         ndt.ty = Some(
             Struct::named()
                 .field("value", Field::new(escaped.reference(vec![]).into()))
                 .build(),
         );
-    });
+        types.declare(ndt)
+    };
 
     let document = OpenApi::default()
         .export_document(&types, specta_serde::Format)

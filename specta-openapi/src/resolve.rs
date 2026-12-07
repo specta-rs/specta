@@ -128,9 +128,11 @@ pub(crate) fn resolve(
         probe = probe.field(field_name(index), Field::new(dt.clone()));
     }
     let body = probe.build();
-    NamedDataType::new(probe_name.clone(), &mut probe_types, |_, _, ndt| {
+    {
+        let mut ndt = NamedDataType::new(probe_name.clone());
         ndt.ty = Some(body.clone());
-    });
+        probe_types.declare(ndt)
+    };
 
     let mut components = components(&probe_types, specta::Identity, mode, version)?;
     let Some(probe) = components.remove(&probe_name) else {

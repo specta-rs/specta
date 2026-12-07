@@ -40,9 +40,11 @@ macro_rules! types {
 
         // This allows us to end-to-end test primitives.
         // Many types won't be directly added to the `Types`, as they are not named.
-        specta::datatype::NamedDataType::new("Primitives", &mut types, |_, _, ndt| {
-            ndt.ty = Some(s.build());
-        });
+        {
+let mut ndt = specta::datatype::NamedDataType::new("Primitives");
+ndt.ty = Some(s.build());
+types.declare(ndt)
+};
 
         // Test `selection!`
         {
@@ -2823,12 +2825,16 @@ fn named_type_mutation_preserves_graph_identity() {
     use specta::datatype::{NamedDataType, Primitive};
 
     let mut types = Types::default();
-    let a = NamedDataType::new("A", &mut types, |_, _, ndt| {
+    let a = {
+        let mut ndt = NamedDataType::new("A");
         ndt.ty = Some(Primitive::str.into());
-    });
-    let b = NamedDataType::new("B", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    let b = {
+        let mut ndt = NamedDataType::new("B");
         ndt.ty = Some(Primitive::u32.into());
-    });
+        types.declare(ndt)
+    };
     assert_eq!(types.named_len(), 2);
 
     let mut types = types.map(|mut ndt| {

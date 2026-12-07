@@ -49,7 +49,7 @@ fn assert_duplicate_error<T, E: std::fmt::Display>(result: Result<T, E>) {
 fn hidden_duplicate_types() -> Types {
     let mut types = Types::default();
     for _ in 0..2 {
-        NamedDataType::new("Hidden", &mut types, |_, _, _| {});
+        types.declare(NamedDataType::new("Hidden"));
     }
     types
 }

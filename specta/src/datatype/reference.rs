@@ -430,7 +430,7 @@ pub(crate) enum NamedId {
     Impl { marker: TypeId, label: &'static str },
     /// Opt-in shared identity. Every impl with this key is one declaration.
     Key(&'static str),
-    /// `NamedDataType::new`.
+    /// [`Types::declare`](crate::Types::declare).
     Dynamic(Arc<()>),
 }
 

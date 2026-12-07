@@ -5588,14 +5588,16 @@ fn build_from_original(
 }
 
 fn register_generated_type(types: &mut Types, generated: NamedDataType) -> NamedReference {
-    NamedDataType::new(generated.name.clone(), types, move |_, _, ndt| {
+    {
+        let mut ndt = NamedDataType::new(generated.name.clone());
         ndt.docs = generated.docs;
         ndt.deprecated = generated.deprecated;
         ndt.module_path = generated.module_path;
         ndt.location = generated.location;
         ndt.generics = generated.generics;
         ndt.ty = generated.ty;
-    })
+        types.declare(ndt)
+    }
 }
 
 fn rewrite_named_type_for_phase(ndt: &mut NamedDataType, mode: PhaseRewrite) -> Result<(), Error> {

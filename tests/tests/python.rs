@@ -813,14 +813,16 @@ fn python_rejects_names_mangled_by_namespace_classes() {
 #[test]
 fn python_rejects_normalized_generic_parameter_collisions() {
     let mut types = Types::default();
-    specta::datatype::NamedDataType::new("Pair", &mut types, |_, _, datatype| {
+    {
+        let mut datatype = specta::datatype::NamedDataType::new("Pair");
         datatype.generics = vec![
             specta::datatype::GenericDefinition::new("T".into(), None),
             specta::datatype::GenericDefinition::new("Ｔ".into(), None),
         ]
         .into();
         datatype.ty = Some(specta::datatype::Struct::unit().into());
-    });
+        types.declare(datatype)
+    };
 
     let error = Python::default()
         .export(&types, IdentityFormat)
@@ -835,10 +837,13 @@ fn python_rejects_generic_parameters_shadowing_concrete_references() {
     use specta::datatype::{Field, GenericDefinition, NamedDataType, Struct};
 
     let mut types = Types::default();
-    let concrete = NamedDataType::new("T", &mut types, |_, _, datatype| {
+    let concrete = {
+        let mut datatype = NamedDataType::new("T");
         datatype.ty = Some(Struct::unit().into());
-    });
-    NamedDataType::new("Wrapper", &mut types, |_, _, datatype| {
+        types.declare(datatype)
+    };
+    {
+        let mut datatype = NamedDataType::new("Wrapper");
         datatype.generics = vec![GenericDefinition::new("T".into(), None)].into();
         datatype.ty = Some(
             Struct::named()
@@ -848,7 +853,8 @@ fn python_rejects_generic_parameters_shadowing_concrete_references() {
                 )
                 .build(),
         );
-    });
+        types.declare(datatype)
+    };
 
     let error = Python::default()
         .export(&types, IdentityFormat)

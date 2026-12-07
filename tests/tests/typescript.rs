@@ -996,13 +996,11 @@ fn typescript_errors_use_specific_invalid_shape_messages() {
     ));
 
     let mut types = Types::default();
-    let ndt = specta::datatype::NamedDataType::new(
-        "AnonymousVariantContainer",
-        &mut types,
-        |_, _, ndt| {
-            ndt.ty = Some(DataType::Enum(anonymous_enum));
-        },
-    );
+    let ndt = {
+        let mut ndt = specta::datatype::NamedDataType::new("AnonymousVariantContainer");
+        ndt.ty = Some(DataType::Enum(anonymous_enum));
+        types.declare(ndt)
+    };
 
     let err = primitives::export(
         &Typescript::default(),
@@ -1016,16 +1014,18 @@ fn typescript_errors_use_specific_invalid_shape_messages() {
         format!(
             "Attempted to export \"tests::tests::typescript::AnonymousVariantContainer.\" but anonymous named-field enum variants cannot be exported to Typescript. Try giving the variant a name or changing the enum representation.\nRust type: tests::tests::typescript::AnonymousVariantContainer at {}:{}:{}",
             file!(),
-            anonymous_enum_line + 12,
-            15
+            anonymous_enum_line + 13,
+            23
         )
     );
 
     let empty_name_line = line!() + 1;
     let mut types = Types::default();
-    let ndt = specta::datatype::NamedDataType::new("", &mut types, |_, _, ndt| {
+    let ndt = {
+        let mut ndt = specta::datatype::NamedDataType::new("");
         ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::str));
-    });
+        types.declare(ndt)
+    };
 
     let err = primitives::export(
         &Typescript::default(),
@@ -1039,8 +1039,8 @@ fn typescript_errors_use_specific_invalid_shape_messages() {
         format!(
             "Attempted to export \"tests::tests::typescript::\" but was unable to because the Typescript type name is empty. Try renaming it or using `#[specta(rename = \"new name\")]`\nRust type: tests::tests::typescript:: at {}:{}:{}",
             file!(),
-            empty_name_line + 1,
-            15
+            empty_name_line + 2,
+            23
         )
     );
 }
@@ -1052,7 +1052,8 @@ fn typescript_errors_include_unsupported_opaque_path() {
 
     let opaque_line = line!() + 1;
     let mut types = Types::default();
-    let ndt = specta::datatype::NamedDataType::new("OpaqueContainer", &mut types, |_, _, ndt| {
+    let ndt = {
+        let mut ndt = specta::datatype::NamedDataType::new("OpaqueContainer");
         ndt.ty = Some(
             specta::datatype::Struct::named()
                 .field(
@@ -1061,7 +1062,8 @@ fn typescript_errors_include_unsupported_opaque_path() {
                 )
                 .build(),
         );
-    });
+        types.declare(ndt)
+    };
 
     let err = primitives::export(
         &Typescript::default(),
@@ -1075,8 +1077,8 @@ fn typescript_errors_include_unsupported_opaque_path() {
         format!(
             "Found unsupported opaque reference 'test::typescript::typescript_errors_include_unsupported_opaque_path::UnsupportedOpaque' at \"tests::tests::typescript::OpaqueContainer.field\". It is not supported by the Typescript exporter.\nRust type: tests::tests::typescript::OpaqueContainer at {}:{}:{}",
             file!(),
-            opaque_line + 1,
-            15
+            opaque_line + 2,
+            23
         )
     );
 }
@@ -1162,10 +1164,12 @@ fn typescript_export_to() {
 #[test]
 fn typescript_module_prefixed_root_has_no_empty_prefix() {
     let mut types = Types::default();
-    NamedDataType::new("RootType", &mut types, |_, _, ndt| {
+    {
+        let mut ndt = NamedDataType::new("RootType");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let rendered = Typescript::default()
         .layout(Layout::ModulePrefixedName)

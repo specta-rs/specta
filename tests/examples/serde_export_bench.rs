@@ -48,27 +48,28 @@ fn graph(directional: bool) -> Types {
 
     let generics = (0..GENERICS)
         .map(|i| {
-            NamedDataType::new(format!("Generic{i}"), &mut types, |_, _, ndt| {
-                ndt.generics = Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
-                ndt.ty = Some(
-                    Struct::named()
-                        .field("value", Field::new(t.clone().into()))
-                        .field("label", Field::new(Primitive::str.into()))
-                        .build(),
-                );
-            })
+            let mut ndt = NamedDataType::new(format!("Generic{i}"));
+            ndt.generics = Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
+            ndt.ty = Some(
+                Struct::named()
+                    .field("value", Field::new(t.clone().into()))
+                    .field("label", Field::new(Primitive::str.into()))
+                    .build(),
+            );
+            types.declare(ndt)
         })
         .collect::<Vec<_>>();
 
     // Declare every struct first so fields can reference any of them.
     let structs = (0..STRUCTS)
-        .map(|i| NamedDataType::new(format!("Struct{i:04}"), &mut types, |_, _, _| {}))
+        .map(|i| types.declare(NamedDataType::new(format!("Struct{i:04}"))))
         .collect::<Vec<_>>();
 
     let enums = (0..ENUMS)
         .map(|i| {
             let payload = structs[rng.next(STRUCTS)].reference(vec![]);
-            NamedDataType::new(format!("Enum{i:03}"), &mut types, |_, _, ndt| {
+            {
+                let mut ndt = NamedDataType::new(format!("Enum{i:03}"));
                 let mut enm = Enum::default();
                 enm.variants = vec![
                     ("Unit".into(), Variant::unit()),
@@ -88,7 +89,8 @@ fn graph(directional: bool) -> Types {
                         .insert("serde:container:tag", "type".to_string());
                 }
                 ndt.ty = Some(enm.into());
-            })
+                types.declare(ndt)
+            }
         })
         .collect::<Vec<_>>();
 

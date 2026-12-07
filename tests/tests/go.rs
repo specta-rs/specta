@@ -591,10 +591,12 @@ fn go_reports_invalid_configuration_and_map_keys() {
     );
 
     let mut dangling_types = Types::default();
-    let missing = NamedDataType::new("Missing", &mut dangling_types, |_, _, _| {});
-    NamedDataType::new("HasMissing", &mut dangling_types, |_, _, ndt| {
+    let missing = dangling_types.declare(NamedDataType::new("Missing"));
+    {
+        let mut ndt = NamedDataType::new("HasMissing");
         ndt.ty = Some(DataType::Reference(missing.reference(Vec::new())));
-    });
+        dangling_types.declare(ndt)
+    };
     let err = Go::default()
         .export(&dangling_types, IdentityFormat)
         .unwrap_err();

@@ -460,46 +460,62 @@ fn main() {
                 .register::<UntaggedMatchingField>()
                 .register::<UsesKeywordModule>(),
         );
-    let z_type = NamedDataType::new("PreludeCollision", &mut types, |_, _, ndt| {
+    let z_type = {
+        let mut ndt = NamedDataType::new("PreludeCollision");
         ndt.module_path = "z".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesZ", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesZ");
         ndt.module_path = "other".into();
         ndt.ty = Some(specta::datatype::DataType::Reference(
             z_type.reference(vec![]),
         ));
-    });
-    let root_type = NamedDataType::new("RootReference", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    let root_type = {
+        let mut ndt = NamedDataType::new("RootReference");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesRoot", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesRoot");
         ndt.module_path = "other".into();
         ndt.ty = Some(specta::datatype::DataType::Reference(
             root_type.reference(vec![]),
         ));
-    });
-    let parent_type = NamedDataType::new("ParentReference", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    let parent_type = {
+        let mut ndt = NamedDataType::new("ParentReference");
         ndt.module_path = "parent".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesParent", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesParent");
         ndt.module_path = "parent::child".into();
         ndt.ty = Some(specta::datatype::DataType::Reference(
             parent_type.reference(vec![]),
         ));
-    });
-    let index_type = NamedDataType::new("IndexType", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    let index_type = {
+        let mut ndt = NamedDataType::new("IndexType");
         ndt.module_path = "index".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesIndex", &mut types, |_, _, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesIndex");
         ndt.module_path = "other".into();
         ndt.ty = Some(specta::datatype::DataType::Reference(
             index_type.reference(vec![]),
         ));
-    });
+        types.declare(ndt)
+    };
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("zod-typecheck/generated");
     std::fs::create_dir_all(&out).unwrap();
 
@@ -511,17 +527,20 @@ fn main() {
         .export_to(out.join("namespaces.ts"), &types, specta_serde::Format)
         .unwrap();
     let mut module_prefixed_types = Types::default();
-    let module_prefixed_root =
-        NamedDataType::new("RootType", &mut module_prefixed_types, |_, _, ndt| {
-            ndt.module_path = "".into();
-            ndt.ty = Some(Primitive::str.into());
-        });
-    NamedDataType::new("UsesRootType", &mut module_prefixed_types, |_, _, ndt| {
+    let module_prefixed_root = {
+        let mut ndt = NamedDataType::new("RootType");
+        ndt.module_path = "".into();
+        ndt.ty = Some(Primitive::str.into());
+        module_prefixed_types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesRootType");
         ndt.module_path = "".into();
         ndt.ty = Some(specta::datatype::DataType::Reference(
             module_prefixed_root.reference(vec![]),
         ));
-    });
+        module_prefixed_types.declare(ndt)
+    };
     Zod::default()
         .layout(Layout::ModulePrefixedName)
         .export_to(

@@ -1018,9 +1018,11 @@ struct HandBuiltSkippedNewtype;
 
 impl Type for HandBuiltSkippedNewtype {
     fn definition(types: &mut Types) -> DataType {
-        let ndt = NamedDataType::new("HandBuiltSkippedNewtype", types, |_, _, ndt| {
+        let ndt = {
+            let mut ndt = NamedDataType::new("HandBuiltSkippedNewtype");
             ndt.ty = Some(Struct::unnamed().field(Field::default()).build());
-        });
+            types.declare(ndt)
+        };
         DataType::Reference(ndt.reference(vec![]))
     }
 }
