@@ -36,6 +36,8 @@ use specta::{
 /// # Requirements
 ///
 /// This macro requires that the `specta` crate is in scope and available as a dependency.
+/// The expansion refers to it by the bare name `specta`, so it must be a direct dependency
+/// under that name; a renamed or re-exported dependency will not resolve.
 ///
 /// # Notes
 ///
@@ -102,20 +104,20 @@ macro_rules! branded {
         static __SPECTA_GENERICS: &[specta::datatype::GenericDefinition] = &[$(
             specta::datatype::GenericDefinition::new(
                 ::std::borrow::Cow::Borrowed(stringify!($generic)),
-                None,
+                ::core::option::Option::None,
             ),
         )*];
 
         $types.define_instantiation_params(
             ::core::any::TypeId::of::<__SpectaMarker>(),
             concat!(module_path!(), "::", stringify!($ident)),
-            None,
+            ::core::option::Option::None,
             stringify!($ident),
             module_path!(),
             __SPECTA_GENERICS,
             "",
-            None,
-            Some(__attributes),
+            ::core::option::Option::None,
+            ::core::option::Option::Some(__attributes),
             &[$(specta::InstantiationParam::Resolved {
                 name: stringify!($generic),
                 identity: ::std::any::type_name::<$generic>(),

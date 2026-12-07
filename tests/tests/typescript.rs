@@ -1834,6 +1834,42 @@ fn branded_macro_supports_qualified_invocation() {
     );
 }
 
+/// The `branded!` expansion must not resolve standard library items through
+/// names the invoking module shadows.
+#[test]
+fn branded_macro_is_hygienic_against_shadowed_std_items() {
+    mod shadowed {
+        #![allow(dead_code)]
+
+        pub struct Cow;
+        pub struct None;
+        pub struct Option;
+        pub struct Some;
+        pub struct String;
+        pub struct TypeId;
+
+        specta_typescript::branded!(pub struct ShadowedId(u32) as "shadowedId");
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct UsesShadowedId {
+        value: shadowed::ShadowedId,
+    }
+
+    let output = Typescript::default()
+        .export(
+            &Types::default().register::<UsesShadowedId>(),
+            specta_serde::Format,
+        )
+        .unwrap();
+
+    assert!(
+        output.contains("value: number & { readonly __brand: \"shadowedId\" }"),
+        "the expansion should ignore the shadowed names:\n{output}"
+    );
+}
+
 #[test]
 fn files_layout_refuses_to_delete_an_existing_regular_file() {
     let dir = TempDir::new().unwrap();
