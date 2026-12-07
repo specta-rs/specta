@@ -351,10 +351,8 @@ impl specta::Format for PhasesFormat {
         }
 
         for (key, generated_types_for_phase) in &generated {
-            let serialize =
-                register_generated_type(&mut out, generated_types_for_phase.serialize.clone());
-            let deserialize =
-                register_generated_type(&mut out, (*generated_types_for_phase.deserialize).clone());
+            let serialize = out.declare(generated_types_for_phase.serialize.clone());
+            let deserialize = out.declare((*generated_types_for_phase.deserialize).clone());
 
             registered.insert(
                 key.clone(),
@@ -5585,19 +5583,6 @@ fn build_from_original(
     ndt.name = Cow::Owned(split_type_name(original, mode)?);
 
     Ok(ndt)
-}
-
-fn register_generated_type(types: &mut Types, generated: NamedDataType) -> NamedReference {
-    {
-        let mut ndt = NamedDataType::new(generated.name.clone());
-        ndt.docs = generated.docs;
-        ndt.deprecated = generated.deprecated;
-        ndt.module_path = generated.module_path;
-        ndt.location = generated.location;
-        ndt.generics = generated.generics;
-        ndt.ty = generated.ty;
-        types.declare(ndt)
-    }
 }
 
 fn rewrite_named_type_for_phase(ndt: &mut NamedDataType, mode: PhaseRewrite) -> Result<(), Error> {
