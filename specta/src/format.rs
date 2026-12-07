@@ -47,11 +47,14 @@ pub trait Format {
 
     /// Map an individual [`DataType`] with access to the surrounding [`Types`].
     ///
-    /// `types` must be the collection returned by [`map_types`](Format::map_types)
-    /// for the same graph, not the collection that was passed into it. Formats
+    /// `types` must belong to the same formatting run as `dt`: either the
+    /// collection returned by [`map_types`](Format::map_types), or a graph
+    /// [`Types::format`] produced from that result. Exporters that format a
+    /// single datatype without walking a whole graph pass the latter. Formats
     /// may rely on this to skip work `map_types` already did, such as
-    /// validating the declarations `dt` references, so passing any other
-    /// collection can silently accept datatypes the format would reject.
+    /// validating the declarations `dt` references, so passing a collection
+    /// from anywhere else can silently accept datatypes the format would
+    /// reject.
     ///
     /// Returns [`Cow::Borrowed`] when no changes are needed, or
     /// [`Cow::Owned`] when the formatter produces a transformed datatype.
