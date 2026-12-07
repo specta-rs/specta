@@ -329,9 +329,12 @@ fn typescript_export_serde_errors() {
             ("serde", Box::new(specta_serde::Format) as Box<dyn Format>),
             ("serde_phases", Box::new(specta_serde::PhasesFormat)),
         ] {
-            if let Err(err) = format.map_type(&types, &dt) {
+            let result = format
+                .map_types(&types)
+                .and_then(|mapped| format.map_type(&mapped, &dt).map(drop));
+            if let Err(err) = result {
                 failures.push(format!(
-                    "{name} ({mode}) [map_type]: expected export to succeed, got '{err}'"
+                    "{name} ({mode}) [format]: expected export to succeed, got '{err}'"
                 ));
             }
         }
@@ -915,7 +918,7 @@ fn typescript_errors_include_recursive_inline_error() {
     assert_eq!(
         err.to_string(),
         format!(
-            "Found infinitely recursive inline named reference NamedReference {{ id: s:test::typescript::RecursiveInlineContainer, inner: Recursive(test::typescript::RecursiveInlineContainer -> std::vec::Vec<test::typescript::RecursiveInlineContainer> -> test::typescript::RecursiveInlineContainer) }} at \"test::typescript::RecursiveInlineContainer.child.child\". Recursive inline types cannot be expanded because they would produce an infinite Typescript type.\nInline cycle:\n  test::typescript::RecursiveInlineContainer -> std::vec::Vec<test::typescript::RecursiveInlineContainer> -> test::typescript::RecursiveInlineContainer\nRust type: test::typescript::RecursiveInlineContainer at {}:{}:{}\nWhile inlining:\n  test::typescript::RecursiveInlineContainer.child -> std::vec::Vec\n  test::typescript::RecursiveInlineContainer.child -> test::typescript::RecursiveInlineContainer\n  test::typescript::RecursiveInlineContainer.child.child -> std::vec::Vec",
+            "Found infinitely recursive inline named reference NamedReference {{ id: i:test::typescript::RecursiveInlineContainer, inner: Recursive(test::typescript::RecursiveInlineContainer -> std::vec::Vec<test::typescript::RecursiveInlineContainer> -> test::typescript::RecursiveInlineContainer) }} at \"test::typescript::RecursiveInlineContainer.child.child\". Recursive inline types cannot be expanded because they would produce an infinite Typescript type.\nInline cycle:\n  test::typescript::RecursiveInlineContainer -> std::vec::Vec<test::typescript::RecursiveInlineContainer> -> test::typescript::RecursiveInlineContainer\nRust type: test::typescript::RecursiveInlineContainer at {}:{}:{}\nWhile inlining:\n  test::typescript::RecursiveInlineContainer.child -> std::vec::Vec\n  test::typescript::RecursiveInlineContainer.child -> test::typescript::RecursiveInlineContainer\n  test::typescript::RecursiveInlineContainer.child.child -> std::vec::Vec",
             file!(),
             recursive_inline_line,
             14
@@ -967,7 +970,7 @@ fn typescript_errors_include_recursive_inline_generic_cycle() {
     assert_eq!(
         err.to_string(),
         format!(
-            "Found infinitely recursive inline named reference NamedReference {{ id: s:test::typescript::Node, inner: Recursive(test::typescript::Node<test::typescript::UserId> -> std::vec::Vec<test::typescript::Node<test::typescript::UserId>> -> test::typescript::Node<test::typescript::UserId>) }} at \"test::typescript::GenericCycleContainer.node.children\". Recursive inline types cannot be expanded because they would produce an infinite Typescript type.\nInline cycle:\n  test::typescript::Node<test::typescript::UserId> -> std::vec::Vec<test::typescript::Node<test::typescript::UserId>> -> test::typescript::Node<test::typescript::UserId>\nRust type: test::typescript::GenericCycleContainer at {}:{}:{}\nWhile inlining:\n  test::typescript::GenericCycleContainer.node -> test::typescript::Node\n  test::typescript::GenericCycleContainer.node.children -> std::vec::Vec",
+            "Found infinitely recursive inline named reference NamedReference {{ id: i:test::typescript::Node, inner: Recursive(test::typescript::Node<test::typescript::UserId> -> std::vec::Vec<test::typescript::Node<test::typescript::UserId>> -> test::typescript::Node<test::typescript::UserId>) }} at \"test::typescript::GenericCycleContainer.node.children\". Recursive inline types cannot be expanded because they would produce an infinite Typescript type.\nInline cycle:\n  test::typescript::Node<test::typescript::UserId> -> std::vec::Vec<test::typescript::Node<test::typescript::UserId>> -> test::typescript::Node<test::typescript::UserId>\nRust type: test::typescript::GenericCycleContainer at {}:{}:{}\nWhile inlining:\n  test::typescript::GenericCycleContainer.node -> test::typescript::Node\n  test::typescript::GenericCycleContainer.node.children -> std::vec::Vec",
             file!(),
             container_line,
             14
@@ -1110,7 +1113,7 @@ fn typescript_errors_include_dangling_reference_path() {
     assert_eq!(
         err.to_string(),
         format!(
-            "Found dangling named reference NamedReference {{ id: s:test::typescript::MissingDependency, inner: Reference {{ generics: [] }} }} at \"test::typescript::DanglingContainer.field\". The referenced type is missing from the resolved type collection.\nRust type: test::typescript::DanglingContainer at {}:{}:{}",
+            "Found dangling named reference NamedReference {{ id: i:test::typescript::MissingDependency, inner: Reference {{ generics: [] }} }} at \"test::typescript::DanglingContainer.field\". The referenced type is missing from the resolved type collection.\nRust type: test::typescript::DanglingContainer at {}:{}:{}",
             file!(),
             container_line,
             14
@@ -1170,6 +1173,26 @@ fn typescript_module_prefixed_root_has_no_empty_prefix() {
         .unwrap();
     assert!(rendered.contains("export type RootType = string"));
     assert!(!rendered.contains("export type _RootType"));
+}
+
+// `specta_serde`'s `map_type` runs its mapping before checking whether the
+// datatype is a registered declaration, so it also maps bodies that
+// `map_types` already formatted. It must keep returning them unchanged.
+#[test]
+fn map_type_returns_formatted_declaration_bodies_unchanged() {
+    for (mode, format, _, types) in phase_collections()
+        .into_iter()
+        .filter(|(mode, ..)| *mode != "raw")
+    {
+        let mapped = format.map_types(&types).unwrap();
+        for ndt in mapped.iter_unsorted() {
+            let Some(ty) = &ndt.ty else { continue };
+            let result = format
+                .map_type(&mapped, ty)
+                .unwrap_or_else(|err| panic!("{mode}: {} failed to map: {err}", ndt.name));
+            assert_eq!(result.as_ref(), ty, "{mode}: {}", ndt.name);
+        }
+    }
 }
 
 #[test]

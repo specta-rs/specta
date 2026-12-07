@@ -1,0 +1,200 @@
+//! Times TypeScript export of a generated graph through both serde formats.
+//!
+//! Run with `cargo run --release -p specta-tests --example serde_export_bench`.
+//! Each line prints the median of the runs and a hash of the output, so two
+//! builds can be compared for speed and byte-identical output. The hash is
+//! only stable across builds made with the same Rust toolchain. The graph is
+//! exported twice: once with fields whose shape differs between directions,
+//! which makes `PhasesFormat` split most declarations, and once with only
+//! renames, which it can share between directions.
+
+use std::{
+    borrow::Cow,
+    hash::{DefaultHasher, Hash, Hasher},
+    time::{Duration, Instant},
+};
+
+use specta::{
+    Format, Types,
+    datatype::{
+        DataType, Enum, Field, Generic, GenericDefinition, List, NamedDataType, Primitive, Struct,
+        Variant,
+    },
+};
+use specta_typescript::Typescript;
+
+const STRUCTS: usize = 2_000;
+const ENUMS: usize = 200;
+const GENERICS: usize = 20;
+const RUNS: usize = 8;
+
+/// A small deterministic generator, so every build sees the same graph.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self, bound: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % bound
+    }
+}
+
+fn graph(directional: bool) -> Types {
+    let mut types = Types::default();
+    let mut rng = Rng(0x5EED);
+    let t = Generic::new("T".into());
+
+    let generics = (0..GENERICS)
+        .map(|i| {
+            NamedDataType::new(format!("Generic{i}"), &mut types, |_, _, ndt| {
+                ndt.generics = Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
+                ndt.ty = Some(
+                    Struct::named()
+                        .field("value", Field::new(t.clone().into()))
+                        .field("label", Field::new(Primitive::str.into()))
+                        .build(),
+                );
+            })
+        })
+        .collect::<Vec<_>>();
+
+    // Declare every struct first so fields can reference any of them.
+    let structs = (0..STRUCTS)
+        .map(|i| NamedDataType::new(format!("Struct{i:04}"), &mut types, |_, _, _| {}))
+        .collect::<Vec<_>>();
+
+    let enums = (0..ENUMS)
+        .map(|i| {
+            let payload = structs[rng.next(STRUCTS)].reference(vec![]);
+            NamedDataType::new(format!("Enum{i:03}"), &mut types, |_, _, ndt| {
+                let mut enm = Enum::default();
+                enm.variants = vec![
+                    ("Unit".into(), Variant::unit()),
+                    (
+                        "Tuple".into(),
+                        Variant::unnamed().field(Field::new(payload.into())).build(),
+                    ),
+                    (
+                        "Named".into(),
+                        Variant::named()
+                            .field("id", Field::new(Primitive::u32.into()))
+                            .build(),
+                    ),
+                ];
+                if i % 4 == 0 {
+                    enm.attributes
+                        .insert("serde:container:tag", "type".to_string());
+                }
+                ndt.ty = Some(enm.into());
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let mut field_lists = Vec::with_capacity(STRUCTS);
+    for i in 0..STRUCTS {
+        let fields = (0..6)
+            .map(|f| {
+                let ty: DataType = match rng.next(6) {
+                    0 => Primitive::str.into(),
+                    1 => DataType::Nullable(Box::new(Primitive::i32.into())),
+                    2 => List::new(structs[rng.next(STRUCTS)].reference(vec![]).into()).into(),
+                    3 => enums[rng.next(ENUMS)].reference(vec![]).into(),
+                    4 => generics[rng.next(GENERICS)]
+                        .reference(vec![(
+                            t.clone(),
+                            structs[rng.next(STRUCTS)].reference(vec![]).into(),
+                        )])
+                        .into(),
+                    _ => structs[rng.next(STRUCTS)].reference(vec![]).into(),
+                };
+                let mut field = Field::new(ty);
+                match (i + f) % 10 {
+                    0 => {
+                        let name = format!("renamed_{f}");
+                        field
+                            .attributes
+                            .insert("serde:field:rename_serialize", name.clone());
+                        field
+                            .attributes
+                            .insert("serde:field:rename_deserialize", name);
+                    }
+                    1 if directional => field.attributes.insert("serde:field:default", true),
+                    2 if directional => field.attributes.insert(
+                        "serde:field:skip_serializing_if",
+                        "Option::is_none".to_string(),
+                    ),
+                    _ => {}
+                }
+                (format!("field_{f}"), field)
+            })
+            .collect::<Vec<_>>();
+        field_lists.push(Some(fields));
+    }
+
+    types.for_each_named_mut(|ndt| {
+        let Some(index) = ndt
+            .name
+            .strip_prefix("Struct")
+            .and_then(|i| i.parse::<usize>().ok())
+        else {
+            return;
+        };
+        let fields = field_lists[index]
+            .take()
+            .expect("one field list per struct");
+        let mut strct = fields
+            .into_iter()
+            .fold(Struct::named(), |strct, (name, field)| {
+                strct.field(name, field)
+            })
+            .build();
+        if index % 5 == 0
+            && let DataType::Struct(strct) = &mut strct
+        {
+            for key in [
+                "serde:container:rename_all_serialize",
+                "serde:container:rename_all_deserialize",
+            ] {
+                strct.attributes.insert(key, "camelCase".to_string());
+            }
+        }
+        ndt.ty = Some(strct);
+    });
+
+    types
+}
+
+fn time(format: &dyn Format, types: &Types) -> (Duration, u64) {
+    let mut hash = 0;
+    let mut runs = (0..=RUNS)
+        .map(|_| {
+            let start = Instant::now();
+            let output = Typescript::default()
+                .export(types, format)
+                .expect("the generated graph exports");
+            let elapsed = start.elapsed();
+            let mut hasher = DefaultHasher::new();
+            output.hash(&mut hasher);
+            hash = hasher.finish();
+            elapsed
+        })
+        // The first run warms caches and allocations.
+        .skip(1)
+        .collect::<Vec<_>>();
+    runs.sort();
+    (runs[RUNS / 2], hash)
+}
+
+fn main() {
+    for (graph_name, types) in [("directional", graph(true)), ("renames only", graph(false))] {
+        for (name, format) in [
+            ("specta_serde::Format", &specta_serde::Format as &dyn Format),
+            ("specta_serde::PhasesFormat", &specta_serde::PhasesFormat),
+        ] {
+            let (median, hash) = time(format, &types);
+            println!("{graph_name}, {name}: {median:?} (output {hash:016x})");
+        }
+    }
+}

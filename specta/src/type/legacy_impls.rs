@@ -2,12 +2,6 @@ use crate::{Type, Types};
 #[allow(unused_imports)]
 use crate::{datatype::*, r#type::impls::*, r#type::macros::impl_ndt};
 
-// Adding support for a second major of a crate must keep the generated
-// `NamedTypeId` stable: alias the new dependency to the canonical crate name
-// inside its block (`use bson2 as bson;`) instead of writing `bson2::Bson`. It is
-// stringified from the path in the impl, so `bson2::Bson` would register a
-// second type with the same exported name instead of collapsing to one.
-
 // `String` requires `std` feature, while `str` does not.
 // We can't use `str` in a lot of places because it's not `Sized`, so this bridges that.
 #[allow(unused)]
@@ -441,11 +435,11 @@ impl_ndt!(
     time::Month as str = inline;
 );
 
-#[cfg(feature = "jiff02")]
-#[cfg_attr(docsrs, doc(cfg(feature = "jiff02")))]
+#[cfg(feature = "jiff1")]
+#[cfg_attr(docsrs, doc(cfg(feature = "jiff1")))]
 impl_ndt!(
     jiff::Timestamp as str = inline;
-    jiff::Zoned as str = inline;
+    jiff::ZonedDateTime as str = inline;
     jiff::SignedDuration as str = inline;
     jiff::civil::Date as str = inline;
     jiff::civil::Time as str = inline;

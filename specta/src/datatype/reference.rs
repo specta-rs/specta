@@ -32,7 +32,7 @@ pub enum Reference {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct NamedReference {
-    pub(crate) id: NamedTypeId,
+    pub(crate) id: NamedId,
     /// How this named type should be referenced at the use site.
     pub inner: NamedReferenceType,
 }
@@ -139,20 +139,24 @@ impl RecursiveInlineFrame {
         Self::new_inner(types, named_type_path(ndt), generics)
     }
 
+    pub(crate) fn from_type_path(
+        types: &Types,
+        type_name: Cow<'static, str>,
+        generics: &[(Generic, DataType)],
+    ) -> Self {
+        Self::new_inner(types, type_name, generics)
+    }
+
     /// Describes the `id` use site with `generics`.
     ///
     /// This is only called when a cycle is actually reported, so the (allocating)
     /// path rendering and generic formatting stay off the common resolution path.
-    pub(crate) fn describe(
-        types: &Types,
-        id: &NamedTypeId,
-        generics: &[(Generic, DataType)],
-    ) -> Self {
-        match types.types.get(id).and_then(|ndt| ndt.as_ref()) {
+    pub(crate) fn describe(types: &Types, id: &NamedId, generics: &[(Generic, DataType)]) -> Self {
+        match types.types.get(id).and_then(|slot| slot.ndt()) {
             Some(ndt) => Self::new(types, ndt, generics),
             // The entry can only disappear if the definition is being rebuilt
             // after a panic; fall back to the identity itself.
-            None => Self::new_inner(types, id.static_path(), generics),
+            None => Self::from_type_path(types, id.display(), generics),
         }
     }
 
@@ -405,125 +409,87 @@ impl From<Reference> for DataType {
     }
 }
 
-/// Identity of a named declaration within a [`Types`](crate::Types) graph.
+/// Unique identifier for a [NamedDataType].
 ///
-/// Two declarations are equal only when they are the same declaration in the
-/// same graph; a copy of the graph keeps the same identities. The identity is
-/// process-local and must not be used as a persistence key or as a stable sort
-/// tiebreaker.
+/// An implementation's identity is the [`TypeId`] of a marker type declared in
+/// its `definition` body, so every `impl Type` is distinct by default. Items
+/// in a function body cannot use the enclosing generics, so every
+/// instantiation of a generic type shares one marker, and therefore one
+/// declaration.
 ///
-/// Identity is the one fact a declaration's producer cannot misstate by
-/// accident, which differs by producer:
-///
-/// `#[derive(Type)]` expands at sites nobody controls - a user's
-/// `macro_rules!` macro can expand the same derive twice, and the two
-/// declarations then share every path-shaped fact: module path, name,
-/// source span, `type_name`. Only a marker the compiler mints per
-/// expansion tells them apart, so a derived declaration is identified by
-/// [`NamedTypeId::nominal`] and its path stays a readable label.
-///
-/// A hand-written implementation is identified by [`NamedTypeId::label`]:
-/// its canonical path, stringified from the tokens as written. Coherence
-/// allows one `impl Type` per concrete type, so a path can only repeat when
-/// a second dependency is deliberately aliased to the same crate name - and
-/// that repeat is exactly how two majors of one dependency become one
-/// declaration without further action.
-#[doc(hidden)]
+/// A keyed declaration opts into a shared identity: every implementation with
+/// the same key is one declaration, regardless of where it was written.
+/// Dynamic types use an Arc pointer.
 #[derive(Clone)]
-pub enum NamedTypeId {
-    /// A declaration known at compile time.
-    Named {
-        /// The declaration's path: used in diagnostics and, when no marker
-        /// was minted, compared as identity.
-        label: &'static str,
-        /// The marker a derive minted for its expansion; when present, it
-        /// is the identity and the path is only a label.
-        nominal: Option<TypeId>,
-    },
-    /// A declaration created at runtime, identified by its `Arc` allocation.
+pub(crate) enum NamedId {
+    /// One id per `impl Type` block.
+    ///
+    /// Equality and hashing only consider `marker`; `label` is for diagnostics.
+    Impl { marker: TypeId, label: &'static str },
+    /// Opt-in shared identity. Every impl with this key is one declaration.
+    Key(&'static str),
+    /// `NamedDataType::new`.
     Dynamic(Arc<()>),
 }
 
-impl NamedTypeId {
-    /// Identity of a hand-written implementation: its canonical path,
-    /// stringified from the tokens as written. Aliasing a second major of
-    /// the same dependency to this path makes both implementations
-    /// register as one declaration.
-    pub const fn label(label: &'static str) -> Self {
-        Self::Named {
-            label,
-            nominal: None,
-        }
-    }
-
-    /// Identity of a derived declaration: its path plus the marker's `TypeId`.
-    pub const fn nominal(label: &'static str, id: TypeId) -> Self {
-        Self::Named {
-            label,
-            nominal: Some(id),
-        }
-    }
-
-    /// Human-readable identity used in diagnostics.
-    pub(crate) const fn label_str(&self) -> &'static str {
-        match self {
-            Self::Named { label, .. } => label,
-            Self::Dynamic(_) => "",
-        }
-    }
-}
-
-impl PartialEq for NamedTypeId {
+impl PartialEq for NamedId {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (
-                NamedTypeId::Named {
-                    label: a_label,
-                    nominal: a,
-                },
-                NamedTypeId::Named {
-                    label: b_label,
-                    nominal: b,
-                },
-            ) => a_label == b_label && a == b,
-            (NamedTypeId::Dynamic(a), NamedTypeId::Dynamic(b)) => Arc::ptr_eq(a, b),
+            (NamedId::Impl { marker: a, .. }, NamedId::Impl { marker: b, .. }) => a == b,
+            (NamedId::Key(a), NamedId::Key(b)) => a == b,
+            (NamedId::Dynamic(a), NamedId::Dynamic(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
 }
-impl Eq for NamedTypeId {}
+impl Eq for NamedId {}
 
-impl NamedTypeId {
+impl NamedId {
+    /// The id and version of a declaration registered through the hidden
+    /// entry points.
+    ///
+    /// Every `impl Type` block passes the `TypeId` of a marker declared in its
+    /// `definition` body and a label for diagnostics. A `key` opts into a
+    /// shared identity, and the marker is then unused. The version decides
+    /// which keyed implementation provides the declaration; an unkeyed one is
+    /// always version `0`.
+    pub(crate) fn declaration(
+        marker: TypeId,
+        label: &'static str,
+        key: Option<(&'static str, u32)>,
+    ) -> (Self, u32) {
+        match key {
+            Some((key, version)) => (Self::Key(key), version),
+            None => (Self::Impl { marker, label }, 0),
+        }
+    }
+
     /// Best-effort path for diagnostics when the name itself is unavailable.
-    pub(crate) fn static_path(&self) -> Cow<'static, str> {
+    pub(crate) fn display(&self) -> Cow<'static, str> {
         match self {
-            NamedTypeId::Named { label, .. } => Cow::Borrowed(label),
-            NamedTypeId::Dynamic(p) => Cow::Owned(format!("d{:p}", Arc::as_ptr(p))),
+            NamedId::Impl { label, .. } => Cow::Borrowed(label),
+            NamedId::Key(key) => Cow::Borrowed(key),
+            NamedId::Dynamic(p) => Cow::Owned(format!("d{:p}", Arc::as_ptr(p))),
         }
     }
 }
 
-impl hash::Hash for NamedTypeId {
+impl hash::Hash for NamedId {
     fn hash<H: hash::Hasher>(&self, state: &mut H) {
         match self {
-            NamedTypeId::Named { label, nominal } => {
-                0u8.hash(state);
-                label.hash(state);
-                nominal.hash(state);
-            }
-            NamedTypeId::Dynamic(p) => {
-                1u8.hash(state);
-                std::ptr::hash(Arc::as_ptr(p), state);
-            }
+            NamedId::Impl { marker, .. } => marker.hash(state),
+            NamedId::Key(key) => key.hash(state),
+            NamedId::Dynamic(p) => std::ptr::hash(Arc::as_ptr(p), state),
         }
     }
 }
 
-impl fmt::Debug for NamedTypeId {
+impl fmt::Debug for NamedId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NamedTypeId::Named { label, .. } => write!(f, "s:{label}"),
-            NamedTypeId::Dynamic(p) => write!(f, "d{:p}", Arc::as_ptr(p)),
+            NamedId::Impl { label, .. } => write!(f, "i:{label}"),
+            NamedId::Key(key) => write!(f, "k:{key}"),
+            NamedId::Dynamic(p) => write!(f, "d{:p}", Arc::as_ptr(p)),
         }
     }
 }

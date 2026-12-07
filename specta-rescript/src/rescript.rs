@@ -282,7 +282,14 @@ fn validate_type_names(types: &Types) -> Result<()> {
             continue;
         }
 
-        let owner = format!("{}::{}", ty.module_path, ty.name);
+        let owner = format!(
+            "{}::{} ({}:{}:{})",
+            ty.module_path,
+            ty.name,
+            ty.location.file(),
+            ty.location.line(),
+            ty.location.column()
+        );
         insert_type_name(&mut names, name.clone(), owner.clone())?;
 
         let Some(DataType::Enum(enumeration)) = &ty.ty else {

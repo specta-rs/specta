@@ -9,6 +9,7 @@ use specta::{
 
 use crate::Error;
 use crate::primitives::{export_type, is_duration_struct, needs_json_value};
+use crate::recursion::Recursion;
 
 /// Swift language exporter.
 #[derive(Clone)]
@@ -223,7 +224,8 @@ impl Swift {
         let formatted_types = format_types(types, &format)?.into_owned();
         let raw_types = &formatted_types;
         let format = specta::Identity;
-        validate_type_names(&exporter, raw_types)?;
+        let recursion = Recursion::new(raw_types);
+        validate_type_names(&exporter, raw_types, &recursion)?;
         validate_member_names(&exporter, raw_types)?;
 
         let mut result = String::new();
@@ -259,9 +261,15 @@ impl Swift {
             result.push_str(&generate_json_value_helper(&exporter));
         }
 
+        // A struct that contains itself stores that property behind the
+        // `SpectaIndirect` property wrapper.
+        if recursion.needs_helper() {
+            result.push_str(INDIRECT_HELPER);
+        }
+
         // Export types
         for ndt in raw_types.iter_sorted() {
-            let exported = export_type(&exporter, Some(&format), raw_types, ndt)?;
+            let exported = export_type(&exporter, Some(&format), raw_types, ndt, &recursion)?;
             if !exported.is_empty() {
                 result.push_str(&exported);
                 result.push_str("\n\n");
@@ -289,8 +297,18 @@ impl Swift {
 /// Swift has no module-level name space in this exporter's single-file output,
 /// so emitting both declarations produces uncompilable source. Detecting the
 /// collision before rendering gives the Rust type names and a useful error.
-fn validate_type_names(exporter: &Swift, types: &Types) -> Result<(), Error> {
+fn validate_type_names(
+    exporter: &Swift,
+    types: &Types,
+    recursion: &Recursion,
+) -> Result<(), Error> {
     let mut names = HashMap::<String, String>::new();
+    if recursion.needs_helper() {
+        names.insert(
+            "SpectaIndirect".into(),
+            "the generated SpectaIndirect helper".into(),
+        );
+    }
 
     for ndt in types.iter_sorted() {
         if !matches!(
@@ -700,6 +718,28 @@ public enum JSONValue: __PROTOCOLS__ {
         }
     }
 }
+
+"#;
+
+const INDIRECT_HELPER: &str = r#"// MARK: - SpectaIndirect Helper
+/// Stores a property out of line, so a struct can contain itself.
+@propertyWrapper
+public enum SpectaIndirect<Value> {
+    indirect case wrapped(Value)
+
+    public init(wrappedValue: Value) {
+        self = .wrapped(wrappedValue)
+    }
+
+    public var wrappedValue: Value {
+        get { switch self { case .wrapped(let value): value } }
+        set { self = .wrapped(newValue) }
+    }
+}
+
+extension SpectaIndirect: Sendable where Value: Sendable {}
+extension SpectaIndirect: Equatable where Value: Equatable {}
+extension SpectaIndirect: Hashable where Value: Hashable {}
 
 "#;
 

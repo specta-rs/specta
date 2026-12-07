@@ -83,6 +83,12 @@ fn references() {
 fn tauri_channel_reference(types: &mut Types, opaque: bool) -> Reference {
     use specta::datatype::NamedDataType;
 
+    let key = if opaque {
+        "opaque_channel"
+    } else {
+        "legacy_channel"
+    };
+
     fn build(types: &mut Types, ndt: &mut NamedDataType, opaque: bool) {
         ndt.name = "TAURI_CHANNEL".into();
         ndt.module_path = "tauri::ipc::channel".into();
@@ -93,12 +99,10 @@ fn tauri_channel_reference(types: &mut Types, opaque: bool) -> Reference {
         });
     }
 
-    NamedDataType::init_with_id(
-        specta::datatype::NamedTypeId::label(if opaque {
-            "opaque_channel"
-        } else {
-            "legacy_channel"
-        }),
+    NamedDataType::init_with_sentinel(
+        TypeId::of::<()>(),
+        key,
+        Some((key, 0)),
         &[],
         &[],
         false,

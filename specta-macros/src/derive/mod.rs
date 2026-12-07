@@ -3,7 +3,7 @@ use r#enum::parse_enum;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use r#struct::{ContainerItems, decode_items, parse_struct};
-use syn::{Data, DeriveInput, GenericParam, parse2};
+use syn::{Data, DeriveInput, GenericParam, Token, parse2, punctuated::Punctuated};
 
 use crate::derive::attr::parse::{AttrExtract, invisible, parse_attrs, unraw_raw_ident};
 
@@ -132,9 +132,6 @@ fn generic_type_and_const_args(
 }
 
 /// The derive's entry point.
-///
-/// `proc_macro`-typed because the declaration's source position, which gives a
-/// type its identity suffix, is only readable through [`proc_macro::Span`].
 pub(crate) fn expand(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     expand_tokens(input.into())
         .unwrap_or_else(|err| err.into_compile_error())
@@ -158,7 +155,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // We pass all the attributes at the start and when decoding them pop them off the list.
     // This means at the end we can check for any that weren't consumed and throw an error.
     let raw_attrs = attrs; // Preserve raw attrs before parse_attrs shadows the variable
-
+    let allow_deprecated = allows_deprecated(&parsed).then(|| quote!(#[allow(deprecated)]));
     let (attrs, container_attrs) = {
         let mut attrs = parse_attrs(attrs)?;
         let container_attrs = ContainerAttr::from_attrs(&mut attrs)?;
@@ -216,6 +213,31 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
 
         (crate_ref, names, ident, name)
     };
+    // A declaration is identified by the `TypeId` of a marker declared inside
+    // `fn definition`, unless it opts into a shared key. The marker is an item
+    // in the function body, so a generic type has one marker for all of its
+    // instantiations and each macro expansion has its own.
+    //
+    // The identity is passed as the leading `marker, label, key` arguments of
+    // the registration entry points.
+    let identity_item = quote! {
+        #[allow(dead_code, non_camel_case_types)]
+        struct __SpectaMarker;
+    };
+    let key = match &container_attrs.identity {
+        Some(identity) => {
+            let key = &identity.key;
+            let version = identity.version;
+            quote!(::core::option::Option::Some((#key, #version)))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+    let identity = quote! {
+        ::core::any::TypeId::of::<__SpectaMarker>(),
+        concat!(module_path!(), "::", stringify!(#raw_ident)),
+        #key
+    };
+
     let dt = &names.dt;
     let types = &names.types;
     let ty_trait = &names.ty;
@@ -683,7 +705,8 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
 
             quote! {
                 #[doc(hidden)]
-                #[allow(unsafe_code, non_snake_case)]
+                #[allow(non_snake_case)]
+                #allow_deprecated
                 #[#crate_ref::collect::internal::small_ctor::ctor]
                 unsafe fn #export_fn_name() {
                     #crate_ref::collect::internal::register::<#ident<#(#generic_params),*>>();
@@ -823,22 +846,10 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             (build_fn.clone(), build_fn.clone())
         };
 
-        // The path is only a label: `module_path!()` does not distinguish
-        // declarations in separate function or block scopes, so it cannot
-        // identify one. The marker below `definition` does, and is passed
-        // straight through as an argument rather than materialised into a
-        // `static`.
-        let label = quote!(concat!(module_path!(), "::", stringify!(#raw_ident),));
-
-        let nominal_key = quote!(#dt::NamedTypeId::nominal(
-            #label,
-            ::std::any::TypeId::of::<__SpectaNominalType>(),
-        ));
-
         // A container that resolved no generic parameter leaves the substitution
         // bookkeeping in `definition` dead: nothing is resolved into the enclosing
         // scope and the cursor cannot move. Without a const parameter and without
-        // inlining, that case also fixes every `init_with_id` argument, so it
+        // inlining, that case also fixes every `init_with_sentinel` argument, so it
         // collapses to one `define_named` call; the branches below cover the two
         // remaining shapes.
         let definition = {
@@ -847,7 +858,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                 let deprecated_arg = deprecated_arg();
                 quote! {
                     types.define_named(
-                        #nominal_key,
+                        #identity,
                         #name,
                         module_path!(),
                         #docs,
@@ -882,8 +893,8 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     (!container_attrs.inline).then(|| quote!(ndt.ty = Some(#build_fn(types));));
 
                 quote! {
-                    #dt::NamedDataType::init_with_id(
-                        #nominal_key,
+                    #dt::NamedDataType::init_with_sentinel(
+                        #identity,
                         &[],
                         &[],
                         #has_const_param,
@@ -923,7 +934,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                             let __declaration_generics = #generics_value;
 
                             types.define_instantiation_params_owned(
-                                #nominal_key,
+                                #identity,
                                 #name,
                                 module_path!(),
                                 __declaration_generics,
@@ -980,7 +991,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                             #deprecated_static
 
                             types.define_instantiation_params(
-                                #nominal_key,
+                                #identity,
                                 #name,
                                 module_path!(),
                                 #generics,
@@ -1021,6 +1032,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     let emitted = {
         quote! {
             #[automatically_derived]
+            #allow_deprecated
             impl #bounds #crate_ref::Type for #ident #type_args #where_bound {
                 // The aliases are imported into the body, so this signature — which
                 // is checked against the trait's — keeps the real paths.
@@ -1028,11 +1040,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     #cow_import
                     #imports
 
-                    // Identity must be nominal: a `macro_rules!` macro can expand two
-                    // declarations with the same name, module path and source span.
-                    #[allow(non_camel_case_types)]
-                    struct __SpectaNominalType;
-
+                    #identity_item
                     #build_placeholders
 
                     #build_fns
@@ -1045,6 +1053,39 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         }
     };
     Ok(emitted)
+}
+
+/// Whether the derived items allow `deprecated`, which the user cannot do for
+/// them. Like serde's derive, that is when the container, one of its variants
+/// or one of its fields is `#[deprecated]` or allows `deprecated` (with
+/// `allow` or `expect`), so a deprecated path the user names elsewhere (e.g.
+/// `#[specta(type = ...)]`) still warns.
+fn allows_deprecated(input: &DeriveInput) -> bool {
+    fn fields(fields: &syn::Fields) -> impl Iterator<Item = &syn::Attribute> {
+        fields.iter().flat_map(|field| &field.attrs)
+    }
+    let members: Vec<&syn::Attribute> = match &input.data {
+        Data::Struct(data) => fields(&data.fields).collect(),
+        Data::Enum(data) => data
+            .variants
+            .iter()
+            .flat_map(|variant| variant.attrs.iter().chain(fields(&variant.fields)))
+            .collect(),
+        Data::Union(data) => data
+            .fields
+            .named
+            .iter()
+            .flat_map(|field| &field.attrs)
+            .collect(),
+    };
+
+    input.attrs.iter().chain(members).any(|attr| {
+        attr.path().is_ident("deprecated")
+            || (attr.path().is_ident("allow") || attr.path().is_ident("expect"))
+                && attr
+                    .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+                    .is_ok_and(|lints| lints.iter().any(|lint| lint.path().is_ident("deprecated")))
+    })
 }
 
 /// Declares a placeholder type for each of `params` that resolves to a

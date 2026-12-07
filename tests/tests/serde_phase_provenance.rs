@@ -123,3 +123,70 @@ fn generated_phase_bodies_are_updated_by_identity() {
         Some("right")
     );
 }
+
+#[derive(Type, Serialize, serde::Deserialize)]
+#[specta(collect = false)]
+struct SplitBySkip {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<String>,
+}
+
+// `PhasesFormat::map_type` returns a split declaration's wrapper body as is,
+// whether it's handed the body from the graph or an equal copy of it.
+#[test]
+fn map_type_keeps_registered_phase_wrappers() {
+    let mut types = Types::default();
+    let DataType::Reference(Reference::Named(reference)) = SplitBySkip::definition(&mut types)
+    else {
+        panic!("expected a named reference");
+    };
+    let mapped = specta_serde::PhasesFormat
+        .map_types(&types)
+        .expect("the struct should format");
+    let wrapper = mapped
+        .get(&reference)
+        .and_then(|ndt| ndt.ty.as_ref())
+        .expect("the split declaration keeps a body");
+    assert!(
+        matches!(wrapper, DataType::Enum(_)),
+        "the declaration should be split: {wrapper:?}"
+    );
+
+    for dt in [wrapper, &wrapper.clone()] {
+        let result = specta_serde::PhasesFormat
+            .map_type(&mapped, dt)
+            .expect("the wrapper should map");
+        assert_eq!(result.as_ref(), wrapper);
+    }
+}
+
+#[derive(Type, Serialize, serde::Deserialize)]
+#[specta(collect = false)]
+#[serde(rename_all = "camelCase")]
+struct SharedRenamed {
+    some_value: String,
+}
+
+// Mapping this formatted body again strips its rename attributes, so
+// `map_type` only returns it unchanged by recognising it as a declaration,
+// which for a copy means comparing it with every body.
+#[test]
+fn map_type_keeps_copies_of_registered_bodies() {
+    let mut types = Types::default();
+    let DataType::Reference(Reference::Named(reference)) = SharedRenamed::definition(&mut types)
+    else {
+        panic!("expected a named reference");
+    };
+    let mapped = specta_serde::PhasesFormat
+        .map_types(&types)
+        .expect("the struct should format");
+    let body = mapped
+        .get(&reference)
+        .and_then(|ndt| ndt.ty.clone())
+        .expect("the declaration keeps a body");
+
+    let result = specta_serde::PhasesFormat
+        .map_type(&mapped, &body)
+        .expect("the body should map");
+    assert_eq!(result.as_ref(), &body);
+}
