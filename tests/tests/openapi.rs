@@ -1651,8 +1651,8 @@ fn duplicate_responses_are_rejected() {
     let error = OpenApi::default()
         .operation(
             Operation::get("/duplicate")
-                .response::<bool>(200, "First")
-                .response::<u32>(200, "Second"),
+                .response::<bool>(200, "Success")
+                .response::<u32>(200, "Success"),
         )
         .export_document(&Types::default(), specta::Identity)
         .expect_err("a duplicate status and media type must not be overwritten");
@@ -1660,5 +1660,26 @@ fn duplicate_responses_are_rejected() {
     assert!(matches!(
         error,
         specta_openapi::Error::DuplicateResponse { status: 200, .. }
+    ));
+}
+
+/// OpenAPI gives each status one description, so a second, different one must
+/// not be dropped silently.
+/// https://github.com/specta-rs/specta/pull/645#discussion_r4711252533
+#[test]
+fn conflicting_response_descriptions_are_rejected() {
+    let error = OpenApi::default()
+        .operation(
+            Operation::get("/conflict")
+                .response::<bool>(200, "First")
+                .response_as::<String>(200, "Second", "text/plain"),
+        )
+        .export_document(&Types::default(), specta::Identity)
+        .expect_err("a second description for one status must not be dropped");
+
+    assert!(matches!(
+        error,
+        specta_openapi::Error::ConflictingResponseDescription { status: 200, ref first, ref second, .. }
+            if first == "First" && second == "Second"
     ));
 }

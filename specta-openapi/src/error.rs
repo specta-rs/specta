@@ -62,6 +62,22 @@ pub enum Error {
         path: String,
     },
 
+    /// Two responses with the same status have different descriptions.
+    ///
+    /// OpenAPI gives each status a single description, so one of them would
+    /// otherwise be dropped.
+    #[error("operation {path:?} describes response {status} as both {first:?} and {second:?}")]
+    ConflictingResponseDescription {
+        /// Templated path.
+        path: String,
+        /// HTTP status code.
+        status: u16,
+        /// Description of the first response with this status.
+        first: String,
+        /// Description of the later response with this status.
+        second: String,
+    },
+
     /// Two responses describe the same status and content type.
     #[error(
         "operation {path:?} declares response {status} with content type {content_type:?} twice"

@@ -67,6 +67,16 @@ fn lower(operation: &Operation, resolved: &Resolved) -> Result<Value, Error> {
         let object = entry
             .as_object_mut()
             .ok_or(Error::UnresolvedOperationTypes)?;
+        if let Some(first) = object.get("description").and_then(Value::as_str)
+            && first != response.description
+        {
+            return Err(Error::ConflictingResponseDescription {
+                path: operation.path.to_string(),
+                status: response.status,
+                first: first.to_string(),
+                second: response.description.to_string(),
+            });
+        }
 
         let Some(body) = &response.body else {
             continue;
