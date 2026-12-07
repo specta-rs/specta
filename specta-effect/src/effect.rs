@@ -522,9 +522,13 @@ fn map_datatype_format<'a>(
         return Ok(Cow::Borrowed(dt));
     };
 
+    // As in `Types::format`: a changed owned result is the format's complete
+    // rendering of the node, so its children are not formatted again. A
+    // borrowed or equal owned result leaves the node unchanged, so its children
+    // are formatted in turn.
     match format.map_type(types, dt) {
-        Ok(Cow::Owned(dt)) => Ok(Cow::Owned(dt)),
-        Ok(Cow::Borrowed(dt)) => Ok(Cow::Owned(map_datatype_format_children(
+        Ok(Cow::Owned(mapped)) if mapped != *dt => Ok(Cow::Owned(mapped)),
+        Ok(_) => Ok(Cow::Owned(map_datatype_format_children(
             Some(format),
             types,
             dt.clone(),
