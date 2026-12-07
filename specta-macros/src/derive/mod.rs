@@ -94,6 +94,20 @@ impl Names {
 /// never depended on `specta-serde` silently lost every `rename`/`rename_all`/`untagged`
 /// attribute. Interpretation stays in `specta-serde`. See
 /// https://github.com/specta-rs/specta/issues/590.
+/// The attributes to lower, with the ones `#[specta(..)]` owns removed.
+fn retained_attrs<'a>(
+    raw_attrs: &'a [syn::Attribute],
+    skip_attrs: &'a [String],
+) -> impl Iterator<Item = &'a syn::Attribute> {
+    raw_attrs.iter().filter(move |attr| {
+        !attr
+            .path()
+            .segments
+            .last()
+            .is_some_and(|segment| skip_attrs.iter().any(|skip| segment.ident == skip.as_str()))
+    })
+}
+
 pub(crate) fn build_runtime_attributes(
     names: &Names,
     scope: Scope,
@@ -102,13 +116,7 @@ pub(crate) fn build_runtime_attributes(
     skip_attrs: &[String],
     generics: Option<GenericsContext<'_>>,
 ) -> syn::Result<Option<TokenStream>> {
-    let raw_attrs = raw_attrs.iter().filter(|attr| {
-        !attr
-            .path()
-            .segments
-            .last()
-            .is_some_and(|segment| skip_attrs.iter().any(|skip| segment.ident == skip.as_str()))
-    });
+    let raw_attrs = retained_attrs(raw_attrs, skip_attrs);
     serde::lower_runtime_attributes(&names.ty, scope, target, raw_attrs, generics)
 }
 
@@ -340,14 +348,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         serde::lower_declaration_attributes(
             &names.ty,
             AttributeTarget::Statements(quote!(attributes)),
-            raw_attrs.iter().filter(|attr| {
-                !attr.path().segments.last().is_some_and(|segment| {
-                    container_attrs
-                        .skip_attrs
-                        .iter()
-                        .any(|skip| segment.ident == skip.as_str())
-                })
-            }),
+            retained_attrs(raw_attrs, &container_attrs.skip_attrs),
         )?
     } else {
         None
