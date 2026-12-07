@@ -40,6 +40,20 @@ jobs:
           # so fail there instead of skipping; macOS's default Xcode is older.
           SPECTA_REQUIRE_SWIFT: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
         run: cargo test --all-features
+      # The examples' `check()` assertions only run when the binary does, so
+      # execute each one instead of only compiling it.
+      - name: Run the README examples
+        shell: bash
+        run: |
+          for example in collect multi_language typescript; do
+            cargo run -p example-readme --bin "$example"
+          done
+          # `effect` writes `schemas.ts`, so run it from a scratch directory so
+          # the generated file never enters the checkout.
+          (
+            cd "$RUNNER_TEMP"
+            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p example-readme --bin effect
+          )
       - name: Build without default features
         run: cargo build --all --no-default-features
       - name: Check every third-party feature in isolation
