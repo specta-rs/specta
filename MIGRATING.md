@@ -50,10 +50,8 @@ Some features also moved to a newer version of their crate, so upgrade that crat
 | `Types::into_sorted_iter`, `Types::into_unsorted_iter` | `Types::iter_sorted`, `Types::iter_unsorted` | after rc.28 |
 | `Attributes::get_named`, `Attributes::get_named_as` | `Attributes::get`, `Attributes::get_as` | after rc.28 |
 | `datatype::GenericReference` | `datatype::Generic` | after rc.28 |
-| `specta::format_types`, `specta::Identity` | `Types::format`, with `specta_serde::Format` for output | after rc.28 |
-| `UnresolvedGeneric`, `is_unresolved_generic`, `named_datatype` | removed | after rc.28 |
 
-A custom exporter formats the graph with `Types::format` and then renders the result; the per-format helpers above are gone.
+A custom exporter formats the graph with `Types::format` and then renders the result, passing `specta_serde::Format` for output.
 
 ## Derive attributes
 
