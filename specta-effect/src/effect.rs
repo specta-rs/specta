@@ -467,8 +467,6 @@ impl Effect {
     }
 }
 
-/// Formats the graph through the shared [`Types::format`] traversal, so the
-/// formatter runs exactly once per node before rendering.
 fn contains_generic_reference(dt: &DataType) -> bool {
     match dt {
         DataType::Primitive(_) => false,
