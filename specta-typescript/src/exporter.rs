@@ -988,10 +988,7 @@ impl Deref for BrandedTypeExporter<'_> {
 impl BrandedTypeExporter<'_> {
     /// [primitives::inline]
     pub fn inline(&self, dt: &DataType) -> Result<String, Error> {
-        let mapped = branded::lowered(
-            self.types,
-            map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?,
-        );
+        let mapped = map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?;
         primitives::inline(self, self.types, &mapped)
     }
 
@@ -999,10 +996,7 @@ impl BrandedTypeExporter<'_> {
     ///
     /// See [`primitives::reference`] for details.
     pub fn reference(&self, dt: &DataType) -> Result<String, Error> {
-        let mapped = branded::lowered(
-            self.types,
-            map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?,
-        );
+        let mapped = map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?;
         primitives::reference(self, self.types, &mapped)
     }
 }
@@ -1058,10 +1052,7 @@ impl FrameworkExporter<'_> {
 
     /// [primitives::inline]
     pub fn inline(&self, dt: &DataType) -> Result<String, Error> {
-        let mapped = branded::lowered(
-            self.types,
-            map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?,
-        );
+        let mapped = map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?;
         primitives::inline(self, self.types, &mapped)
     }
 
@@ -1069,10 +1060,7 @@ impl FrameworkExporter<'_> {
     ///
     /// See [`primitives::reference`] for details.
     pub fn reference(&self, dt: &DataType) -> Result<String, Error> {
-        let mapped = branded::lowered(
-            self.types,
-            map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?,
-        );
+        let mapped = map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?;
         primitives::reference(self, self.types, &mapped)
     }
 
