@@ -1161,7 +1161,7 @@ impl Types {
     ///   [`Format::map_type`].
     /// - [`Format::map_type`] runs once on each root and each named
     ///   declaration body, then once on each structural child that the formatter
-    ///   left [`Cow::Borrowed`](std::borrow::Cow::Borrowed): list elements,
+    ///   left unchanged (an equal result, borrowed or owned): list elements,
     ///   map keys and values, tuple elements, intersections, struct and enum
     ///   fields, inline payloads, and the generic arguments of a named
     ///   reference.
@@ -1179,50 +1179,58 @@ impl Types {
     /// - A named reference is not followed; the referenced declaration's body is
     ///   mapped once by the declaration walk instead of once per use.
     ///
-    /// Exporters that need to render fragments outside a whole graph should
+    ///
+    /// A node the formatter leaves unchanged stays borrowed: only the nodes a
+    /// formatter actually rewrites are cloned, and a graph
+    /// [`Format::map_types`] returned by value is reused instead of being cloned
+    /// again.    /// Exporters that need to render fragments outside a whole graph should
     /// format the graph first and pass the result to their fragment renderer.
     pub fn format(&self, format: &dyn Format) -> Result<Self, FormatError> {
         let mapped = format.map_types(self)?;
         let source = mapped.as_ref();
-        let mut output = source.clone();
 
-        let roots = std::mem::take(&mut output.roots);
-        let mut formatted_roots = Vec::with_capacity(roots.len());
-        for (index, root) in roots.iter().enumerate() {
-            // A root is often the reference produced by register, so name the
-            // declaration it targets instead of only its position.
-            let root_path = match root {
-                DataType::Reference(Reference::Named(reference)) => source
-                    .get(reference)
-                    .map_or(PathRoot::Index(index), PathRoot::Named),
-                _ => PathRoot::Index(index),
-            };
-            let mut path = FormatPath::new(root_path);
-            formatted_roots.push(format_datatype(root, source, format, &mut path)?);
-        }
-        output.roots = formatted_roots;
+        // Format against `source` first, borrowing every node the formatter
+        // leaves alone, and only then move or clone the graph. An unchanged
+        // declaration body is therefore never cloned, and a graph `map_types`
+        // already produced is reused instead of cloned a second time.
+        let roots = source
+            .roots
+            .iter()
+            .enumerate()
+            .map(|(index, root)| {
+                // A root is often the reference produced by register, so name
+                // the declaration it targets instead of only its position.
+                let root_path = match root {
+                    DataType::Reference(Reference::Named(reference)) => source
+                        .get(reference)
+                        .map_or(PathRoot::Index(index), PathRoot::Named),
+                    _ => PathRoot::Index(index),
+                };
+                let mut path = FormatPath::new(root_path);
+                format_datatype(root, source, format, &mut path)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let roots_changed = roots.iter().any(|root| matches!(root, Cow::Owned(_)));
+        let roots =
+            roots_changed.then(|| roots.into_iter().map(Cow::into_owned).collect::<Vec<_>>());
 
         // Hand the formatter each body as it is stored in `source`, the graph
         // `map_type` receives, so a formatter can recognise a declaration body
         // by address instead of comparing it with every declaration.
+        let mut bodies = Vec::new();
         for (reference, ndt) in source.iter_references() {
-            let defaults = ndt
-                .generics
-                .iter()
-                .map(|generic| {
-                    generic
-                        .default
-                        .as_ref()
-                        .map(|default| {
-                            let mut path = FormatPath::new(PathRoot::GenericDefault(
-                                ndt,
-                                generic.name.as_ref(),
-                            ));
-                            format_datatype(default, source, format, &mut path)
-                        })
-                        .transpose()
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut defaults = Vec::new();
+            for (index, generic) in ndt.generics.iter().enumerate() {
+                let Some(default) = generic.default.as_ref() else {
+                    continue;
+                };
+                let mut path =
+                    FormatPath::new(PathRoot::GenericDefault(ndt, generic.name.as_ref()));
+                if let Cow::Owned(default) = format_datatype(default, source, format, &mut path)? {
+                    defaults.push((index, default));
+                }
+            }
+
             let ty = ndt
                 .ty
                 .as_ref()
@@ -1232,23 +1240,36 @@ impl Types {
                 })
                 .transpose()?;
 
+            // Only replace what formatting actually changed; most declarations
+            // are left alone, and rebinding their generics would unbind them.
+            let ty = match ty {
+                Some(Cow::Owned(ty)) => Some(ty),
+                Some(Cow::Borrowed(_)) | None => None,
+            };
+            if !defaults.is_empty() || ty.is_some() {
+                bodies.push((reference, ty, defaults));
+            }
+        }
+
+        let mut output = match mapped {
+            Cow::Owned(types) => types,
+            Cow::Borrowed(types) => types.clone(),
+        };
+        if let Some(roots) = roots {
+            output.roots = roots;
+        }
+        for (reference, ty, defaults) in bodies {
             let Some(target) = output.get_mut(&reference) else {
                 continue;
             };
-            // Only unbind borrowed generics when formatting actually changed a
-            // default; most declarations have none.
-            let defaults_changed = defaults
-                .iter()
-                .zip(ndt.generics.iter())
-                .any(|(default, generic)| default.as_ref() != generic.default.as_ref());
-            if defaults_changed {
-                for (generic, default) in target.generics.to_mut().iter_mut().zip(defaults) {
-                    if default.is_some() {
-                        generic.default = default;
-                    }
+            for (index, default) in defaults {
+                if let Some(generic) = target.generics.to_mut().get_mut(index) {
+                    generic.default = Some(default);
                 }
             }
-            target.ty = ty;
+            if let Some(ty) = ty {
+                target.ty = Some(ty);
+            }
         }
 
         Ok(output)
@@ -1493,168 +1514,245 @@ impl Types {
 /// See [`Types::format`] for the contract. Named references are not followed:
 /// their declaration body is mapped by the declaration walk.
 ///
-/// `dt` is the node as it was given: it supplies both the children and the path
-/// segments, while `node` holds the clone being rebuilt, so a path segment can
-/// borrow its name for as long as the walk.
+/// `dt` is the node as it was given: it supplies the children and the path
+/// segments. `node` is what the formatter returned for it, or `dt` itself when
+/// the formatter left it unchanged. Only a child that actually changes unfreezes
+/// it, so a format that leaves a subtree alone never clones it.
 fn format_datatype<'a>(
     dt: &'a DataType,
     types: &Types,
     format: &dyn Format,
     path: &mut FormatPath<'a>,
-) -> Result<DataType, FormatError> {
+) -> Result<Cow<'a, DataType>, FormatError> {
     if matches!(dt, DataType::Generic(_)) {
-        return Ok(dt.clone());
+        return Ok(Cow::Borrowed(dt));
     }
 
-    let mut node = match format.map_type(types, dt) {
+    let node = match format.map_type(types, dt) {
         // A node that differs from its input is the formatter's result; it owns
         // the subtree inside it, so the result is not formatted a second time.
         // A borrowed replacement counts here too, not only an owned one.
-        Ok(std::borrow::Cow::Owned(node)) if node != *dt => return Ok(node),
-        Ok(std::borrow::Cow::Borrowed(node)) if !std::ptr::eq(node, dt) && *node != *dt => {
-            return Ok(node.clone());
+        Ok(Cow::Owned(node)) if node != *dt => return Ok(Cow::Owned(node)),
+        Ok(Cow::Borrowed(node)) if !std::ptr::eq(node, dt) && *node != *dt => {
+            return Ok(Cow::Owned(node.clone()));
         }
         // The formatter left the node unchanged (borrowed the input, or returned
         // an equal clone), so descend into its children and rebuild only the
         // parts that a child formatter rewrites.
-        Ok(std::borrow::Cow::Owned(node)) => node,
-        Ok(std::borrow::Cow::Borrowed(_)) => dt.clone(),
+        Ok(Cow::Owned(node)) => Cow::Owned(node),
+        Ok(Cow::Borrowed(_)) => Cow::Borrowed(dt),
         // The path is only complete while the recursion is unwinding, so a
         // failure is annotated here rather than at the top of the walk.
         Err(err) => return Err(crate::format::with_context(path.join(), err)),
     };
 
-    match &mut node {
+    format_children(dt, node, types, format, path)
+}
+
+/// Formats the children of `dt` into `node`, unfreezing it only if one changes.
+fn format_children<'a>(
+    dt: &'a DataType,
+    mut node: Cow<'a, DataType>,
+    types: &Types,
+    format: &dyn Format,
+    path: &mut FormatPath<'a>,
+) -> Result<Cow<'a, DataType>, FormatError> {
+    match dt {
         DataType::Primitive(_) | DataType::Generic(_) => {}
-        DataType::List(list) => {
-            if let DataType::List(original) = dt {
-                *list.ty = path.with(Segment::Static("<list_item>"), |path| {
-                    format_datatype(&original.ty, types, format, path)
-                })?;
+        DataType::List(original) => {
+            let ty = path.with(Segment::Static("<list_item>"), |path| {
+                format_datatype(&original.ty, types, format, path)
+            })?;
+            if let Cow::Owned(ty) = ty
+                && let DataType::List(list) = node.to_mut()
+            {
+                *list.ty = ty;
             }
         }
-        DataType::Map(map) => {
-            if let DataType::Map(original) = dt {
-                let key = path.with(Segment::Static("<map_key>"), |path| {
-                    format_datatype(original.key_ty(), types, format, path)
-                })?;
-                let value = path.with(Segment::Static("<map_value>"), |path| {
-                    format_datatype(original.value_ty(), types, format, path)
-                })?;
-                map.set_key_ty(key);
-                map.set_value_ty(value);
+        DataType::Map(original) => {
+            let key = path.with(Segment::Static("<map_key>"), |path| {
+                format_datatype(original.key_ty(), types, format, path)
+            })?;
+            let value = path.with(Segment::Static("<map_value>"), |path| {
+                format_datatype(original.value_ty(), types, format, path)
+            })?;
+            if matches!((&key, &value), (Cow::Borrowed(_), Cow::Borrowed(_))) {
+                return Ok(node);
+            }
+            if let DataType::Map(map) = node.to_mut() {
+                map.set_key_ty(key.into_owned());
+                map.set_value_ty(value.into_owned());
             }
         }
-        DataType::Nullable(inner) => {
-            if let DataType::Nullable(original) = dt {
-                **inner = format_datatype(original, types, format, path)?;
+        DataType::Nullable(original) => {
+            let inner = format_datatype(original, types, format, path)?;
+            if let Cow::Owned(inner) = inner
+                && let DataType::Nullable(slot) = node.to_mut()
+            {
+                **slot = inner;
             }
         }
-        DataType::Tuple(tuple) => {
-            if let DataType::Tuple(original) = dt {
-                for (index, (element, original)) in tuple
-                    .elements
-                    .iter_mut()
-                    .zip(&original.elements)
-                    .enumerate()
-                {
-                    *element = path.with(Segment::Index(index), |path| {
-                        format_datatype(original, types, format, path)
-                    })?;
+        DataType::Tuple(original) => {
+            let mut changes = Vec::new();
+            for (index, element) in original.elements.iter().enumerate() {
+                if let Cow::Owned(element) = path.with(Segment::Index(index), |path| {
+                    format_datatype(element, types, format, path)
+                })? {
+                    changes.push((index, element));
                 }
             }
-        }
-        DataType::Intersection(parts) => {
-            if let DataType::Intersection(original) = dt {
-                for (part, original) in parts.iter_mut().zip(original) {
-                    *part = format_datatype(original, types, format, path)?;
-                }
-            }
-        }
-        DataType::Struct(data) => {
-            if let DataType::Struct(original) = dt {
-                format_fields(&original.fields, &mut data.fields, types, format, path)?;
-            }
-        }
-        DataType::Enum(data) => {
-            if let DataType::Enum(original) = dt {
-                for (original, (_, variant)) in original.variants.iter().zip(&mut data.variants) {
-                    let (name, original_variant) = original;
-                    path.with(Segment::Name(name.as_ref()), |path| {
-                        format_fields(
-                            &original_variant.fields,
-                            &mut variant.fields,
-                            types,
-                            format,
-                            path,
-                        )
-                    })?;
-                }
-            }
-        }
-        DataType::Reference(Reference::Named(reference)) => {
-            if let DataType::Reference(Reference::Named(original)) = dt {
-                match (&mut reference.inner, &original.inner) {
-                    (
-                        NamedReferenceType::Inline { dt },
-                        NamedReferenceType::Inline { dt: original },
-                    ) => {
-                        **dt = format_datatype(original, types, format, path)?;
+            if !changes.is_empty()
+                && let DataType::Tuple(tuple) = node.to_mut()
+            {
+                for (index, element) in changes {
+                    if let Some(slot) = tuple.elements.get_mut(index) {
+                        *slot = element;
                     }
-                    (
-                        NamedReferenceType::Reference { generics },
-                        NamedReferenceType::Reference { generics: original },
-                    ) => {
-                        for ((_, ty), (_, original)) in generics.iter_mut().zip(original) {
-                            *ty = format_datatype(original, types, format, path)?;
+                }
+            }
+        }
+        DataType::Intersection(original) => {
+            let mut changes = Vec::new();
+            for (index, part) in original.iter().enumerate() {
+                if let Cow::Owned(part) = format_datatype(part, types, format, path)? {
+                    changes.push((index, part));
+                }
+            }
+            if !changes.is_empty()
+                && let DataType::Intersection(parts) = node.to_mut()
+            {
+                for (index, part) in changes {
+                    if let Some(slot) = parts.get_mut(index) {
+                        *slot = part;
+                    }
+                }
+            }
+        }
+        DataType::Struct(original) => {
+            let changes = format_fields(&original.fields, types, format, path)?;
+            if !changes.is_empty()
+                && let DataType::Struct(strct) = node.to_mut()
+            {
+                apply_field_changes(&mut strct.fields, changes);
+            }
+        }
+        DataType::Enum(original) => {
+            let mut changes = Vec::new();
+            for (index, (name, variant)) in original.variants.iter().enumerate() {
+                let fields = path.with(Segment::Name(name.as_ref()), |path| {
+                    format_fields(&variant.fields, types, format, path)
+                })?;
+                if !fields.is_empty() {
+                    changes.push((index, fields));
+                }
+            }
+            if !changes.is_empty()
+                && let DataType::Enum(enm) = node.to_mut()
+            {
+                for (index, fields) in changes {
+                    if let Some((_, variant)) = enm.variants.get_mut(index) {
+                        apply_field_changes(&mut variant.fields, fields);
+                    }
+                }
+            }
+        }
+        DataType::Reference(Reference::Named(original)) => match &original.inner {
+            NamedReferenceType::Inline { dt: original } => {
+                let inline = format_datatype(original, types, format, path)?;
+                if let Cow::Owned(inline) = inline
+                    && let DataType::Reference(Reference::Named(reference)) = node.to_mut()
+                    && let NamedReferenceType::Inline { dt } = &mut reference.inner
+                {
+                    **dt = inline;
+                }
+            }
+            NamedReferenceType::Reference { generics: original } => {
+                let mut changes = Vec::new();
+                for (index, (_, ty)) in original.iter().enumerate() {
+                    if let Cow::Owned(ty) = format_datatype(ty, types, format, path)? {
+                        changes.push((index, ty));
+                    }
+                }
+                if !changes.is_empty()
+                    && let DataType::Reference(Reference::Named(reference)) = node.to_mut()
+                    && let NamedReferenceType::Reference { generics } = &mut reference.inner
+                {
+                    for (index, ty) in changes {
+                        if let Some((_, slot)) = generics.get_mut(index) {
+                            *slot = ty;
                         }
                     }
-                    _ => {}
                 }
             }
-        }
+            NamedReferenceType::Recursive(_) => {}
+        },
         DataType::Reference(Reference::Opaque(_)) => {}
     }
 
     Ok(node)
 }
 
-/// Formats `fields` in place, reading names and children from `original`.
+/// Formats every field type in `fields`, returning the changed ones by index.
+///
+/// An empty result means the formatter left all of them unchanged, so the caller
+/// can keep borrowing the node instead of cloning it.
 fn format_fields<'a>(
-    original: &'a Fields,
-    fields: &mut Fields,
+    fields: &'a Fields,
     types: &Types,
     format: &dyn Format,
     path: &mut FormatPath<'a>,
-) -> Result<(), FormatError> {
-    match (original, fields) {
-        (Fields::Unit, _) => {}
-        (Fields::Unnamed(original), Fields::Unnamed(fields)) => {
-            for (index, (original, field)) in
-                original.fields.iter().zip(&mut fields.fields).enumerate()
-            {
-                if let (Some(original), Some(ty)) = (original.ty.as_ref(), field.ty.as_mut()) {
-                    *ty = path.with(Segment::Index(index), |path| {
-                        format_datatype(original, types, format, path)
-                    })?;
+) -> Result<Vec<(usize, DataType)>, FormatError> {
+    let mut changes = Vec::new();
+    match fields {
+        Fields::Unit => {}
+        Fields::Unnamed(fields) => {
+            for (index, field) in fields.fields.iter().enumerate() {
+                let Some(ty) = field.ty.as_ref() else {
+                    continue;
+                };
+                if let Cow::Owned(ty) = path.with(Segment::Index(index), |path| {
+                    format_datatype(ty, types, format, path)
+                })? {
+                    changes.push((index, ty));
                 }
             }
         }
-        (Fields::Named(original), Fields::Named(fields)) => {
-            for (original, (_, field)) in original.fields.iter().zip(&mut fields.fields) {
-                let (name, original) = original;
-                if let (Some(original), Some(ty)) = (original.ty.as_ref(), field.ty.as_mut()) {
-                    *ty = path.with(Segment::Name(name.as_ref()), |path| {
-                        format_datatype(original, types, format, path)
-                    })?;
+        Fields::Named(fields) => {
+            for (index, (name, field)) in fields.fields.iter().enumerate() {
+                let Some(ty) = field.ty.as_ref() else {
+                    continue;
+                };
+                if let Cow::Owned(ty) = path.with(Segment::Name(name.as_ref()), |path| {
+                    format_datatype(ty, types, format, path)
+                })? {
+                    changes.push((index, ty));
                 }
             }
         }
-        _ => {}
     }
-    Ok(())
+    Ok(changes)
 }
 
+/// Writes the field types [`format_fields`] changed into `fields`.
+fn apply_field_changes(fields: &mut Fields, changes: Vec<(usize, DataType)>) {
+    match fields {
+        Fields::Unit => {}
+        Fields::Unnamed(fields) => {
+            for (index, ty) in changes {
+                if let Some(field) = fields.fields.get_mut(index) {
+                    field.ty = Some(ty);
+                }
+            }
+        }
+        Fields::Named(fields) => {
+            for (index, ty) in changes {
+                if let Some((_, field)) = fields.fields.get_mut(index) {
+                    field.ty = Some(ty);
+                }
+            }
+        }
+    }
+}
 /// The declaration a formatted datatype belongs to, for error messages.
 enum PathRoot<'a> {
     /// A named declaration's body, joined as `module::Type`.
