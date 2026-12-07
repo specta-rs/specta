@@ -42,12 +42,26 @@ Some features also moved to a newer version of their crate, so upgrade that crat
 | `#[specta(export = false)]` | `#[specta(collect = false)]` | rc.23 |
 | the `Language` trait's `export` | the exporter's own `export` and `export_to` | rc.23 |
 | `#[specta::specta]` and `specta::function` | removed; Tauri Specta types commands from Tauri's own metadata | after rc.28 |
+| `NamedDataType::new(name, &mut types, \|types, ndt\| ..)` | `NamedDataType::new(name)`, then `Types::declare(ndt)`; a recursive type declares first and fills in through `Types::get_mut` | after rc.28 |
+| `NamedDataType::reference(generics)` | `NamedReference::reference(generics)` | after rc.28 |
+| `NamedDataType` implementing `PartialEq` and `Eq` | removed; a declaration's identity is its `NamedReference` | after rc.28 |
+| `Types::iter_mut` | `Types::for_each_named_mut` | after rc.28 |
+| `Types::len` | `Types::named_len`; `is_empty()` is `named_len() == 0`, and `has_roots()` is new | after rc.28 |
+| `Types::into_sorted_iter`, `Types::into_unsorted_iter` | `Types::iter_sorted`, `Types::iter_unsorted` | after rc.28 |
+| `Attributes::get_named`, `Attributes::get_named_as` | `Attributes::get`, `Attributes::get_as` | after rc.28 |
+| `datatype::GenericReference` | `datatype::Generic` | after rc.28 |
+| `specta::format_types`, `specta::Identity` | `Types::format`, with `specta_serde::Format` for output | after rc.28 |
+| `UnresolvedGeneric`, `is_unresolved_generic`, `named_datatype` | removed | after rc.28 |
+
+A custom exporter formats the graph with `Types::format` and then renders the result; the per-format helpers above are gone.
 
 ## Derive attributes
 
 Serde attributes describe the wire shape now, so the `#[specta(...)]` forms of `rename`, `rename_all`, `tag`, `content`, `untagged`, `flatten`, `skip_serializing`, `skip_deserializing`, and `skip_serializing_if` became errors in rc.23. Each error names its `#[serde(...)]` replacement.
 
 The same release stopped registering `serde` as a helper attribute of `Type`, so a `#[serde(...)]` attribute needs a serde derive on its type. Without one, the compiler reports "cannot find attribute `serde` in this scope".
+
+`#[repr(transparent)]` no longer implies a transparent representation. Write `#[serde(transparent)]` for the serde representation, or `#[specta(transparent)]` to mark it for Specta alone, as before.
 
 ## TypeScript exporter
 
@@ -65,6 +79,9 @@ Regenerate and commit bindings in the same change as the upgrade, because the ou
 - `serde_json::Value` exports as `Value` instead of `JsonValue`, since rc.23.
 - `f32` and `f64` export as `number | null`, since rc.25, because serde_json writes `NaN` and the infinities as `null`. Mark a field you know is finite with `#[specta(type = specta_typescript::Number)]` to keep `number`.
 - The file header changed in rc.23, and objects now print one field per line.
+- Under the unified `specta_serde::Format`, an `Option` field is optional: `x: T | null` becomes `x?: T | null` and drops out of a JSON Schema's `required`. When every field must be required, such as in LLM structured outputs, export with `specta_serde::PhasesFormat` and use the `_Serialize` definition, after rc.28.
+- `specta_typescript::branded!` types are inline declarations: TypeScript output is unchanged, and other exporters render their payload instead of rejecting the type, after rc.28.
+- An overridden type (`#[specta(type = ..)]`) with a per-phase container rename now splits under `PhasesFormat` like a plain struct, after rc.28.
 
 ## Tauri apps
 
