@@ -23,6 +23,7 @@ mod effect;
 mod errors;
 mod format_consistency;
 mod format_contract;
+mod format_fragments;
 mod go;
 mod java;
 mod jsdoc;

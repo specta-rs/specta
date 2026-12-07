@@ -1582,16 +1582,22 @@ fn map_datatype(
     ty: &DataType,
     path: &str,
 ) -> Result<DataType, Error> {
-    let Some(format) = format else {
+    // A generic is substituted by its declaration, never formatted.
+    let Some(format) = format.filter(|_| !matches!(ty, DataType::Generic(_))) else {
         return Ok(ty.clone());
     };
-    let mapped = match format.map_type(types, ty) {
-        Ok(Cow::Borrowed(ty)) => ty.clone(),
-        Ok(Cow::Owned(ty)) => ty,
-        Err(source) if source.to_string().contains("Unresolved generic reference") => ty.clone(),
-        Err(source) => return Err(Error::format("datatype formatter failed", path, source)),
-    };
-    map_datatype_children(Some(format), types, mapped, path)
+    // As in `Types::format`: a changed owned result is the format's complete
+    // rendering of the node, so its children are not formatted again. A
+    // borrowed or equal owned result leaves the node unchanged, so its children
+    // are formatted in turn.
+    match format.map_type(types, ty) {
+        Ok(Cow::Owned(mapped)) if mapped != *ty => Ok(mapped),
+        Ok(_) => map_datatype_children(Some(format), types, ty.clone(), path),
+        Err(source) if source.to_string().contains("Unresolved generic reference") => {
+            map_datatype_children(Some(format), types, ty.clone(), path)
+        }
+        Err(source) => Err(Error::format("datatype formatter failed", path, source)),
+    }
 }
 
 fn map_datatype_children(
