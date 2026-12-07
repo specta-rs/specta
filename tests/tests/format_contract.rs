@@ -465,3 +465,65 @@ fn a_variant_field_error_names_the_declaration_and_field() {
         "while formatting test::format_contract::VariantFieldPath.Variant.field: i8 is rejected"
     );
 }
+
+/// A formatter may borrow a replacement node instead of cloning `dt`, so a
+/// borrowed result that differs is a changed result too: the traversal must not
+/// descend into `dt` and overwrite (or ignore) the replacement.
+#[test]
+fn a_borrowed_changed_node_is_not_descended_into() {
+    struct BorrowedReplacement {
+        replacement: DataType,
+    }
+
+    impl Format for BorrowedReplacement {
+        fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
+            Ok(Cow::Borrowed(types))
+        }
+
+        fn map_type<'a>(
+            &'a self,
+            _: &'a Types,
+            dt: &'a DataType,
+        ) -> Result<Cow<'a, DataType>, FormatError> {
+            Ok(match dt {
+                DataType::List(_) => Cow::Borrowed(&self.replacement),
+                _ => Cow::Borrowed(dt),
+            })
+        }
+    }
+
+    let formatted = Types::default()
+        .register::<Leaves>()
+        .format(&BorrowedReplacement {
+            replacement: DataType::List(specta::datatype::List::new(DataType::Primitive(
+                Primitive::str,
+            ))),
+        })
+        .expect("formatting succeeds");
+
+    let body = formatted
+        .iter_sorted()
+        .find(|ndt| ndt.name == "Leaves")
+        .and_then(|ndt| ndt.ty.as_ref())
+        .expect("Leaves is exported");
+    let DataType::Struct(data) = body else {
+        panic!("expected a struct, got {body:?}");
+    };
+    let specta::datatype::Fields::Named(named) = &data.fields else {
+        panic!("expected named fields");
+    };
+    let field = named
+        .fields
+        .iter()
+        .find(|(name, _)| name == "values")
+        .and_then(|(_, field)| field.ty.as_ref())
+        .expect("values field");
+    let DataType::List(list) = inline_datatype(field) else {
+        panic!("expected a list, got {field:?}");
+    };
+    assert_eq!(
+        *list.ty,
+        DataType::Primitive(Primitive::str),
+        "the borrowed replacement's element must be kept as-is"
+    );
+}

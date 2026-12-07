@@ -201,15 +201,18 @@ fn map_datatype(
     if matches!(dt, DataType::Generic(_)) {
         return Ok(dt.clone());
     }
-    // As in `Types::format`: a changed owned result is the format's complete
-    // rendering of the node, so its children are not formatted again. A
-    // borrowed or equal owned result leaves the node unchanged, so its children
-    // are formatted in turn.
+    // As in `Types::format`: a result that differs from its input is the
+    // format's complete rendering of the node, so its children are not
+    // formatted again. A result equal to it is unchanged, so its children are
+    // formatted in turn.
     let mut dt = match format
         .map_type(types, dt)
         .map_err(|source| Error::format("datatype formatter failed", source))?
     {
         Cow::Owned(mapped) if mapped != *dt => return Ok(mapped),
+        Cow::Borrowed(mapped) if !std::ptr::eq(mapped, dt) && *mapped != *dt => {
+            return Ok(mapped.clone());
+        }
         _ => dt.clone(),
     };
     let map_fields = |fields: &mut Fields| -> Result<(), Error> {

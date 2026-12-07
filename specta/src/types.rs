@@ -1165,15 +1165,15 @@ impl Types {
     ///   map keys and values, tuple elements, intersections, struct and enum
     ///   fields, inline payloads, and the generic arguments of a named
     ///   reference.
-    /// - A [`Cow::Owned`](std::borrow::Cow::Owned) result that differs from the
-    ///   node it replaced is used as-is and its subtree is not visited again. A
-    ///   formatter that rewrites a whole subtree therefore owns it, and its
-    ///   result is not formatted a second time.
-    /// - A [`Cow::Borrowed`](std::borrow::Cow::Borrowed) result, or an owned
-    ///   result equal to the input (the common `Cow::Owned(dt.clone())` for a
-    ///   node the formatter does not touch), is treated as unchanged and its
-    ///   children are visited. A formatter can therefore rewrite only leaves
-    ///   without having to return `Borrowed` for everything else.
+    /// - A result that differs from the node it replaced, owned or borrowed, is
+    ///   used as-is and its subtree is not visited again. A formatter that
+    ///   rewrites a whole subtree therefore owns it, and its result is not
+    ///   formatted a second time.
+    /// - A result equal to the input (the common `Cow::Owned(dt.clone())` for a
+    ///   node the formatter does not touch, or `Cow::Borrowed(dt)`) is treated
+    ///   as unchanged and its children are visited. A formatter can therefore
+    ///   rewrite only leaves without having to return `Borrowed` for everything
+    ///   else.
     /// - [`DataType::Generic`] placeholders are never passed to the formatter;
     ///   they are substituted by the declaration that owns them.
     /// - A named reference is not followed; the referenced declaration's body is
@@ -1507,14 +1507,18 @@ fn format_datatype<'a>(
     }
 
     let mut node = match format.map_type(types, dt) {
-        // A changed owned node is the formatter's result; it owns the subtree
-        // inside it, so the result is not formatted a second time.
+        // A node that differs from its input is the formatter's result; it owns
+        // the subtree inside it, so the result is not formatted a second time.
+        // A borrowed replacement counts here too, not only an owned one.
         Ok(std::borrow::Cow::Owned(node)) if node != *dt => return Ok(node),
-        // The formatter left the node unchanged (borrowed it, or returned an
-        // equal clone), so descend into its children and rebuild only the parts
-        // that a child formatter rewrites.
+        Ok(std::borrow::Cow::Borrowed(node)) if !std::ptr::eq(node, dt) && *node != *dt => {
+            return Ok(node.clone());
+        }
+        // The formatter left the node unchanged (borrowed the input, or returned
+        // an equal clone), so descend into its children and rebuild only the
+        // parts that a child formatter rewrites.
         Ok(std::borrow::Cow::Owned(node)) => node,
-        Ok(std::borrow::Cow::Borrowed(node)) => node.clone(),
+        Ok(std::borrow::Cow::Borrowed(_)) => dt.clone(),
         // The path is only complete while the recursion is unwinding, so a
         // failure is annotated here rather than at the top of the walk.
         Err(err) => return Err(crate::format::with_context(path.join(), err)),

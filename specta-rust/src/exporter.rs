@@ -1582,12 +1582,17 @@ fn map_datatype(
     let Some(format) = format.filter(|_| !matches!(ty, DataType::Generic(_))) else {
         return Ok(ty.clone());
     };
-    // As in `Types::format`: a changed owned result is the format's complete
-    // rendering of the node, so its children are not formatted again. A
-    // borrowed or equal owned result leaves the node unchanged, so its children
-    // are formatted in turn.
+    // As in `Types::format`: a result that differs from its input is the
+    // format's complete rendering of the node, so its children are not
+    // formatted again. A result equal to it is unchanged, so its children are
+    // formatted in turn.
     match format.map_type(types, ty) {
+        // A result that differs from its input owns its subtree, borrowed or
+        // owned; a result equal to it is unchanged and its children follow.
         Ok(Cow::Owned(mapped)) if mapped != *ty => Ok(mapped),
+        Ok(Cow::Borrowed(mapped)) if !std::ptr::eq(mapped, ty) && *mapped != *ty => {
+            Ok(mapped.clone())
+        }
         Ok(_) => map_datatype_children(Some(format), types, ty.clone(), path),
         Err(source) => Err(Error::format("datatype formatter failed", path, source)),
     }

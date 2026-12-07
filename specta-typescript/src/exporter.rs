@@ -561,10 +561,16 @@ fn map_datatype_format<'a>(
     };
 
     match format.map_type(types, dt) {
-        // A changed owned node is the format's result and owns its subtree.
+        // A result that differs from its input is the format's result and owns
+        // its subtree, whether it is owned or borrowed.
         Ok(Cow::Owned(mapped)) if mapped != *dt => Ok(Cow::Owned(mapped)),
-        // A borrowed or equal owned result is unchanged, so its children are
-        // offered to the format in turn, as in `Types::format`.
+        // The walk reports "changed" as `Owned`, so a borrowed replacement is
+        // cloned into one; returning it borrowed would let a parent drop it.
+        Ok(Cow::Borrowed(mapped)) if !std::ptr::eq(mapped, dt) && *mapped != *dt => {
+            Ok(Cow::Owned(mapped.clone()))
+        }
+        // A result equal to its input is unchanged, so its children are offered
+        // to the format in turn, as in the shared traversal.
         Ok(_) => map_datatype_format_children(format, types, dt, path),
         Err(err) => Err(Error::format_at(
             "datatype formatter failed",

@@ -342,3 +342,153 @@ fn formatter_errors_propagate_from_fragments() {
         assert_reports(result, fragment);
     }
 }
+
+/// A format that borrows a replacement list rather than cloning `dt`: a
+/// borrowed result that differs is the formatter's result, exactly like a
+/// changed owned one, so the fragment walk must not descend into `dt`.
+struct BorrowedReplacement {
+    replacement: DataType,
+}
+
+impl Format for BorrowedReplacement {
+    fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
+        Ok(Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<Cow<'a, DataType>, FormatError> {
+        Ok(match dt {
+            DataType::List(_) => Cow::Borrowed(&self.replacement),
+            _ => Cow::Borrowed(dt),
+        })
+    }
+}
+
+/// Checks that a borrowed replacement renders as the replacement, not as `dt`.
+fn check_borrowed(
+    render: impl Fn(DataType, BorrowedReplacement) -> Result<String, String>,
+    string: &str,
+    int8: &str,
+) {
+    let rendered = render(
+        rewritten(),
+        BorrowedReplacement {
+            replacement: List::new(Primitive::i8.into()).into(),
+        },
+    )
+    .expect("a borrowed replacement renders");
+    let rendered = rendered
+        .lines()
+        .find(|line| line.contains("ragment"))
+        .map_or(rendered.clone(), str::to_owned);
+
+    assert!(
+        rendered.contains(int8) && !rendered.contains(string),
+        "a borrowed replacement is kept as-is: {rendered}"
+    );
+}
+
+#[test]
+fn rust_inline_borrowed_replacement() {
+    check_borrowed(
+        |dt, format| {
+            specta_rust::Rust::default()
+                .inline(&Types::default(), &dt, format)
+                .map_err(|err| err.to_string())
+        },
+        "String",
+        "i8",
+    );
+}
+
+#[test]
+fn java_inline_borrowed_replacement() {
+    check_borrowed(
+        |dt, format| {
+            specta_java::Java::default()
+                .inline(&Types::default(), &dt, format)
+                .map_err(|err| err.to_string())
+        },
+        "String",
+        "Byte",
+    );
+}
+
+#[test]
+fn typescript_framework_inline_borrowed_replacement() {
+    check_borrowed(
+        |dt, format| {
+            specta_typescript::Exporter::from(specta_typescript::Typescript::default())
+                .framework_runtime(move |exporter| {
+                    Ok(Cow::Owned(format!(
+                        "export type Fragment = {};",
+                        exporter.inline(&dt)?
+                    )))
+                })
+                .export(&Types::default(), format)
+                .map_err(|err| err.to_string())
+        },
+        "string[]",
+        "number[]",
+    );
+}
+
+#[test]
+fn zod_framework_inline_borrowed_replacement() {
+    check_borrowed(
+        |dt, format| {
+            specta_zod::Zod::default()
+                .framework_runtime(move |exporter| {
+                    Ok(Cow::Owned(format!(
+                        "const fragment = {};",
+                        exporter.inline(&dt)?
+                    )))
+                })
+                .export(&Types::default(), format)
+                .map_err(|err| err.to_string())
+        },
+        "z.string()",
+        "z.int()",
+    );
+}
+
+#[test]
+fn valibot_framework_inline_borrowed_replacement() {
+    check_borrowed(
+        |dt, format| {
+            specta_valibot::Valibot::default()
+                .framework_runtime(move |exporter| {
+                    Ok(Cow::Owned(format!(
+                        "const fragment = {};",
+                        exporter.inline(&dt)?
+                    )))
+                })
+                .export(&Types::default(), format)
+                .map_err(|err| err.to_string())
+        },
+        "v.string()",
+        "v.number()",
+    );
+}
+
+#[test]
+fn effect_framework_inline_borrowed_replacement() {
+    check_borrowed(
+        |dt, format| {
+            specta_effect::Effect::default()
+                .framework_runtime(move |exporter| {
+                    Ok(Cow::Owned(format!(
+                        "const fragment = {};",
+                        exporter.inline(&dt)?
+                    )))
+                })
+                .export(&Types::default(), format)
+                .map_err(|err| err.to_string())
+        },
+        "Schema.String",
+        "Schema.Int",
+    );
+}

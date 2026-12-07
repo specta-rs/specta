@@ -407,12 +407,17 @@ fn map_datatype_format(
         return Ok(dt.clone());
     };
 
-    // As in `Types::format`: a changed owned result is the format's complete
-    // rendering of the node, so its children are not formatted again. A
-    // borrowed or equal owned result leaves the node unchanged, so its children
-    // are formatted in turn.
+    // As in `Types::format`: a result that differs from its input is the
+    // format's complete rendering of the node, so its children are not
+    // formatted again. A result equal to it is unchanged, so its children are
+    // formatted in turn.
     match format.map_type(types, dt) {
+        // A result that differs from its input owns its subtree, borrowed or
+        // owned; a result equal to it is unchanged and its children follow.
         Ok(Cow::Owned(mapped)) if mapped != *dt => Ok(mapped),
+        Ok(Cow::Borrowed(mapped)) if !std::ptr::eq(mapped, dt) && *mapped != *dt => {
+            Ok(mapped.clone())
+        }
         Ok(_) => map_datatype_format_children(Some(format), types, dt.clone()),
         Err(err) => Err(Error::format("datatype formatter failed", err)),
     }
