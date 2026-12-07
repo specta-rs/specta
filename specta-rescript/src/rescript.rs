@@ -1,7 +1,7 @@
 use std::{borrow::Cow, collections::HashMap, path::Path};
 
 use specta::{
-    Format as FormatTrait, Types,
+    Types,
     datatype::{DataType, Fields, NamedReferenceType, Reference},
 };
 
@@ -59,10 +59,9 @@ impl ReScript {
             validate_serde_enum_representations(types)?;
         }
         let processed: Cow<Types> = if self.serde {
-            let mut processed = specta_serde::Format
-                .map_types(types)
-                .map_err(|e| Error::format("serde apply failed", e))?
-                .into_owned();
+            let mut processed = types
+                .format(&specta_serde::Format)
+                .map_err(|e| Error::format("serde apply failed", e))?;
             preserve_standard_result(types, &mut processed);
             preserve_serde_unit_enums(types, &mut processed);
             Cow::Owned(processed)
