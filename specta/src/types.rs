@@ -1193,44 +1193,48 @@ impl Types {
         }
         output.roots = formatted_roots;
 
-        let mut error = None;
-        output.for_each_named_mut(|ndt| {
-            if error.is_some() {
-                return;
-            }
-
-            for generic in ndt.generics.to_mut() {
-                if let Some(default) = &generic.default {
-                    match format_datatype(default, source, format) {
-                        Ok(formatted) => generic.default = Some(formatted),
-                        Err(err) => {
-                            error = Some(err);
-                            return;
-                        }
-                    }
-                }
-            }
-
-            let Some(ty) = &ndt.ty else {
-                return;
+        // Hand the formatter each body as it is stored in `source`, the graph
+        // `map_type` receives, so a formatter can recognise a declaration body
+        // by address instead of comparing it with every declaration.
+        for (reference, ndt) in source.iter_references() {
+            let context = |err| {
+                crate::format::with_context(
+                    format!("named type `{}`", ndt.name),
+                    Some(ndt.clone()),
+                    err,
+                )
             };
 
-            match format_datatype(ty, source, format) {
-                Ok(formatted) => ndt.ty = Some(formatted),
-                Err(err) => {
-                    error = Some(crate::format::with_context(
-                        format!("named type `{}`", ndt.name),
-                        Some(ndt.clone()),
-                        err,
-                    ));
+            let defaults = ndt
+                .generics
+                .iter()
+                .map(|generic| {
+                    generic
+                        .default
+                        .as_ref()
+                        .map(|default| format_datatype(default, source, format))
+                        .transpose()
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let ty = ndt
+                .ty
+                .as_ref()
+                .map(|ty| format_datatype(ty, source, format))
+                .transpose()
+                .map_err(context)?;
+
+            let Some(target) = output.get_mut(&reference) else {
+                continue;
+            };
+            for (generic, default) in target.generics.to_mut().iter_mut().zip(defaults) {
+                if default.is_some() {
+                    generic.default = default;
                 }
             }
-        });
-
-        match error {
-            Some(err) => Err(err),
-            None => Ok(output),
+            target.ty = ty;
         }
+
+        Ok(output)
     }
 
     /// Gets the named datatype targeted by a [`NamedReference`].
