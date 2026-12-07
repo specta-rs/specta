@@ -68,6 +68,17 @@ fn generic() -> DataType {
 /// Checks the rule against one exporter. `string` and `int8` are how the
 /// exporter renders `String` and `i8`.
 fn check(render: impl Fn(DataType) -> Result<String, String>, string: &str, int8: &str) {
+    // Framework runtimes render the fragment on a line naming it, among
+    // runtime helpers that may mention either type.
+    let render = |dt| {
+        render(dt).map(|output| {
+            output
+                .lines()
+                .find(|line| line.contains("ragment"))
+                .map_or(output.clone(), str::to_owned)
+        })
+    };
+
     let leaf = render(leaf()).expect("a leaf rewrite renders");
     assert!(
         leaf.contains(string),
@@ -130,5 +141,24 @@ fn typescript_framework_inline() {
         },
         "Fragment = string[]",
         "Fragment = number[]",
+    );
+}
+
+#[test]
+fn zod_framework_inline() {
+    check(
+        |dt| {
+            specta_zod::Zod::default()
+                .framework_runtime(move |exporter| {
+                    Ok(Cow::Owned(format!(
+                        "const fragment = {};",
+                        exporter.inline(&dt)?
+                    )))
+                })
+                .export(&Types::default(), Contract)
+                .map_err(|err| err.to_string())
+        },
+        "z.string()",
+        "z.int()",
     );
 }
