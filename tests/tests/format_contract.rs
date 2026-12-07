@@ -10,7 +10,7 @@ use std::{
 
 use specta::{
     Format, FormatError, Type, Types,
-    datatype::{DataType, Primitive},
+    datatype::{DataType, GenericDefinition, NamedDataType, Primitive},
 };
 
 #[derive(Type)]
@@ -307,4 +307,47 @@ fn inline_datatype(ty: &DataType) -> &DataType {
         return dt;
     }
     ty
+}
+
+/// A failure in a generic default names the declaration it belongs to, as a
+/// failure in its body does.
+/// https://github.com/specta-rs/specta/pull/645
+#[test]
+fn a_generic_default_error_names_its_declaration() {
+    struct RejectI8;
+
+    impl Format for RejectI8 {
+        fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
+            Ok(Cow::Borrowed(types))
+        }
+
+        fn map_type<'a>(
+            &'a self,
+            _: &'a Types,
+            dt: &'a DataType,
+        ) -> Result<Cow<'a, DataType>, FormatError> {
+            match dt {
+                DataType::Primitive(Primitive::i8) => Err("i8 is rejected".into()),
+                dt => Ok(Cow::Borrowed(dt)),
+            }
+        }
+    }
+
+    let mut types = Types::default();
+    let mut ndt = NamedDataType::new("Defaulted");
+    ndt.generics = vec![GenericDefinition::new(
+        "T".into(),
+        Some(Primitive::i8.into()),
+    )]
+    .into();
+    ndt.ty = Some(specta::datatype::Generic::new("T".into()).into());
+    types.declare(ndt);
+
+    let err = types
+        .format(&RejectI8)
+        .expect_err("the default is rejected");
+    assert_eq!(
+        err.to_string(),
+        "while formatting named type `Defaulted`: i8 is rejected"
+    );
 }

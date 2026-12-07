@@ -1222,7 +1222,8 @@ impl Types {
                         .map(|default| format_datatype(default, source, format))
                         .transpose()
                 })
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(context)?;
             let ty = ndt
                 .ty
                 .as_ref()
