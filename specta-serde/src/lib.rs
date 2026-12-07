@@ -8,6 +8,20 @@
 //!   deserialize-widening enums, asymmetric conversion attributes, or explicit
 //!   [`Phased`] overrides).
 //!
+//! # Formatting a single datatype
+//!
+//! Both formats leave a container's children to the caller: `map_type` returns
+//! a primitive, `List`, `Map`, `Nullable`, tuple, intersection or plain named
+//! reference unchanged, because this crate has nothing of its own to change at
+//! that node. That matches [`specta::Format::map_type`]: [`specta::Types::format`]
+//! and the exporters' single-datatype walks descend into a result equal to the
+//! node they passed, so those children are still formatted and validated. A
+//! caller that formats one datatype *without* descending gets the container back
+//! unchanged and must walk its children itself.
+//!
+//! `Struct`, `Enum`, `Phased` overrides and references with generic arguments
+//! do carry rewrites of their own and are always formatted in full.
+//!
 //! # `serde_with` and `#[serde(with = ...)]`
 //!
 //! `serde_with` is supported through the same mechanism as raw serde codec
@@ -148,7 +162,9 @@ pub enum Phase {
 /// as renames, tagging, defaults, flattening, and compatible conversion attrs.
 /// As [`specta::Format::map_type`] requires, `map_type` expects the graph that
 /// [`map_types`](specta::Format::map_types) returned, and skips the
-/// declarations `map_types` already validated.
+/// declarations `map_types` already validated. It returns a container or a
+/// plain named reference unchanged and leaves its children to the calling walk
+/// (see [the crate docs](crate#formatting-a-single-datatype)).
 ///
 /// When a single safe type can contain both directions, this formatter widens
 /// the shared shape. For example, conditional serialization makes a field
@@ -201,14 +217,17 @@ impl specta::Format for Format {
         Ok(Cow::Owned(out))
     }
 
+    /// A container or a plain reference is returned as it is: this formatter
+    /// has nothing of its own to change there ([unchanged_by_map_type]), and
+    /// the caller descends into an unchanged result. A single-datatype caller
+    /// that does not descend gets the node back unchanged and must walk it
+    /// itself, exactly as it must when the result happens to equal its input.
     fn map_type<'a>(
         &'a self,
         types: &'a Types,
         dt: &'a DataType,
     ) -> Result<Cow<'a, DataType>, FormatError> {
-        // A primitive carries no attributes or children, so neither the
-        // validation walk nor the phase rewrite can change it.
-        if matches!(dt, DataType::Primitive(_)) {
+        if unchanged_by_map_type(dt, types) {
             return Ok(Cow::Borrowed(dt));
         }
 
@@ -252,6 +271,11 @@ impl specta::Format for Format {
 /// types for definitions that need to diverge, while unchanged definitions stay
 /// shared. Inline datatype rendering uses the serialize-facing shape; use
 /// [`select_phase_datatype`] to inspect either direction explicitly.
+///
+/// [`map_type`](specta::Format::map_type) renders one node the way an inline
+/// datatype is rendered: it returns a container or a plain named reference
+/// unchanged and leaves its children to the calling walk (see [the crate
+/// docs](crate#formatting-a-single-datatype)).
 pub struct PhasesFormat;
 
 impl specta::Format for PhasesFormat {
@@ -495,7 +519,16 @@ impl specta::Format for PhasesFormat {
         Ok(Cow::Owned(out))
     }
 
-    fn map_type(&'_ self, types: &Types, dt: &DataType) -> Result<Cow<'_, DataType>, FormatError> {
+    /// A container or a plain reference is returned as it is: this formatter
+    /// has nothing of its own to change there ([unchanged_by_map_type]), and
+    /// the caller descends into an unchanged result. A single-datatype caller
+    /// that does not descend gets the node back unchanged and must walk it
+    /// itself, exactly as it must when the result happens to equal its input.
+    fn map_type<'a>(
+        &'a self,
+        types: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<Cow<'a, DataType>, FormatError> {
         // Phase wrappers only exist as split declaration bodies built by
         // `map_types`, so under the `Format` contract one reaching here is
         // registered and `prefer_registered_definition` would return it as is.
@@ -503,6 +536,10 @@ impl specta::Format for PhasesFormat {
             && is_phase_wrapper(wrapper)
         {
             return Ok(Cow::Owned(dt.clone()));
+        }
+
+        if unchanged_by_map_type(dt, types) {
+            return Ok(Cow::Borrowed(dt));
         }
 
         let mapped = prefer_registered_definition(types, dt, || {
@@ -557,6 +594,53 @@ fn prefer_registered_definition(
     }
 }
 
+/// Whether `map_type` has nothing of its own to change in `dt`.
+///
+/// [`Types::format`] and every exporter's single-datatype walk descend into a
+/// result equal to the node they passed, so a node whose rewrite lives entirely
+/// in its children can be returned unchanged and left to them. That is what
+/// keeps a deep declaration body from running the whole pipeline — a clone, a
+/// validation walk and a rewrite walk — once per structural child.
+///
+/// A container carries no attributes: [`rewrite_datatype_for_phase`] only
+/// recurses into it, and `defer_fully_optional_alias_unions` only marks enums
+/// underneath. A plain named reference with no arguments is rewritten only when
+/// its declaration's body is a phase wrapper.
+///
+/// Deliberately not covered, because each is rewritten at this node:
+/// - `Struct` and `Enum` carry container attributes, conversions and the field
+///   rewrites (the attributes live on [`Field`], not on the field's datatype);
+/// - a `Phased` override is resolved at an opaque reference;
+/// - an inline reference's payload is selected here: a wrapper payload becomes
+///   its variant reference, which the generic walk cannot do;
+/// - a recursive reference can also resolve to a split twin;
+/// - a reference with generic arguments owns those arguments (children) and is
+///   itself the node the split rewrite replaces.
+pub(crate) fn unchanged_by_map_type(dt: &DataType, types: &Types) -> bool {
+    match dt {
+        DataType::Primitive(_)
+        | DataType::Nullable(_)
+        | DataType::List(_)
+        | DataType::Map(_)
+        | DataType::Tuple(_)
+        | DataType::Intersection(_) => true,
+        DataType::Reference(Reference::Named(reference)) => {
+            let NamedReferenceType::Reference { generics, .. } = &reference.inner else {
+                return false;
+            };
+            generics.is_empty()
+                && types.get(reference).is_none_or(|ndt| {
+                    !ndt.ty.as_ref().is_some_and(
+                        |ty| matches!(ty, DataType::Enum(wrapper) if is_phase_wrapper(wrapper)),
+                    )
+                })
+        }
+        DataType::Struct(_)
+        | DataType::Enum(_)
+        | DataType::Reference(Reference::Opaque(_))
+        | DataType::Generic(_) => false,
+    }
+}
 fn datatype_is_registered_definition(types: &Types, dt: &DataType) -> bool {
     // Exporters usually pass a declaration's body straight out of `types`, so
     // look for that exact body before comparing `dt` with every declaration.
