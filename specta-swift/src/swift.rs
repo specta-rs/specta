@@ -111,27 +111,6 @@ impl Default for Swift {
     }
 }
 
-/// A no-op formatter for a graph [`Types::format`] has already formatted.
-///
-/// Rendering still consults a formatter to decide whether the graph carries
-/// Serde shapes, and re-applying the caller's format would format it twice.
-#[derive(Debug, Clone, Copy)]
-struct AlreadyFormatted;
-
-impl specta::Format for AlreadyFormatted {
-    fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, specta::FormatError> {
-        Ok(Cow::Borrowed(types))
-    }
-
-    fn map_type<'a>(
-        &'a self,
-        _: &'a Types,
-        dt: &'a DataType,
-    ) -> Result<Cow<'a, DataType>, specta::FormatError> {
-        Ok(Cow::Borrowed(dt))
-    }
-}
-
 impl Swift {
     /// Create a new Swift exporter with default configuration.
     pub fn new() -> Self {
@@ -246,7 +225,9 @@ impl Swift {
             .format(&format)
             .map_err(|err| Error::format("type graph formatter failed", err))?;
         let raw_types = &formatted_types;
-        let format = AlreadyFormatted;
+        // The graph went through the caller's formatter, which is what makes
+        // serde's payload wrapping visible to the renderer.
+        let formatted = true;
         let recursion = Recursion::new(raw_types);
         validate_type_names(&exporter, raw_types, &recursion)?;
         validate_member_names(&exporter, raw_types)?;
@@ -280,7 +261,7 @@ impl Swift {
 
         // An `unknown` variant case carries an arbitrary JSON payload, so the
         // `JSONValue` type it refers to has to be injected once up front.
-        if needs_json_value(&exporter, Some(&format), raw_types) {
+        if needs_json_value(&exporter, formatted, raw_types) {
             result.push_str(&generate_json_value_helper(&exporter));
         }
 
@@ -292,7 +273,7 @@ impl Swift {
 
         // Export types
         for ndt in raw_types.iter_sorted() {
-            let exported = export_type(&exporter, Some(&format), raw_types, ndt, &recursion)?;
+            let exported = export_type(&exporter, formatted, raw_types, ndt, &recursion)?;
             if !exported.is_empty() {
                 result.push_str(&exported);
                 result.push_str("\n\n");
