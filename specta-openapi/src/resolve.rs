@@ -181,7 +181,14 @@ pub(crate) fn resolve(
     let mut imported = false;
     let exported = visible_names(types);
     for body in request_bodies.iter().chain(&response_bodies) {
-        if !is_component_datatype(&body.dt) && mergeable(&body.types, types, &exported) {
+        if is_component_datatype(&body.dt) || !mergeable(&body.types, types, &exported) {
+            continue;
+        }
+        // Only a capture that adds a declaration is worth a merge. An empty one
+        // (a primitive, say) or one the exported graph already has adds nothing,
+        // and extending with it would enable the second render below for no
+        // change in the probe.
+        if adds_declarations(&body.types, &render_types) {
             render_types.extend(&body.types);
             imported = true;
         }
@@ -281,6 +288,17 @@ fn mergeable(captured: &Types, types: &Types, exported: &HashSet<String>) -> boo
         types.get(&reference).is_some()
             || (ndt.ty.is_none() && !exported.contains(ndt.name.as_ref()))
     })
+}
+
+/// Whether `captured` holds a declaration the render graph does not have yet.
+///
+/// A capture with nothing new — an empty one, or one whose declarations the
+/// exported collection already has — extends the render graph without changing
+/// anything, so importing it would only enable the second components render.
+fn adds_declarations(captured: &Types, render: &Types) -> bool {
+    captured
+        .iter_references()
+        .any(|(reference, _)| render.get(&reference).is_none())
 }
 
 /// The datatype that renders `original` for `phase`.
@@ -487,4 +505,39 @@ fn remove_synthetic_components(
 
 fn field_name(index: usize) -> String {
     format!("op_{index}")
+}
+
+#[cfg(test)]
+mod tests {
+    use specta::datatype::Primitive;
+
+    use super::*;
+
+    fn declare(types: &mut Types, name: &'static str) -> NamedReference {
+        let mut ndt = NamedDataType::new(name);
+        ndt.ty = Some(DataType::Primitive(Primitive::str));
+        types.declare(ndt)
+    }
+
+    /// The second components render is only worth it when the merge imports a
+    /// declaration the formatted graph does not already have.
+    #[test]
+    fn a_capture_imports_only_declarations_the_render_graph_lacks() {
+        // A primitive is a datatype, not a declaration, so resolving one
+        // captures an empty collection. This is the `u32` path-parameter case.
+        let mut primitive = Types::default();
+        <u32 as specta::Type>::definition(&mut primitive);
+        assert!(primitive.is_empty());
+        assert!(!adds_declarations(&primitive, &Types::default()));
+
+        // A capture whose declarations the render graph already has adds nothing.
+        let mut exported = Types::default();
+        declare(&mut exported, "Shared");
+        assert!(!adds_declarations(&exported.clone(), &exported));
+
+        // A declaration only the capture has is what a merge must be for.
+        let mut captured = exported.clone();
+        declare(&mut captured, "OnlyCaptured");
+        assert!(adds_declarations(&captured, &exported));
+    }
 }
