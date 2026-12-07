@@ -65,6 +65,23 @@ fn a_borrowed_replacement_graph_is_honoured() {
     );
 }
 
+/// specta-effect arrived with its own traversal that rendered the input graph
+/// when `map_types` borrowed a replacement. It now formats through
+/// `Types::format` like every other exporter.
+#[test]
+fn effect_renders_a_borrowed_replacement_graph() {
+    let replacement = Types::default().register::<Other>();
+    let output = specta_effect::Effect::default()
+        .export(
+            &Types::default().register::<Item>(),
+            BorrowedAlternative { graph: replacement },
+        )
+        .expect("Effect export succeeds");
+
+    assert!(output.contains("OtherSchema"), "{output}");
+    assert!(!output.contains("ItemSchema"), "{output}");
+}
+
 /// Records every datatype handed to the per-node mapping.
 struct Records {
     nodes: RefCell<Vec<DataType>>,
