@@ -2286,6 +2286,16 @@ fn branded_types_render_as_their_payload_in_other_exporters() {
         .export(&types, specta_serde::Format)
         .expect("Zod renders the payload");
     assert!(zod.contains("value: z.int().min(-128).max(127)"), "{zod}");
+
+    let swift = specta_swift::Swift::default()
+        .export(&types, specta_serde::Format)
+        .expect("Swift renders the payload");
+    assert!(swift.contains("value: Int8"), "{swift}");
+
+    let kotlin = specta_kotlin::Kotlin::default()
+        .export(&types, specta_serde::Format)
+        .expect("Kotlin renders the payload");
+    assert!(kotlin.contains("value: kotlin.Byte"), "{kotlin}");
 }
 
 /// JSDoc renders a `branded!` type like TypeScript does.
