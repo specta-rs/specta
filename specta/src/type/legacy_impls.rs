@@ -2,14 +2,6 @@ use crate::{Type, Types};
 #[allow(unused_imports)]
 use crate::{datatype::*, r#type::impls::*, r#type::macros::impl_ndt};
 
-// Several majors of a crate can be supported at once. Each major's block aliases
-// its dependency to the canonical crate name (`use bson2 as bson;`) so the
-// generated name and module path stay `bson` for exporters' semantic rules and
-// for the exported namespace. Identity is no longer derived from that path:
-// `impl_ndt!` declares a marker per expansion, and a block that shares a wire
-// shape with another major uses `@identity_version N` to opt into one keyed
-// declaration whose version is the major.
-
 // `String` requires `std` feature, while `str` does not.
 // We can't use `str` in a lot of places because it's not `Sized`, so this bridges that.
 #[allow(unused)]
@@ -19,16 +11,6 @@ impl Type for String {
         str::definition(types)
     }
 }
-
-#[cfg(feature = "indexmap1")]
-#[cfg_attr(docsrs, doc(cfg(feature = "indexmap1")))]
-const _: () = {
-    use indexmap1 as indexmap;
-    impl_ndt!(
-        indexmap::IndexSet<T> as PrimitiveSet<T> = passthrough;
-        indexmap::IndexMap<K, V> as PrimitiveMap<K, V> = passthrough;
-    );
-};
 
 #[cfg(feature = "indexmap2")]
 #[cfg_attr(docsrs, doc(cfg(feature = "indexmap2")))]
@@ -406,14 +388,6 @@ const _: () = {
     }
 };
 
-#[cfg(feature = "ulid1")]
-#[cfg_attr(docsrs, doc(cfg(feature = "ulid1")))]
-impl_ndt!(ulid1::Ulid as str = inline);
-
-#[cfg(feature = "ulid2")]
-#[cfg_attr(docsrs, doc(cfg(feature = "ulid2")))]
-impl_ndt!(ulid2::Ulid as str = inline);
-
 #[cfg(feature = "ulid3")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ulid3")))]
 impl_ndt!(ulid::Ulid as str = inline);
@@ -495,66 +469,23 @@ impl_ndt!(
 #[cfg_attr(docsrs, doc(cfg(feature = "mac_address1")))]
 impl_ndt!(mac_address::MacAddress as str = inline);
 
-// The bson implementation bodies are identical across the supported majors, so
-// they share one macro. These named types share one keyed identity because their
-// wire shape matches in every major: `oid::ObjectId`, `Timestamp`, `Binary`,
-// `Regex` and `DbPointer`.
-//
-// `Bson`, `Document` and `JavaScriptCodeWithScope` are keyed only across 2.x and
-// 3.x. In bson 1.x a `Bson` value serializes through its extended-document form:
-// `DateTime` becomes a relaxed RFC 3339 string and `Decimal128` becomes
-// `{"$numberDecimalBytes": ...}` when the `decimal128` feature is off, while 2.x
-// and 3.x always use the canonical `{"$date": {"$numberLong": ...}}` and
-// `{"$numberDecimal": ...}` forms. Enabling 1.x alongside 2.x or 3.x therefore
-// registers two declarations for those three names, and using both reports the
-// exporter's duplicate-name error.
-#[cfg(any(feature = "bson1", feature = "bson2", feature = "bson3"))]
-macro_rules! bson_decimal128_body {
-    (canonical, $types:ident) => {
-        Struct::named()
-            .field("$numberDecimal", Field::new(str::definition($types)))
-            .build()
-    };
-    (legacy, $types:ident) => {
-        Struct::named()
-            .field(
-                "$numberDecimalBytes",
-                Field::new(BsonBinary::definition($types)),
-            )
-            .build()
-    };
-}
-
-#[cfg(any(feature = "bson1", feature = "bson2", feature = "bson3"))]
-macro_rules! bson_datetime_body {
-    (canonical, $types:ident) => {
-        Struct::named()
-            .field(
-                "$date",
-                Field::new(
-                    Struct::named()
-                        .field("$numberLong", Field::new(str::definition($types)))
-                        .build(),
-                ),
-            )
-            .build()
-    };
-    (legacy, $types:ident) => {
-        // bson 1.x uses a relaxed RFC 3339 string for in-range dates and the
-        // canonical object otherwise. Specta can only describe one shape, so it
-        // describes the relaxed form.
-        Struct::named()
-            .field("$date", Field::new(str::definition($types)))
-            .build()
-    };
-}
-
-#[cfg(any(feature = "bson1", feature = "bson2", feature = "bson3"))]
-macro_rules! bson_bodies {
-    ($bson:ident, $kind:ident) => {
+#[cfg(feature = "bson3")]
+#[cfg_attr(docsrs, doc(cfg(feature = "bson3")))]
+const _: () = {
     impl_ndt!(
-        $bson::Decimal128 as BsonDecimal128 = inline;
-        $bson::DateTime as BsonDateTime = inline;
+        bson::oid::ObjectId as BsonObjectId = named;
+        bson::Decimal128 as BsonDecimal128 = inline;
+        bson::DateTime as BsonDateTime = inline;
+        bson::Uuid as str = inline;
+        bson::Timestamp as BsonTimestamp = named;
+        bson::Binary as BsonBinary = named;
+        bson::Regex as BsonRegex = named;
+        bson::JavaScriptCodeWithScope as BsonJavaScriptCodeWithScope = named;
+        bson::DbPointer as BsonDbPointer = named;
+        bson::Document as PrimitiveMap<String, bson::Bson> = named;
+        bson::Bson as Bson = named;
+        bson::Utf8Lossy<T> as T = passthrough;
+        bson::RawBsonRef<'a,> as Bson = passthrough;
     );
 
     struct BsonObjectId;
@@ -569,14 +500,18 @@ macro_rules! bson_bodies {
     struct BsonDecimal128;
     impl Type for BsonDecimal128 {
         fn definition(types: &mut Types) -> DataType {
-            bson_decimal128_body!($kind, types)
+            Struct::named()
+                .field("$numberDecimal", Field::new(str::definition(types)))
+                .build()
         }
     }
 
     struct BsonDateTime;
     impl Type for BsonDateTime {
         fn definition(types: &mut Types) -> DataType {
-            bson_datetime_body!($kind, types)
+            Struct::named()
+                .field("$date", Field::new(str::definition(types)))
+                .build()
         }
     }
 
@@ -618,15 +553,8 @@ macro_rules! bson_bodies {
     impl Type for BsonRegex {
         fn definition(types: &mut Types) -> DataType {
             Struct::named()
-                .field(
-                    "$regularExpression",
-                    Field::new(
-                        Struct::named()
-                            .field("pattern", Field::new(str::definition(types)))
-                            .field("options", Field::new(str::definition(types)))
-                            .build(),
-                    ),
-                )
+                .field("$regex", Field::new(str::definition(types)))
+                .field("$options", Field::new(str::definition(types)))
                 .build()
         }
     }
@@ -645,7 +573,7 @@ macro_rules! bson_bodies {
         fn definition(types: &mut Types) -> DataType {
             Struct::named()
                 .field("$code", Field::new(str::definition(types)))
-                .field("$scope", Field::new($bson::Document::definition(types)))
+                .field("$scope", Field::new(bson::Document::definition(types)))
                 .build()
         }
     }
@@ -659,7 +587,7 @@ macro_rules! bson_bodies {
                     Field::new(
                         Struct::named()
                             .field("$ref", Field::new(str::definition(types)))
-                            .field("$id", Field::new($bson::oid::ObjectId::definition(types)))
+                            .field("$id", Field::new(bson::oid::ObjectId::definition(types)))
                             .build(),
                     ),
                 )
@@ -690,13 +618,13 @@ macro_rules! bson_bodies {
                     (
                         "Array".into(),
                         Variant::unnamed()
-                            .field(Field::new(Vec::<$bson::Bson>::definition(types)))
+                            .field(Field::new(Vec::<bson::Bson>::definition(types)))
                             .build(),
                     ),
                     (
                         "Document".into(),
                         Variant::unnamed()
-                            .field(Field::new($bson::Document::definition(types)))
+                            .field(Field::new(bson::Document::definition(types)))
                             .build(),
                     ),
                     (
@@ -709,7 +637,7 @@ macro_rules! bson_bodies {
                     (
                         "RegularExpression".into(),
                         Variant::unnamed()
-                            .field(Field::new($bson::Regex::definition(types)))
+                            .field(Field::new(bson::Regex::definition(types)))
                             .build(),
                     ),
                     (
@@ -721,7 +649,7 @@ macro_rules! bson_bodies {
                     (
                         "JavaScriptCodeWithScope".into(),
                         Variant::unnamed()
-                            .field(Field::new($bson::JavaScriptCodeWithScope::definition(types)))
+                            .field(Field::new(bson::JavaScriptCodeWithScope::definition(types)))
                             .build(),
                     ),
                     (
@@ -739,25 +667,25 @@ macro_rules! bson_bodies {
                     (
                         "Timestamp".into(),
                         Variant::unnamed()
-                            .field(Field::new($bson::Timestamp::definition(types)))
+                            .field(Field::new(bson::Timestamp::definition(types)))
                             .build(),
                     ),
                     (
                         "Binary".into(),
                         Variant::unnamed()
-                            .field(Field::new($bson::Binary::definition(types)))
+                            .field(Field::new(bson::Binary::definition(types)))
                             .build(),
                     ),
                     (
                         "ObjectId".into(),
                         Variant::unnamed()
-                            .field(Field::new($bson::oid::ObjectId::definition(types)))
+                            .field(Field::new(bson::oid::ObjectId::definition(types)))
                             .build(),
                     ),
                     (
                         "DateTime".into(),
                         Variant::unnamed()
-                            .field(Field::new($bson::DateTime::definition(types)))
+                            .field(Field::new(bson::DateTime::definition(types)))
                             .build(),
                     ),
                     (
@@ -773,7 +701,7 @@ macro_rules! bson_bodies {
                     (
                         "Decimal128".into(),
                         Variant::unnamed()
-                            .field(Field::new($bson::Decimal128::definition(types)))
+                            .field(Field::new(bson::Decimal128::definition(types)))
                             .build(),
                     ),
                     (
@@ -809,7 +737,7 @@ macro_rules! bson_bodies {
                     (
                         "DbPointer".into(),
                         Variant::unnamed()
-                            .field(Field::new($bson::DbPointer::definition(types)))
+                            .field(Field::new(bson::DbPointer::definition(types)))
                             .build(),
                     ),
                 ],
@@ -817,84 +745,10 @@ macro_rules! bson_bodies {
             })
         }
     }
-    };
-}
-
-#[cfg(any(feature = "bson1", feature = "bson2", feature = "bson3"))]
-macro_rules! bson_impls {
-    ($bson:ident, $version:literal, all) => {
-        impl_ndt!(
-            @identity_version $version;
-            $bson::oid::ObjectId as BsonObjectId = named;
-            $bson::Timestamp as BsonTimestamp = named;
-            $bson::Binary as BsonBinary = named;
-            $bson::Regex as BsonRegex = named;
-            $bson::JavaScriptCodeWithScope as BsonJavaScriptCodeWithScope = named;
-            $bson::DbPointer as BsonDbPointer = named;
-            $bson::Document as PrimitiveMap<String, $bson::Bson> = named;
-            $bson::Bson as Bson = named;
-        );
-
-        bson_bodies!($bson, canonical);
-    };
-
-    ($bson:ident, $version:literal, basic) => {
-        impl_ndt!(
-            @identity_version $version;
-            $bson::oid::ObjectId as BsonObjectId = named;
-            $bson::Timestamp as BsonTimestamp = named;
-            $bson::Binary as BsonBinary = named;
-            $bson::Regex as BsonRegex = named;
-            $bson::DbPointer as BsonDbPointer = named;
-        );
-
-        impl_ndt!(
-            $bson::JavaScriptCodeWithScope as BsonJavaScriptCodeWithScope = named;
-            $bson::Document as PrimitiveMap<String, $bson::Bson> = named;
-            $bson::Bson as Bson = named;
-        );
-
-        bson_bodies!($bson, legacy);
-    };
-}
-
-#[cfg(feature = "bson1")]
-#[cfg_attr(docsrs, doc(cfg(feature = "bson1")))]
-const _: () = {
-    use bson1 as bson;
-    bson_impls!(bson, 1, basic);
-};
-
-#[cfg(feature = "bson2")]
-#[cfg_attr(docsrs, doc(cfg(feature = "bson2")))]
-const _: () = {
-    use bson2 as bson;
-    bson_impls!(bson, 2, all);
-
-    impl_ndt!(
-        bson::Uuid as str = inline;
-        bson::RawBsonRef<'a,> as Bson = passthrough;
-    );
-};
-
-#[cfg(feature = "bson3")]
-#[cfg_attr(docsrs, doc(cfg(feature = "bson3")))]
-const _: () = {
-    bson_impls!(bson, 3, all);
-
-    impl_ndt!(
-        bson::Uuid as str = inline;
-        bson::Utf8Lossy<T> as T = passthrough;
-        bson::RawBsonRef<'a,> as Bson = passthrough;
-    );
 };
 
 // Technically this can be u64 for formats not marked as human readable in Serde.
 // but we have no way of inspecting that as it's runtime. This is the most common output.
-#[cfg(feature = "bytesize1")]
-#[cfg_attr(docsrs, doc(cfg(feature = "bytesize1")))]
-impl_ndt!(bytesize1::ByteSize as String = inline);
-
 #[cfg(feature = "bytesize2")]
 #[cfg_attr(docsrs, doc(cfg(feature = "bytesize2")))]
 impl_ndt!(bytesize::ByteSize as String = inline);
@@ -1044,56 +898,42 @@ impl_ndt!(
     glam::ISizeVec4 as [isize; 4] = inline;
 );
 
-#[cfg(any(feature = "url1", feature = "url2"))]
-macro_rules! url_impls {
-    ($url:ident) => {
-        impl_ndt!(
-            $url::Url as str = inline;
-            $url::Host as UrlHost = inline;
-        );
-
-        struct UrlHost;
-        impl Type for UrlHost {
-            fn definition(types: &mut Types) -> DataType {
-                DataType::Enum(Enum {
-                    variants: vec![
-                        (
-                            "Domain".into(),
-                            Variant::unnamed()
-                                .field(Field::new(String::definition(types)))
-                                .build(),
-                        ),
-                        (
-                            "Ipv4".into(),
-                            Variant::unnamed()
-                                .field(Field::new(std::net::Ipv4Addr::definition(types)))
-                                .build(),
-                        ),
-                        (
-                            "Ipv6".into(),
-                            Variant::unnamed()
-                                .field(Field::new(std::net::Ipv6Addr::definition(types)))
-                                .build(),
-                        ),
-                    ],
-                    attributes: Attributes::default(),
-                })
-            }
-        }
-    };
-}
-
-#[cfg(feature = "url1")]
-#[cfg_attr(docsrs, doc(cfg(feature = "url1")))]
-const _: () = {
-    use url1 as url;
-    url_impls!(url);
-};
-
 #[cfg(feature = "url2")]
 #[cfg_attr(docsrs, doc(cfg(feature = "url2")))]
 const _: () = {
-    url_impls!(url);
+    impl_ndt!(
+        url::Url as str = inline;
+        url::Host as UrlHost = inline;
+    );
+
+    struct UrlHost;
+    impl Type for UrlHost {
+        fn definition(types: &mut Types) -> DataType {
+            DataType::Enum(Enum {
+                variants: vec![
+                    (
+                        "Domain".into(),
+                        Variant::unnamed()
+                            .field(Field::new(String::definition(types)))
+                            .build(),
+                    ),
+                    (
+                        "Ipv4".into(),
+                        Variant::unnamed()
+                            .field(Field::new(std::net::Ipv4Addr::definition(types)))
+                            .build(),
+                    ),
+                    (
+                        "Ipv6".into(),
+                        Variant::unnamed()
+                            .field(Field::new(std::net::Ipv6Addr::definition(types)))
+                            .build(),
+                    ),
+                ],
+                attributes: Attributes::default(),
+            })
+        }
+    }
 };
 
 #[cfg(feature = "either1")]
@@ -1953,110 +1793,3 @@ const _: () = {
         }
     }
 };
-
-#[cfg(all(test, feature = "bson2", feature = "bson3"))]
-mod bson_major_tests {
-    use crate::Types;
-
-    #[test]
-    fn several_majors_export_one_declaration() {
-        let bson_location = |types: &Types| {
-            types
-                .into_unsorted_iter()
-                .find(|ndt| ndt.name == "Bson")
-                .unwrap()
-                .location
-        };
-
-        let v2 = Types::default().register::<bson2::Bson>();
-        let v3 = Types::default().register::<bson::Bson>();
-        let v2_location = bson_location(&v2);
-        let v3_location = bson_location(&v3);
-        assert_ne!(v2_location, v3_location);
-
-        let types = Types::default()
-            .register::<bson::Bson>()
-            .register::<bson2::Bson>();
-
-        let declarations = types
-            .into_unsorted_iter()
-            .filter(|ndt| ndt.ty.is_some() && ndt.name == "Bson")
-            .collect::<Vec<_>>();
-        assert_eq!(declarations.len(), 1);
-        assert_eq!(declarations[0].location, v3_location);
-    }
-}
-
-#[cfg(all(test, feature = "bson1", feature = "bson3"))]
-mod bson1_major_tests {
-    use crate::Types;
-
-    #[test]
-    fn bson1_and_3_keep_separate_declarations() {
-        // bson 1's `Bson`, `Document` and `JavaScriptCodeWithScope` have a
-        // different wire shape, so they do not share the 2.x/3.x key.
-        let v3 = Types::default().register::<bson::Bson>();
-        let v3_object_id = v3
-            .into_unsorted_iter()
-            .find(|ndt| ndt.ty.is_some() && ndt.name == "ObjectId")
-            .unwrap()
-            .location;
-
-        for bson1_first in [false, true] {
-            let types = if bson1_first {
-                Types::default()
-                    .register::<bson1::Bson>()
-                    .register::<bson::Bson>()
-            } else {
-                Types::default()
-                    .register::<bson::Bson>()
-                    .register::<bson1::Bson>()
-            };
-
-            let declarations = types
-                .into_unsorted_iter()
-                .filter(|ndt| ndt.ty.is_some() && ndt.name == "Bson")
-                .collect::<Vec<_>>();
-            assert_eq!(declarations.len(), 2);
-            // Their `DateTime` and `Decimal128` bodies describe each major.
-            assert_ne!(declarations[0].ty, declarations[1].ty);
-
-            // Types whose shape does match still converge on version 3.
-            let object_ids = types
-                .into_unsorted_iter()
-                .filter(|ndt| ndt.ty.is_some() && ndt.name == "ObjectId")
-                .collect::<Vec<_>>();
-            assert_eq!(object_ids.len(), 1);
-            assert_eq!(object_ids[0].location, v3_object_id);
-        }
-    }
-}
-
-#[cfg(all(test, feature = "url1", feature = "url2"))]
-mod url_major_tests {
-    use crate::Types;
-
-    #[test]
-    fn inline_majors_do_not_conflict() {
-        let types = Types::default()
-            .register::<url::Url>()
-            .register::<url1::Url>();
-
-        // Both implementations are inline, so they register only hidden
-        // entries, which every exporter's duplicate-name check ignores.
-        assert_eq!(
-            types
-                .into_sorted_iter()
-                .filter(|ndt| ndt.ty.is_some())
-                .count(),
-            0
-        );
-        assert_eq!(
-            types
-                .into_unsorted_iter()
-                .filter(|ndt| ndt.name == "Url")
-                .count(),
-            2
-        );
-    }
-}

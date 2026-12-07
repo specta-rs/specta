@@ -46,10 +46,6 @@ toml1 = ["dep:toml", "std"]
 #! External types
 ## [uuid](https://docs.rs/uuid) 1.x
 uuid1 = ["dep:uuid"]
-## [ulid](https://docs.rs/ulid) 1.x
-ulid1 = ["dep:ulid1"]
-## [ulid](https://docs.rs/ulid) 2.x
-ulid2 = ["dep:ulid2"]
 ## [ulid](https://docs.rs/ulid) 3.x
 ulid3 = ["dep:ulid"]
 ## [chrono](https://docs.rs/chrono) 0.4.x
@@ -62,8 +58,6 @@ jiff1 = ["dep:jiff"]
 bigdecimal04 = ["dep:bigdecimal"]
 ## [rust_decimal](https://docs.rs/rust_decimal) 1.x
 rust_decimal1 = ["dep:rust_decimal"]
-## [indexmap](https://docs.rs/indexmap) 1.x
-indexmap1 = ["dep:indexmap1"]
 ## [indexmap](https://docs.rs/indexmap) 2.x
 indexmap2 = ["dep:indexmap"]
 ## [ordered-float](https://docs.rs/ordered-float) 3.x through 5.x. The version range is the policy for this crate, so the feature name carries no major.
@@ -84,26 +78,18 @@ ipnetwork021 = ["dep:ipnetwork"]
 mac_address1 = ["dep:mac_address"]
 ## [bit-vec](https://docs.rs/bit-vec) 0.10.x
 bit-vec010 = ["dep:bit-vec"]
-## [bson](https://docs.rs/bson) 1.x. Its `Bson`, `Document` and `JavaScriptCodeWithScope` differ from 2.x/3.x; using both reports a duplicate-name error. This describes 1.x's default `decimal128`: enabling bson1's own `decimal128` feature changes the wire shape and is not modelled.
-bson1 = ["dep:bson1", "std"]
-## [bson](https://docs.rs/bson) 2.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
-bson2 = ["dep:bson2", "std"]
-## [bson](https://docs.rs/bson) 3.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
+## [bson](https://docs.rs/bson) 3.x
 bson3 = ["dep:bson", "std"]
 ## [bytes](https://docs.rs/bytes) 1.x
 bytes1 = ["dep:bytes"]
 ## [uhlc](https://docs.rs/uhlc) 0.9.x
 uhlc09 = ["dep:uhlc"]
-## [bytesize](https://docs.rs/bytesize) 1.x
-bytesize1 = ["dep:bytesize1"]
 ## [bytesize](https://docs.rs/bytesize) 2.x
 bytesize2 = ["dep:bytesize"]
 ## [glam](https://docs.rs/glam) 0.34.x
 glam034 = ["dep:glam"]
 ## [tokio](https://docs.rs/tokio) 1.x
 tokio1 = ["dep:tokio"]
-## [url](https://docs.rs/url) 1.x. This pulls in `idna` 0.1, which is affected by RUSTSEC-2024-0421; prefer `url2` when possible.
-url1 = ["dep:url1", "std"]
 ## [url](https://docs.rs/url) 2.x
 url2 = ["dep:url", "std"]
 ## [either](https://docs.rs/either) 1.x
@@ -132,8 +118,6 @@ serde_json = { version = "1", optional = true, default-features = false, feature
 serde_yaml = { version = "0.9", optional = true, default-features = false, features = [] }
 toml = { version = "1.1", optional = true, default-features = false, features = ["serde"] }
 ulid = { version = "3", optional = true, default-features = false, features = [] }
-ulid1 = { package = "ulid", version = "1", optional = true, default-features = false, features = [] }
-ulid2 = { package = "ulid", version = "2", optional = true, default-features = false, features = [] }
 uuid = { version = "1", optional = true, default-features = false, features = [
 ] } # TODO: Downgraded for Bevy (argh)
 chrono = { version = "0.4", optional = true, default-features = false, features = ["clock"] }
@@ -143,9 +127,6 @@ rust_decimal = { version = "1", optional = true, default-features = false, featu
 indexmap = { version = "2", optional = true, default-features = false, features = [
   "std",
 ] } # TODO: Don't require `std`
-indexmap1 = { package = "indexmap", version = "1", optional = true, default-features = false, features = [
-  "std",
-] }
 ordered-float = { version = ">=3, <6", optional = true, default-features = false }
 heapless = { version = "0.9", optional = true, default-features = false, features = [] }
 semver = { version = "1", optional = true, default-features = false, features = [] }
@@ -156,16 +137,12 @@ ipnetwork = { version = "0.21", optional = true, default-features = false, featu
 mac_address = { version = "1", optional = true, default-features = false, features = [] }
 bit-vec = { version = "0.10", optional = true, default-features = false, features = [] }
 bson = { version = "3", optional = true, default-features = false, features = ["compat-3-0-0"] }
-bson1 = { package = "bson", version = "1", optional = true, default-features = false }
-bson2 = { package = "bson", version = "2", optional = true, default-features = false }
 bytes = { version = "1", optional = true, default-features = false, features = [] }
 uhlc = { version = "0.9", optional = true, default-features = false, features = [] }
 bytesize = { version = "2", optional = true, default-features = false, features = [] }
-bytesize1 = { package = "bytesize", version = "1", optional = true, default-features = false, features = [] }
 glam = { version = "0.34", optional = true, default-features = false, features = ["std", "all-types"] }
 tokio = { version = "1", optional = true, default-features = false, features = ["sync"] }
 url = { version = "2", optional = true, default-features = false }
-url1 = { package = "url", version = "1", optional = true, default-features = false }
 either = { version = "1", optional = true, default-features = false }
 error-stack = { version = "0.8", optional = true, default-features = false }
 bevy_ecs = { version = "0.20", optional = true, default-features = false, features = ["std"] }

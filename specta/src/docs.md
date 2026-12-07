@@ -78,9 +78,7 @@ these types.
 
 Features for third-party crates carry the version that bounds the supported range in their name: the major for 1.x and newer (`uuid1`, `tokio1`), and the major and minor for 0.x (`chrono04`, `glam034`, `smol_str03`). Support for a new major of a crate can then arrive as a new feature in a minor release of Specta rather than a major one. The pre-2.0 unversioned names are gone rather than aliased, so a manifest that enabled `uuid` now says `uuid1` and one that enabled `chrono` says `chrono04`; every versioned feature states the range it applies to.
 
-Named types have a nominal identity: every `Type` implementation is its own declaration, so two types are never merged just because they share a name. A type can opt into a shared identity with `#[specta(identity(key = "...", version = N))]`. Every implementation with that key is one declaration, and the highest enabled `version` provides it; this is how specta's own built-in implementations merge several majors of a crate. A major whose wire shape differs keeps a separate declaration, so enabling both and using both reports the exporter's duplicate-name error.
-
-Range features (`ordered-float`, `arrayvec`) resolve to one crate version chosen by Cargo, not by your manifest: Cargo picks the highest version in the range. If you depend on a lower major, pin it with `cargo update -p ordered-float@5.x --precise 4.y` (or the corresponding `-p` for `arrayvec`). A feature for a single major can be added without breaking anyone; the range features stay for compatibility.
+Named types have a nominal identity: every `Type` implementation is its own declaration, so two types are never merged just because they share a name, and exporting both reports the exporter's duplicate-name error. A type can opt into a shared identity with `#[specta(identity(key = "...", version = N))]`: every implementation with that key is one declaration, and the highest `version` provides it.
 
 [//]: # (FEATURE_FLAGS_START)
 Core Features
@@ -98,15 +96,12 @@ Compatibility
 External types
 
 - `uuid1` - [uuid](https://docs.rs/uuid) 1.x
-- `ulid1` - [ulid](https://docs.rs/ulid) 1.x
-- `ulid2` - [ulid](https://docs.rs/ulid) 2.x
 - `ulid3` - [ulid](https://docs.rs/ulid) 3.x
 - `chrono04` - [chrono](https://docs.rs/chrono) 0.4.x
 - `time03` - [time](https://docs.rs/time) 0.3.x
 - `jiff1` - [jiff](https://docs.rs/jiff) 1.x
 - `bigdecimal04` - [bigdecimal](https://docs.rs/bigdecimal) 0.4.x
 - `rust_decimal1` - [rust_decimal](https://docs.rs/rust_decimal) 1.x
-- `indexmap1` - [indexmap](https://docs.rs/indexmap) 1.x
 - `indexmap2` - [indexmap](https://docs.rs/indexmap) 2.x
 - `ordered-float` - [ordered-float](https://docs.rs/ordered-float) 3.x through 5.x. The version range is the policy for this crate, so the feature name carries no major.
 - `heapless` - [heapless](https://docs.rs/heapless) 0.9.x. The supported API generation is the policy for this crate, so the feature name carries no major.
@@ -117,16 +112,12 @@ External types
 - `ipnetwork021` - [ipnetwork](https://docs.rs/ipnetwork) 0.21.x
 - `mac_address1` - [mac_address](https://docs.rs/mac_address) 1.x
 - `bit-vec010` - [bit-vec](https://docs.rs/bit-vec) 0.10.x
-- `bson1` - [bson](https://docs.rs/bson) 1.x. Its `Bson`, `Document` and `JavaScriptCodeWithScope` differ from 2.x/3.x; using both reports a duplicate-name error. This describes 1.x's default `decimal128`: enabling bson1's own `decimal128` feature changes the wire shape and is not modelled.
-- `bson2` - [bson](https://docs.rs/bson) 2.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
-- `bson3` - [bson](https://docs.rs/bson) 3.x. The newest enabled major provides the declaration for a type whose wire shape matches; a major with a different shape exports a separate declaration.
+- `bson3` - [bson](https://docs.rs/bson) 3.x
 - `bytes1` - [bytes](https://docs.rs/bytes) 1.x
 - `uhlc09` - [uhlc](https://docs.rs/uhlc) 0.9.x
-- `bytesize1` - [bytesize](https://docs.rs/bytesize) 1.x
 - `bytesize2` - [bytesize](https://docs.rs/bytesize) 2.x
 - `glam034` - [glam](https://docs.rs/glam) 0.34.x
 - `tokio1` - [tokio](https://docs.rs/tokio) 1.x
-- `url1` - [url](https://docs.rs/url) 1.x. This pulls in `idna` 0.1, which is affected by RUSTSEC-2024-0421; prefer `url2` when possible.
 - `url2` - [url](https://docs.rs/url) 2.x
 - `either1` - [either](https://docs.rs/either) 1.x
 - `error-stack08` - [error-stack](https://docs.rs/error-stack) 0.8.x
