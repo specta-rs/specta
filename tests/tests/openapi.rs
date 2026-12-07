@@ -1809,3 +1809,114 @@ fn inline_operation_bodies_resolve_per_phase() {
         "the inline body and the probe must leave no components behind: {document}"
     );
 }
+
+/// A real component named by the same rename an inline body carries.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct NamedBody {
+    #[allow(dead_code)]
+    value: u32,
+}
+
+/// An inline body whose container rename matches a real component. The rename
+/// means nothing for a body with no name of its own, and must not rename the
+/// temporary declaration the resolver formats.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+#[serde(rename = "NamedBody")]
+struct InlineRenamedClash {
+    #[allow(dead_code)]
+    other: u32,
+}
+
+fn component_names(document: &serde_json::Value) -> Vec<&str> {
+    document["components"]["schemas"]
+        .as_object()
+        .map(|schemas| schemas.keys().map(String::as_str).collect())
+        .unwrap_or_default()
+}
+
+fn assert_only_named_body_components(document: &serde_json::Value) {
+    assert_eq!(
+        component_names(document),
+        ["NamedBody"],
+        "the temporary declaration must not leak or rename the user's: {document}"
+    );
+    let request = &document["paths"]["/clash"]["post"]["requestBody"]["content"]["application/json"]
+        ["schema"];
+    assert!(
+        request.get("$ref").is_none(),
+        "an inline body stays in place: {request}"
+    );
+    assert_eq!(
+        request["properties"]["other"]["type"], "integer",
+        "{request}"
+    );
+}
+
+#[test]
+fn an_inline_body_container_rename_does_not_reach_its_temporary_declaration() {
+    let types = Types::default()
+        .register::<NamedBody>()
+        .register::<InlineRenamedClash>();
+    for (name, format) in [
+        ("unified", Box::new(specta_serde::Format) as Box<dyn Format>),
+        (
+            "phased",
+            Box::new(specta_serde::PhasesFormat) as Box<dyn Format>,
+        ),
+    ] {
+        let document = OpenApi::default()
+            .operation(
+                Operation::post("/clash")
+                    .request_body::<InlineRenamedClash>()
+                    .response::<NamedBody>(200, "Created"),
+            )
+            .export_document(&types, format)
+            .unwrap_or_else(|err| panic!("{name} export failed: {err}"));
+        assert_only_named_body_components(&document);
+        assert_eq!(
+            document["paths"]["/clash"]["post"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/NamedBody"
+        );
+    }
+}
+
+/// A user type occupying the generated phase name of the temporary declaration
+/// must not be clashed with either.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(non_camel_case_types)]
+struct __specta_openapi_probe_type_Serialize {
+    #[allow(dead_code)]
+    value: u32,
+}
+
+#[test]
+fn a_probe_temp_name_cannot_take_a_users_phase_name() {
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/halves")
+                .request_body::<InlinePhaseBody>()
+                .response::<__specta_openapi_probe_type_Serialize>(200, "Created"),
+        )
+        .export_document(
+            &Types::default()
+                .register::<__specta_openapi_probe_type_Serialize>()
+                .register::<InlinePhaseBody>(),
+            specta_serde::PhasesFormat,
+        )
+        .expect("export should succeed");
+
+    assert_eq!(
+        component_names(&document),
+        ["__specta_openapi_probe_type_Serialize"],
+        "the generated declaration names must avoid a user's phase name: {document}"
+    );
+    assert_eq!(
+        document["paths"]["/halves"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+            ["$ref"],
+        "#/components/schemas/__specta_openapi_probe_type_Serialize"
+    );
+}

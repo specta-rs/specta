@@ -252,13 +252,26 @@ fn phase_datatype(
 
 /// The body of an operation type, which a synthetic declaration carries.
 fn declared_body(dt: &DataType) -> DataType {
-    match dt {
+    let mut body = match dt {
         DataType::Reference(Reference::Named(reference)) => match &reference.inner {
             NamedReferenceType::Inline { dt, .. } => (**dt).clone(),
             _ => dt.clone(),
         },
         dt => dt.clone(),
-    }
+    };
+
+    // A container rename names a declaration, and an inline body has no name
+    // of its own: keeping it would rename the temporary declaration built from
+    // the body, colliding with (and renaming) the component it matches.
+    let attributes = match &mut body {
+        DataType::Struct(strct) => &mut strct.attributes,
+        DataType::Enum(enm) => &mut enm.attributes,
+        _ => return body,
+    };
+    attributes.remove("serde:container:rename_serialize");
+    attributes.remove("serde:container:rename_deserialize");
+
+    body
 }
 
 /// Whether a named reference is exported as a component of its own.
@@ -308,18 +321,36 @@ fn visible_names(types: &Types) -> HashSet<String> {
 }
 
 /// A name no visible declaration uses, reserved in `names`.
+///
+/// The phase names a `PhasesFormat` split derives from it are reserved with it,
+/// so a later declaration (or a user's type) cannot take one.
 fn unique_name(names: &mut HashSet<String>, kind: &str) -> String {
     let base = match kind {
         "probe" => PROBE.to_string(),
         _ => format!("{PROBE}_type"),
     };
-    if names.insert(base.clone()) {
-        return base;
-    }
+    // The temporary declarations are declarations too: a later split renames
+    // their halves to `{name}_Serialize` and `{name}_Deserialize`.
+    let is_free = |names: &HashSet<String>, name: &str| {
+        ["", "_Serialize", "_Deserialize"]
+            .iter()
+            .all(|suffix| !names.contains(&format!("{name}{suffix}")))
+    };
+    let reserve = |names: &mut HashSet<String>, name: &str| {
+        for suffix in ["", "_Serialize", "_Deserialize"] {
+            names.insert(format!("{name}{suffix}"));
+        }
+    };
+
     let mut index = 0;
     loop {
-        let name = format!("{base}_{index}");
-        if names.insert(name.clone()) {
+        let name = if index == 0 {
+            base.clone()
+        } else {
+            format!("{base}_{}", index - 1)
+        };
+        if is_free(names, &name) {
+            reserve(names, &name);
             return name;
         }
         index += 1;
