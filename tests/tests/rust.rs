@@ -645,6 +645,46 @@ fn formats_generic_defaults_and_helper_type_graphs() {
     );
 }
 
+/// `inline` and `reference` render a datatype that is not part of the graph,
+/// so the caller's format must still be applied to it.
+/// https://github.com/specta-rs/specta/pull/645
+#[test]
+fn inline_applies_the_format_to_the_datatype() {
+    struct Promote;
+
+    impl Format for Promote {
+        fn map_types<'a>(
+            &'a self,
+            types: &'a Types,
+        ) -> Result<Cow<'a, Types>, specta::FormatError> {
+            Ok(Cow::Borrowed(types))
+        }
+
+        fn map_type<'a>(
+            &'a self,
+            _: &'a Types,
+            ty: &'a DataType,
+        ) -> Result<Cow<'a, DataType>, specta::FormatError> {
+            Ok(match ty {
+                DataType::Primitive(specta::datatype::Primitive::i8) => {
+                    Cow::Owned(DataType::Primitive(specta::datatype::Primitive::i16))
+                }
+                ty => Cow::Borrowed(ty),
+            })
+        }
+    }
+
+    let ty = DataType::Nullable(Box::new(DataType::Primitive(
+        specta::datatype::Primitive::i8,
+    )));
+    assert_eq!(
+        Rust::default()
+            .inline(&Types::default(), &ty, Promote)
+            .unwrap(),
+        "::std::option::Option<i16>"
+    );
+}
+
 #[test]
 fn opaque_renderer_and_inline_helpers() {
     let mut types = Types::default();

@@ -191,7 +191,8 @@ impl Rust {
             .format(&format)
             .map_err(|source| Error::format("type graph formatter failed", "<inline>", source))?;
         let types = &formatted;
-        let ty = map_datatype(Some(&Identity), types, ty, "<inline>")?;
+        // `ty` is not part of the graph, so `Types::format` did not see it.
+        let ty = map_datatype(Some(&format), types, ty, "<inline>")?;
         render_datatype(self, None, types, &ty, "<inline>")
     }
 
