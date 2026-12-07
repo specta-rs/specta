@@ -508,10 +508,165 @@ fn reference_module_path(types: &Types, r: &NamedReference) -> Result<Option<Str
 }
 
 fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
-    types
+    let formatted = types
         .format(format)
-        .map(Cow::Owned)
-        .map_err(|err| Error::format("type graph formatter failed", err))
+        .map_err(|err| Error::format("type graph formatter failed", err))?;
+    format_branded_payloads(formatted, format).map(Cow::Owned)
+}
+
+/// Formats the payload of every [`Branded`] in `types`.
+///
+/// [`Types::format`] cannot see inside an opaque reference, so it leaves
+/// branded payloads untouched; they are formatted here exactly once.
+fn format_branded_payloads(mut types: Types, format: &dyn Format) -> Result<Types, Error> {
+    // Most graphs have no branded type; skip the copy below for them.
+    let declarations = types.iter_unsorted().flat_map(|ndt| {
+        ndt.generics
+            .iter()
+            .filter_map(|generic| generic.default.as_ref())
+            .chain(&ndt.ty)
+    });
+    if !declarations.chain(types.roots()).any(contains_branded) {
+        return Ok(types);
+    }
+
+    let source = types.clone();
+    let mut result = Ok(());
+    let mut visit = |dt: &mut DataType, path: &mut FormatPath| {
+        if result.is_ok() {
+            result = format_branded_in(dt, &source, format, path);
+        }
+    };
+
+    types.for_each_named_mut(|ndt| {
+        let mut path = FormatPath::default();
+        path.with(PathSegment::Name(ndt.name.clone()), |path| {
+            for generic in ndt.generics.to_mut() {
+                if let Some(default) = &mut generic.default {
+                    visit(default, path);
+                }
+            }
+            if let Some(ty) = &mut ndt.ty {
+                visit(ty, path);
+            }
+        });
+    });
+    let types = types.map_roots(|mut root| {
+        visit(&mut root, &mut FormatPath::default());
+        root
+    });
+
+    result.map(|()| types)
+}
+
+/// Whether a [`Branded`] is reachable from `dt` without following named
+/// references.
+fn contains_branded(dt: &DataType) -> bool {
+    let fields = |fields: &Fields| match fields {
+        Fields::Unit => false,
+        Fields::Unnamed(unnamed) => unnamed
+            .fields
+            .iter()
+            .filter_map(|field| field.ty.as_ref())
+            .any(contains_branded),
+        Fields::Named(named) => named
+            .fields
+            .iter()
+            .filter_map(|(_, field)| field.ty.as_ref())
+            .any(contains_branded),
+    };
+
+    match dt {
+        DataType::Primitive(_) | DataType::Generic(_) => false,
+        DataType::List(list) => contains_branded(&list.ty),
+        DataType::Map(map) => contains_branded(map.key_ty()) || contains_branded(map.value_ty()),
+        DataType::Nullable(inner) => contains_branded(inner),
+        DataType::Tuple(tuple) => tuple.elements.iter().any(contains_branded),
+        DataType::Intersection(parts) => parts.iter().any(contains_branded),
+        DataType::Struct(strct) => fields(&strct.fields),
+        DataType::Enum(enm) => enm
+            .variants
+            .iter()
+            .any(|(_, variant)| fields(&variant.fields)),
+        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+            NamedReferenceType::Inline { dt, .. } => contains_branded(dt),
+            NamedReferenceType::Reference { generics, .. } => {
+                generics.iter().any(|(_, ty)| contains_branded(ty))
+            }
+            NamedReferenceType::Recursive(_) => false,
+        },
+        DataType::Reference(Reference::Opaque(reference)) => {
+            reference.downcast_ref::<Branded>().is_some()
+        }
+    }
+}
+
+/// Replaces each [`Branded`] reachable from `dt` with one whose payload is
+/// formatted. Named references are not followed: their declarations are
+/// visited on their own.
+fn format_branded_in(
+    dt: &mut DataType,
+    types: &Types,
+    format: &dyn Format,
+    path: &mut FormatPath,
+) -> Result<(), Error> {
+    let fields = |fields: &mut Fields, path: &mut FormatPath| -> Result<(), Error> {
+        match fields {
+            Fields::Unit => Ok(()),
+            Fields::Unnamed(unnamed) => unnamed
+                .fields
+                .iter_mut()
+                .filter_map(|field| field.ty.as_mut())
+                .try_for_each(|ty| format_branded_in(ty, types, format, path)),
+            Fields::Named(named) => named.fields.iter_mut().try_for_each(|(name, field)| {
+                let Some(ty) = &mut field.ty else {
+                    return Ok(());
+                };
+                path.with(PathSegment::Name(name.clone()), |path| {
+                    format_branded_in(ty, types, format, path)
+                })
+            }),
+        }
+    };
+
+    match dt {
+        DataType::Primitive(_) | DataType::Generic(_) => Ok(()),
+        DataType::List(list) => format_branded_in(&mut list.ty, types, format, path),
+        DataType::Map(map) => {
+            format_branded_in(map.key_ty_mut(), types, format, path)?;
+            format_branded_in(map.value_ty_mut(), types, format, path)
+        }
+        DataType::Nullable(inner) => format_branded_in(inner, types, format, path),
+        DataType::Tuple(tuple) => tuple
+            .elements
+            .iter_mut()
+            .try_for_each(|element| format_branded_in(element, types, format, path)),
+        DataType::Intersection(parts) => parts
+            .iter_mut()
+            .try_for_each(|part| format_branded_in(part, types, format, path)),
+        DataType::Struct(strct) => fields(&mut strct.fields, path),
+        DataType::Enum(enm) => enm
+            .variants
+            .iter_mut()
+            .try_for_each(|(_, variant)| fields(&mut variant.fields, path)),
+        DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
+            NamedReferenceType::Inline { dt, .. } => format_branded_in(dt, types, format, path),
+            NamedReferenceType::Reference { generics, .. } => generics
+                .iter_mut()
+                .try_for_each(|(_, ty)| format_branded_in(ty, types, format, path)),
+            NamedReferenceType::Recursive(_) => Ok(()),
+        },
+        DataType::Reference(Reference::Opaque(reference)) => {
+            let Some(branded) = reference.downcast_ref::<Branded>() else {
+                return Ok(());
+            };
+            let payload = map_datatype_format(Some(format), types, branded.ty(), path)?;
+            if let Cow::Owned(payload) = payload {
+                *dt = Reference::opaque(Branded::new(branded.brand().clone(), payload)).into();
+            }
+            Ok(())
+        }
+    }
 }
 
 fn render_runtime(exporter: &Exporter, framework_runtime: Cow<'static, str>) -> String {
@@ -534,12 +689,13 @@ fn render_runtime(exporter: &Exporter, framework_runtime: Cow<'static, str>) -> 
 /// Apply `format` to `dt`, descending into its children only where the format
 /// left the node unchanged.
 ///
-/// A `Cow::Owned` result is the format's complete rendering of that position:
-/// formats which rewrite a container (`specta_serde::Format` maps every field
-/// itself) return the whole subtree already mapped, so descending into it would
-/// format those nodes a second time. `Cow::Borrowed` means "unchanged", so the
-/// children are offered to the format in turn - that is what lets a leaf-only
-/// format (say, `u32` -> `str`) reach primitives nested in a struct.
+/// This follows the rule of `Types::format`: a `Cow::Owned` result that
+/// differs from `dt` is the format's complete rendering of that position, so
+/// descending into it would format those nodes a second time. A `Cow::Borrowed`
+/// result, or an owned one equal to `dt`, means "unchanged", so the children are
+/// offered to the format in turn - that is what lets a leaf-only format (say,
+/// `u32` -> `str`) reach primitives nested in a struct. Unlike `Types::format`,
+/// this also descends into `Branded` payloads.
 ///
 /// Each datatype in a named body is therefore formatted exactly once, matching
 /// the single-pass contract the other exporters follow.
@@ -560,8 +716,11 @@ fn map_datatype_format<'a>(
     };
 
     match format.map_type(types, dt) {
-        Ok(Cow::Owned(dt)) => Ok(Cow::Owned(dt)),
-        Ok(Cow::Borrowed(dt)) => map_datatype_format_children(format, types, dt, path),
+        // A changed owned node is the format's result and owns its subtree.
+        Ok(Cow::Owned(mapped)) if mapped != *dt => Ok(Cow::Owned(mapped)),
+        // A borrowed or equal owned result is unchanged, so its children are
+        // offered to the format in turn, as in `Types::format`.
+        Ok(_) => map_datatype_format_children(format, types, dt, path),
         Err(err) => {
             // Formats commonly reject an unresolved generic, so a rejected node
             // is still offered to the format child by child.

@@ -1908,3 +1908,61 @@ fn map_type_is_not_reapplied_inside_its_own_result() {
         "the root and each named definition should be formatted exactly once:\n{output}"
     );
 }
+
+/// Rewrites every `u64` to `string` and clones every other node, the way a
+/// leaf-only formatter does.
+struct U64AsString;
+
+impl Format for U64AsString {
+    fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, specta::FormatError> {
+        Ok(Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<Cow<'a, DataType>, specta::FormatError> {
+        Ok(Cow::Owned(match dt {
+            DataType::Primitive(Primitive::u64) => Primitive::str.into(),
+            dt => dt.clone(),
+        }))
+    }
+}
+
+specta_typescript::branded!(struct BrandedCount(u64) as "count");
+
+/// A `Branded` payload is opaque to the shared traversal, so the TypeScript
+/// exporter formats it itself; a `u64` inside one used to reach the renderer
+/// unformatted and fail as a forbidden bigint.
+/// https://github.com/specta-rs/specta/pull/645#discussion_r4711252551
+#[test]
+fn branded_payloads_are_formatted() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct HasBrandedCount {
+        count: BrandedCount,
+    }
+
+    let output = Typescript::default()
+        .export(&Types::default().register::<HasBrandedCount>(), U64AsString)
+        .expect("the formatter rewrites the branded u64");
+    assert!(
+        output.contains("string & { readonly __brand: \"count\" }"),
+        "{output}"
+    );
+}
+
+/// The fragment walk follows the shared rule: an owned result equal to its
+/// input is unchanged, so its children are still formatted.
+/// https://github.com/specta-rs/specta/pull/645#discussion_r4711252551
+#[test]
+fn fragments_descend_into_owned_unchanged_nodes() {
+    let mut types = Types::default();
+    let dt = <(u64, Vec<u64>)>::definition(&mut types);
+    let output = Exporter::from(Typescript::default())
+        .framework_runtime(move |exporter| exporter.inline(&dt).map(Cow::Owned))
+        .export(&types, U64AsString)
+        .expect("the fragment's u64 leaves are formatted");
+    assert!(output.contains("[string, string[]]"), "{output}");
+}
