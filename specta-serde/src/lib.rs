@@ -280,11 +280,15 @@ impl specta::Format for PhasesFormat {
 
         let mut split_types = HashSet::new();
         for (key, ndt) in &originals {
-            if ndt
+            // An overridden type keeps its container attributes on the
+            // declaration, so a per-phase container rename splits it even when
+            // the replacement body is phase-symmetric.
+            let body_differs = ndt
                 .ty
                 .as_ref()
-                .is_some_and(|ty| has_local_phase_difference(ty).unwrap_or(false))
-            {
+                .is_some_and(|ty| has_local_phase_difference(ty).unwrap_or(false));
+            let (serialize_name, deserialize_name) = phase_container_names(ndt)?;
+            if body_differs || serialize_name != deserialize_name {
                 split_types.insert(key.clone());
             }
         }
@@ -5597,17 +5601,21 @@ fn rewrite_named_type_for_phase(ndt: &mut NamedDataType, mode: PhaseRewrite) -> 
 /// deserialize renames agree (defaulting a missing side to the type's own
 /// name), or `None` when the phases have distinct names or no rename at all.
 fn symmetric_container_rename(ndt: &NamedDataType) -> Result<Option<String>, Error> {
-    let original_name = ndt.name.as_ref();
-    let serialize_rename = renamed_type_name_for_phase(ndt, PhaseRewrite::Serialize)?;
-    let deserialize_rename = renamed_type_name_for_phase(ndt, PhaseRewrite::Deserialize)?;
+    let (serialize, deserialize) = phase_container_names(ndt)?;
+    Ok((serialize == deserialize && serialize != ndt.name.as_ref()).then_some(serialize))
+}
 
-    let effective_serialize = serialize_rename.as_deref().unwrap_or(original_name);
-    let effective_deserialize = deserialize_rename.as_deref().unwrap_or(original_name);
-
-    Ok(
-        (effective_serialize == effective_deserialize && effective_serialize != original_name)
-            .then(|| effective_serialize.to_string()),
-    )
+/// The effective container name of each phase, defaulting a phase without a
+/// rename to the declaration's own name.
+fn phase_container_names(ndt: &NamedDataType) -> Result<(String, String), Error> {
+    let effective = |mode| {
+        renamed_type_name_for_phase(ndt, mode)
+            .map(|rename| rename.unwrap_or_else(|| ndt.name.to_string()))
+    };
+    Ok((
+        effective(PhaseRewrite::Serialize)?,
+        effective(PhaseRewrite::Deserialize)?,
+    ))
 }
 
 fn split_type_name(original: &NamedDataType, mode: PhaseRewrite) -> Result<String, Error> {

@@ -754,3 +754,96 @@ fn override_does_not_export_its_conversion_type() {
     );
     assert!(!ts.contains("ConversionTarget"), "{ts}");
 }
+
+/// An overridden type keeps its container attributes on the declaration, so a
+/// per-phase container rename has to split it just like a plain struct even
+/// though the replacement body has no phases of its own.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, type = String)]
+#[serde(rename(serialize = "SerName", deserialize = "DeName"))]
+struct SplitRename {
+    #[allow(dead_code)]
+    value: u32,
+}
+
+/// The plain-struct control for `SplitRename`.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(rename(serialize = "PlainSerName", deserialize = "PlainDeName"))]
+struct PlainSplitRename {
+    #[allow(dead_code)]
+    value: u32,
+}
+
+#[test]
+fn overridden_type_with_phase_rename_splits_like_a_struct() {
+    let err = Typescript::default()
+        .export(
+            &Types::default().register::<SplitRename>(),
+            specta_serde::Format,
+        )
+        .expect_err("a per-phase container rename still requires PhasesFormat");
+    assert!(err.to_string().contains("SplitRename"), "{err}");
+
+    let overridden = Typescript::default()
+        .export(
+            &Types::default().register::<SplitRename>(),
+            specta_serde::PhasesFormat,
+        )
+        .expect("PhasesFormat should split the overridden type");
+
+    assert!(
+        overridden.contains("export type SerName = string;")
+            && overridden.contains("export type DeName = string;"),
+        "expected one declaration per authored phase name, got:\n{overridden}"
+    );
+    assert!(
+        overridden.contains("export type SplitRename = SerName | DeName;"),
+        "expected the phase wrapper to reference both halves, got:\n{overridden}"
+    );
+
+    let plain = Typescript::default()
+        .export(
+            &Types::default().register::<PlainSplitRename>(),
+            specta_serde::PhasesFormat,
+        )
+        .expect("the plain struct splits");
+
+    assert!(
+        plain.contains("export type PlainSerName = ")
+            && plain.contains("export type PlainDeName = ")
+            && plain.contains("export type PlainSplitRename = PlainSerName | PlainDeName;"),
+        "expected the plain struct to name its halves the same way, got:\n{plain}"
+    );
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SplitRenameHolder {
+    value: SplitRename,
+}
+
+/// A field of the overridden type resolves to the half matching the phase it
+/// is rendered for.
+#[test]
+fn a_split_overridden_type_is_referenced_by_phase() {
+    let ts = Typescript::default()
+        .export(
+            &Types::default()
+                .register::<SplitRename>()
+                .register::<SplitRenameHolder>(),
+            specta_serde::PhasesFormat,
+        )
+        .expect("PhasesFormat should export the holder");
+
+    assert!(
+        ts.contains("export type SplitRenameHolder_Serialize = {")
+            && ts.contains("value: SerName,"),
+        "expected the serialize half to reference the serialize phase, got:\n{ts}"
+    );
+    assert!(
+        ts.contains("export type SplitRenameHolder_Deserialize = {")
+            && ts.contains("value: DeName,"),
+        "expected the deserialize half to reference the deserialize phase, got:\n{ts}"
+    );
+}
