@@ -508,25 +508,50 @@ fn reference_module_path(types: &Types, r: &NamedReference) -> Result<Option<Str
 }
 
 fn format_graph(types: &Types, format: &dyn Format) -> Result<Types, Error> {
+    // Collected before formatting, so a `Branded` the formatter makes is not in
+    // the set. `types` stays borrowed until the post-pass ends, so none of these
+    // allocations can be freed and its address reused by a new `Branded`.
+    let mut originals = HashSet::new();
+    types
+        .iter_unsorted()
+        .flat_map(declaration_datatypes)
+        .chain(types.roots())
+        .for_each(|dt| collect_branded(dt, &mut originals));
+
     let formatted = types
         .format(format)
         .map_err(|err| Error::format("type graph formatter failed", err))?;
-    format_branded_payloads(formatted, format)
+    format_branded_payloads(formatted, format, &originals)
 }
 
-/// Formats the payload of every [`Branded`] in `types`.
+/// The generic defaults and body of a declaration.
+fn declaration_datatypes(ndt: &NamedDataType) -> impl Iterator<Item = &DataType> {
+    ndt.generics
+        .iter()
+        .filter_map(|generic| generic.default.as_ref())
+        .chain(&ndt.ty)
+}
+
+/// The addresses of the [`Branded`] values in the caller's graph.
+///
+/// A `DataType` clone shares the opaque reference's allocation, so a
+/// `Branded` that formatting kept has the same address afterwards.
+type OriginalBrands = HashSet<*const Branded>;
+
+/// Formats the payload of every [`Branded`] in `types` that came from the
+/// caller's graph.
 ///
 /// [`Types::format`] cannot see inside an opaque reference, so it leaves
-/// branded payloads untouched; they are formatted here exactly once.
-fn format_branded_payloads(mut types: Types, format: &dyn Format) -> Result<Types, Error> {
+/// branded payloads untouched; they are formatted here exactly once. A
+/// `Branded` the formatter produced is its own result, so its payload is not
+/// formatted again.
+fn format_branded_payloads(
+    mut types: Types,
+    format: &dyn Format,
+    originals: &OriginalBrands,
+) -> Result<Types, Error> {
     // Most graphs have no branded type; skip the copy below for them.
-    let declarations = types.iter_unsorted().flat_map(|ndt| {
-        ndt.generics
-            .iter()
-            .filter_map(|generic| generic.default.as_ref())
-            .chain(&ndt.ty)
-    });
-    if !declarations.chain(types.roots()).any(contains_branded) {
+    if originals.is_empty() {
         return Ok(types);
     }
 
@@ -534,7 +559,7 @@ fn format_branded_payloads(mut types: Types, format: &dyn Format) -> Result<Type
     let mut result = Ok(());
     let mut visit = |dt: &mut DataType, path: &mut FormatPath| {
         if result.is_ok() {
-            result = format_branded_in(dt, &source, format, path);
+            result = format_branded_in(dt, &source, format, originals, path);
         }
     };
 
@@ -559,55 +584,64 @@ fn format_branded_payloads(mut types: Types, format: &dyn Format) -> Result<Type
     result.map(|()| types)
 }
 
-/// Whether a [`Branded`] is reachable from `dt` without following named
-/// references.
-fn contains_branded(dt: &DataType) -> bool {
-    let fields = |fields: &Fields| match fields {
-        Fields::Unit => false,
+/// Records the address of each [`Branded`] reachable from `dt` without
+/// following named references.
+fn collect_branded(dt: &DataType, out: &mut OriginalBrands) {
+    let fields = |fields: &Fields, out: &mut OriginalBrands| match fields {
+        Fields::Unit => {}
         Fields::Unnamed(unnamed) => unnamed
             .fields
             .iter()
             .filter_map(|field| field.ty.as_ref())
-            .any(contains_branded),
+            .for_each(|ty| collect_branded(ty, out)),
         Fields::Named(named) => named
             .fields
             .iter()
             .filter_map(|(_, field)| field.ty.as_ref())
-            .any(contains_branded),
+            .for_each(|ty| collect_branded(ty, out)),
     };
 
     match dt {
-        DataType::Primitive(_) | DataType::Generic(_) => false,
-        DataType::List(list) => contains_branded(&list.ty),
-        DataType::Map(map) => contains_branded(map.key_ty()) || contains_branded(map.value_ty()),
-        DataType::Nullable(inner) => contains_branded(inner),
-        DataType::Tuple(tuple) => tuple.elements.iter().any(contains_branded),
-        DataType::Intersection(parts) => parts.iter().any(contains_branded),
-        DataType::Struct(strct) => fields(&strct.fields),
+        DataType::Primitive(_) | DataType::Generic(_) => {}
+        DataType::List(list) => collect_branded(&list.ty, out),
+        DataType::Map(map) => {
+            collect_branded(map.key_ty(), out);
+            collect_branded(map.value_ty(), out);
+        }
+        DataType::Nullable(inner) => collect_branded(inner, out),
+        DataType::Tuple(tuple) => tuple
+            .elements
+            .iter()
+            .for_each(|ty| collect_branded(ty, out)),
+        DataType::Intersection(parts) => parts.iter().for_each(|ty| collect_branded(ty, out)),
+        DataType::Struct(strct) => fields(&strct.fields, out),
         DataType::Enum(enm) => enm
             .variants
             .iter()
-            .any(|(_, variant)| fields(&variant.fields)),
+            .for_each(|(_, variant)| fields(&variant.fields, out)),
         DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-            NamedReferenceType::Inline { dt, .. } => contains_branded(dt),
+            NamedReferenceType::Inline { dt, .. } => collect_branded(dt, out),
             NamedReferenceType::Reference { generics, .. } => {
-                generics.iter().any(|(_, ty)| contains_branded(ty))
+                generics.iter().for_each(|(_, ty)| collect_branded(ty, out))
             }
-            NamedReferenceType::Recursive(_) => false,
+            NamedReferenceType::Recursive(_) => {}
         },
         DataType::Reference(Reference::Opaque(reference)) => {
-            reference.downcast_ref::<Branded>().is_some()
+            if let Some(branded) = reference.downcast_ref::<Branded>() {
+                out.insert(std::ptr::from_ref(branded));
+            }
         }
     }
 }
 
-/// Replaces each [`Branded`] reachable from `dt` with one whose payload is
-/// formatted. Named references are not followed: their declarations are
+/// Replaces each of the caller's [`Branded`] values reachable from `dt` with
+/// one whose payload is formatted. Named references are not followed: their declarations are
 /// visited on their own.
 fn format_branded_in(
     dt: &mut DataType,
     types: &Types,
     format: &dyn Format,
+    originals: &OriginalBrands,
     path: &mut FormatPath,
 ) -> Result<(), Error> {
     let fields = |fields: &mut Fields, path: &mut FormatPath| -> Result<(), Error> {
@@ -617,13 +651,13 @@ fn format_branded_in(
                 .fields
                 .iter_mut()
                 .filter_map(|field| field.ty.as_mut())
-                .try_for_each(|ty| format_branded_in(ty, types, format, path)),
+                .try_for_each(|ty| format_branded_in(ty, types, format, originals, path)),
             Fields::Named(named) => named.fields.iter_mut().try_for_each(|(name, field)| {
                 let Some(ty) = &mut field.ty else {
                     return Ok(());
                 };
                 path.with(PathSegment::Name(name.clone()), |path| {
-                    format_branded_in(ty, types, format, path)
+                    format_branded_in(ty, types, format, originals, path)
                 })
             }),
         }
@@ -631,33 +665,38 @@ fn format_branded_in(
 
     match dt {
         DataType::Primitive(_) | DataType::Generic(_) => Ok(()),
-        DataType::List(list) => format_branded_in(&mut list.ty, types, format, path),
+        DataType::List(list) => format_branded_in(&mut list.ty, types, format, originals, path),
         DataType::Map(map) => {
-            format_branded_in(map.key_ty_mut(), types, format, path)?;
-            format_branded_in(map.value_ty_mut(), types, format, path)
+            format_branded_in(map.key_ty_mut(), types, format, originals, path)?;
+            format_branded_in(map.value_ty_mut(), types, format, originals, path)
         }
-        DataType::Nullable(inner) => format_branded_in(inner, types, format, path),
+        DataType::Nullable(inner) => format_branded_in(inner, types, format, originals, path),
         DataType::Tuple(tuple) => tuple
             .elements
             .iter_mut()
-            .try_for_each(|element| format_branded_in(element, types, format, path)),
+            .try_for_each(|element| format_branded_in(element, types, format, originals, path)),
         DataType::Intersection(parts) => parts
             .iter_mut()
-            .try_for_each(|part| format_branded_in(part, types, format, path)),
+            .try_for_each(|part| format_branded_in(part, types, format, originals, path)),
         DataType::Struct(strct) => fields(&mut strct.fields, path),
         DataType::Enum(enm) => enm
             .variants
             .iter_mut()
             .try_for_each(|(_, variant)| fields(&mut variant.fields, path)),
         DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
-            NamedReferenceType::Inline { dt, .. } => format_branded_in(dt, types, format, path),
+            NamedReferenceType::Inline { dt, .. } => {
+                format_branded_in(dt, types, format, originals, path)
+            }
             NamedReferenceType::Reference { generics, .. } => generics
                 .iter_mut()
-                .try_for_each(|(_, ty)| format_branded_in(ty, types, format, path)),
+                .try_for_each(|(_, ty)| format_branded_in(ty, types, format, originals, path)),
             NamedReferenceType::Recursive(_) => Ok(()),
         },
         DataType::Reference(Reference::Opaque(reference)) => {
-            let Some(branded) = reference.downcast_ref::<Branded>() else {
+            let Some(branded) = reference
+                .downcast_ref::<Branded>()
+                .filter(|branded| originals.contains(&std::ptr::from_ref(*branded)))
+            else {
                 return Ok(());
             };
             let payload = map_datatype_format(Some(format), types, branded.ty(), path)?;

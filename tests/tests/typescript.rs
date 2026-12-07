@@ -1970,3 +1970,115 @@ fn fragments_descend_into_owned_unchanged_nodes() {
         .expect("the fragment's u64 leaves are formatted");
     assert!(output.contains("[string, string[]]"), "{output}");
 }
+
+/// The branded post-pass recognises the caller's `Branded` values by the
+/// address of their shared allocation, which a `DataType` clone keeps.
+/// https://github.com/specta-rs/specta/pull/645
+#[test]
+fn branded_addresses_survive_cloning_and_formatting() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct HasBrandedCount {
+        count: BrandedCount,
+    }
+
+    fn branded(types: &Types) -> *const specta_typescript::Branded {
+        let ndt = types
+            .iter_unsorted()
+            .find(|ndt| ndt.name == "HasBrandedCount")
+            .expect("registered");
+        let Some(DataType::Struct(strct)) = &ndt.ty else {
+            panic!("a struct body");
+        };
+        let Fields::Named(fields) = &strct.fields else {
+            panic!("named fields");
+        };
+        let Some(DataType::Reference(Reference::Opaque(reference))) = &fields.fields[0].1.ty else {
+            panic!("an opaque field");
+        };
+        reference
+            .downcast_ref::<specta_typescript::Branded>()
+            .expect("a branded field")
+    }
+
+    let types = Types::default().register::<HasBrandedCount>();
+    let original = branded(&types);
+    assert_eq!(branded(&types.clone()), original);
+    assert_eq!(
+        branded(&types.format(&U64AsString).expect("formats")),
+        original
+    );
+    assert_eq!(
+        branded(&types.format(&specta_serde::Format).expect("formats")),
+        original
+    );
+}
+
+/// A formatter may return a `Branded` whose payload it already formatted. The
+/// post-pass formats only the caller's own `Branded` payloads, so that payload
+/// is not formatted a second time.
+/// https://github.com/specta-rs/specta/pull/645
+#[test]
+fn formatter_made_branded_payloads_are_not_formatted_again() {
+    use specta_typescript::Branded;
+
+    /// Replaces a branded `i8` with a branded `i16`, and rewrites `i16` to
+    /// `String`, so formatting the new payload again would change it.
+    struct Rebrand;
+
+    impl Format for Rebrand {
+        fn map_types<'a>(
+            &'a self,
+            types: &'a Types,
+        ) -> Result<Cow<'a, Types>, specta::FormatError> {
+            Ok(Cow::Borrowed(types))
+        }
+
+        fn map_type<'a>(
+            &'a self,
+            _: &'a Types,
+            dt: &'a DataType,
+        ) -> Result<Cow<'a, DataType>, specta::FormatError> {
+            Ok(match dt {
+                DataType::Primitive(Primitive::i16) => Cow::Owned(Primitive::str.into()),
+                DataType::Reference(Reference::Opaque(reference)) => {
+                    match reference.downcast_ref::<Branded>() {
+                        Some(branded) if *branded.ty() == DataType::Primitive(Primitive::i8) => {
+                            Cow::Owned(
+                                Reference::opaque(Branded::new(
+                                    branded.brand().clone(),
+                                    Primitive::i16.into(),
+                                ))
+                                .into(),
+                            )
+                        }
+                        _ => Cow::Borrowed(dt),
+                    }
+                }
+                dt => Cow::Borrowed(dt),
+            })
+        }
+    }
+
+    let mut types = Types::default();
+    let mut ndt = NamedDataType::new("HasRebranded");
+    ndt.ty = Some(
+        specta::datatype::Struct::named()
+            .field(
+                "value",
+                specta::datatype::Field::new(
+                    Reference::opaque(Branded::new("small", Primitive::i8.into())).into(),
+                ),
+            )
+            .build(),
+    );
+    types.declare(ndt);
+
+    let output = Typescript::default()
+        .export(&types, Rebrand)
+        .expect("the rebranded payload renders");
+    assert!(
+        output.contains("value: number & { readonly __brand: \"small\" }"),
+        "{output}"
+    );
+}
