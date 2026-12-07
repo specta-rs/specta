@@ -121,10 +121,6 @@ impl RecursiveInlineFrame {
         type_name: Cow<'static, str>,
         generics: &[(Generic, DataType)],
     ) -> Self {
-        let type_name = match type_name {
-            Cow::Borrowed(name) => Cow::Owned(display_type_identity(name).to_owned()),
-            Cow::Owned(name) => Cow::Owned(display_type_identity(&name).to_owned()),
-        };
         Self::new_inner(types, type_name, generics)
     }
 
@@ -133,11 +129,11 @@ impl RecursiveInlineFrame {
     /// This is only called when a cycle is actually reported, so the (allocating)
     /// path rendering and generic formatting stay off the common resolution path.
     pub(crate) fn describe(types: &Types, id: &NamedId, generics: &[(Generic, DataType)]) -> Self {
-        match types.types.get(id).and_then(|ndt| ndt.as_ref()) {
+        match types.types.get(id).and_then(|slot| slot.ndt()) {
             Some(ndt) => Self::new(types, ndt, generics),
             // The entry can only disappear if the definition is being rebuilt
             // after a panic; fall back to the identity itself.
-            None => Self::from_type_path(types, id.static_path(), generics),
+            None => Self::from_type_path(types, id.display(), generics),
         }
     }
 
@@ -392,19 +388,32 @@ impl From<Reference> for DataType {
 
 /// Unique identifier for a [NamedDataType].
 ///
-/// For static types (from derive macros), we use a unique string based on the
-/// type's module path and name. For dynamic types, we use an Arc pointer.
+/// An implementation's identity is the [`TypeId`] of a marker type declared in
+/// its `definition` body, so every `impl Type` is distinct by default. Items
+/// in a function body cannot use the enclosing generics, so every
+/// instantiation of a generic type shares one marker, and therefore one
+/// declaration.
+///
+/// A keyed declaration opts into a shared identity: every implementation with
+/// the same key is one declaration, regardless of where it was written.
+/// Dynamic types use an Arc pointer.
 #[derive(Clone)]
 pub(crate) enum NamedId {
-    // A unique string identifying the type (module_path::TypeName).
-    Static(&'static str),
+    /// One id per `impl Type` block.
+    ///
+    /// Equality and hashing only consider `marker`; `label` is for diagnostics.
+    Impl { marker: TypeId, label: &'static str },
+    /// Opt-in shared identity. Every impl with this key is one declaration.
+    Key(&'static str),
+    /// `NamedDataType::new`.
     Dynamic(Arc<()>),
 }
 
 impl PartialEq for NamedId {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (NamedId::Static(a), NamedId::Static(b)) => a == b,
+            (NamedId::Impl { marker: a, .. }, NamedId::Impl { marker: b, .. }) => a == b,
+            (NamedId::Key(a), NamedId::Key(b)) => a == b,
             (NamedId::Dynamic(a), NamedId::Dynamic(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
@@ -413,10 +422,30 @@ impl PartialEq for NamedId {
 impl Eq for NamedId {}
 
 impl NamedId {
+    /// The id and version of a declaration registered through the hidden
+    /// entry points.
+    ///
+    /// Every `impl Type` block passes the `TypeId` of a marker declared in its
+    /// `definition` body and a label for diagnostics. A `key` opts into a
+    /// shared identity, and the marker is then unused. The version decides
+    /// which keyed implementation provides the declaration; an unkeyed one is
+    /// always version `0`.
+    pub(crate) fn declaration(
+        marker: TypeId,
+        label: &'static str,
+        key: Option<(&'static str, u32)>,
+    ) -> (Self, u32) {
+        match key {
+            Some((key, version)) => (Self::Key(key), version),
+            None => (Self::Impl { marker, label }, 0),
+        }
+    }
+
     /// Best-effort path for diagnostics when the name itself is unavailable.
-    pub(crate) fn static_path(&self) -> Cow<'static, str> {
+    pub(crate) fn display(&self) -> Cow<'static, str> {
         match self {
-            NamedId::Static(s) => Cow::Borrowed(s),
+            NamedId::Impl { label, .. } => Cow::Borrowed(label),
+            NamedId::Key(key) => Cow::Borrowed(key),
             NamedId::Dynamic(p) => Cow::Owned(format!("d{:p}", Arc::as_ptr(p))),
         }
     }
@@ -425,25 +454,18 @@ impl NamedId {
 impl hash::Hash for NamedId {
     fn hash<H: hash::Hasher>(&self, state: &mut H) {
         match self {
-            NamedId::Static(s) => s.hash(state),
+            NamedId::Impl { marker, .. } => marker.hash(state),
+            NamedId::Key(key) => key.hash(state),
             NamedId::Dynamic(p) => std::ptr::hash(Arc::as_ptr(p), state),
         }
     }
 }
 
-/// Removes the internal `#<hash>` declaration suffix from a type identity.
-///
-/// The suffix only distinguishes declarations that share a module path and
-/// name. Diagnostics and recursive-cycle descriptions should show the stable
-/// Rust path instead.
-fn display_type_identity(identity: &str) -> &str {
-    identity.split_once('#').map_or(identity, |(path, _)| path)
-}
-
 impl fmt::Debug for NamedId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NamedId::Static(s) => write!(f, "s:{}", display_type_identity(s)),
+            NamedId::Impl { label, .. } => write!(f, "i:{label}"),
+            NamedId::Key(key) => write!(f, "k:{key}"),
             NamedId::Dynamic(p) => write!(f, "d{:p}", Arc::as_ptr(p)),
         }
     }

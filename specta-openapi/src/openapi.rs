@@ -372,7 +372,9 @@ impl OpenApi {
         }
         document.insert("paths".to_string(), paths);
         document.insert("components".to_string(), Value::Object(components));
-        Ok(Value::Object(document))
+        let mut document = Value::Object(document);
+        sort_json_keys(&mut document);
+        Ok(document)
     }
 
     /// Export only the reusable schema components for merging into an
@@ -382,7 +384,12 @@ impl OpenApi {
         types: &Types,
         format: impl Format,
     ) -> Result<BTreeMap<String, Value>, Error> {
-        crate::transform::components(types, format, self.schema_mode, self.oas_version)
+        let mut components =
+            crate::transform::components(types, format, self.schema_mode, self.oas_version)?;
+        for value in components.values_mut() {
+            sort_json_keys(value);
+        }
+        Ok(components)
     }
 
     /// Add exported schemas to an existing document without replacing any
@@ -419,6 +426,9 @@ impl OpenApi {
     }
 
     /// Export the supplied types to a JSON or YAML string.
+    ///
+    /// Object keys are sorted so the output does not depend on whether a
+    /// dependency enabled `serde_json`'s `preserve_order` feature.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         let document = self.export_document(types, format)?;
         match self.output_format {
@@ -446,5 +456,20 @@ impl OpenApi {
             path: path.to_path_buf(),
             source,
         })
+    }
+}
+
+/// Sorts JSON object keys recursively so output does not depend on whether a
+/// dependency enabled `serde_json`'s `preserve_order` feature.
+fn sort_json_keys(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => values.iter_mut().for_each(sort_json_keys),
+        serde_json::Value::Object(map) => {
+            map.values_mut().for_each(sort_json_keys);
+            let mut entries = std::mem::take(map).into_iter().collect::<Vec<_>>();
+            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            map.extend(entries);
+        }
+        _ => {}
     }
 }

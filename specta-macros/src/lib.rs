@@ -45,6 +45,11 @@ use syn::{Error, LitStr, Type, parse_macro_input};
 ///   non-skipped field. Use `#[specta(transparent = false)]` to disable it.
 /// - `#[specta(bound = "T: Type")]` replaces the automatically inferred `Type` bounds.
 ///   Use `#[specta(bound = "")]` to emit no inferred bounds.
+/// - `#[specta(identity(key = "...", version = N))]` joins this type with every other
+///   implementation that uses the same `key`. The key must be non-empty and is
+///   conventionally the canonical Rust path of the type. `version` defaults to `0`
+///   and only decides which implementation provides the declaration. See
+///   [Declaration identity](#declaration-identity).
 ///
 /// `#[specta(type = ...)]` cannot be combined with `#[specta(transparent)]`.
 /// `#[specta(transparent)]` is only valid on structs with exactly one non-skipped field.
@@ -87,6 +92,31 @@ use syn::{Error, LitStr, Type, parse_macro_input};
 ///
 /// `#[repr(transparent)]` is also accepted on containers as an alias for
 /// `#[specta(transparent)]`.
+///
+/// ## Declaration identity
+///
+/// Every `impl Type` is its own declaration, so two implementations are never
+/// merged just because they share a name. This includes the two expansions of a
+/// `macro_rules!` branch. Exporters report a duplicate-name error if both are
+/// exported.
+///
+/// `#[specta(identity(key = "...", version = N))]` opts into a shared identity.
+/// Every implementation with that key is one declaration, and the highest
+/// `version` enabled provides it. Keys are deliberate: Specta never reports a key
+/// collision as an error. When versions are equal the first implementation that
+/// is registered wins, and registration order is not guaranteed.
+///
+/// Consequences, by design:
+///
+/// - Generic parameters should match across versions. A reference from an older
+///   version that lacks a parameter renders the parameter's default, or
+///   `unknown` when there is no default. A parameter the winner does not declare
+///   is dropped; JSON Schema ignores it.
+/// - An inline use site keeps the shape of the implementation that was called,
+///   because it is built before any replacement. Only named references follow
+///   the winning declaration.
+/// - Named types that only a superseded version referenced stay in the collected
+///   graph and are exported. They are valid declarations.
 ///
 /// ## Serde attributes
 ///

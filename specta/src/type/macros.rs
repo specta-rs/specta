@@ -337,6 +337,13 @@ macro_rules! _impl_ndt {
 
     // Helpers for determining NDT name
     (@definition_body_inner $has_const_param:literal, $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
+        // One marker per macro expansion. Items in a function body cannot use
+        // the enclosing generics, so a generic type has one marker for all of
+        // its instantiations. Two expansions of a `macro_rules!` that emits an
+        // impl get distinct markers, so their declarations never merge.
+        #[allow(dead_code, non_camel_case_types)]
+        struct __SpectaMarker;
+
         // Shared by every monomorphisation of this `definition`: a static inside
         // a generic function is one item, so a `&'static [GenericDefinition]`
         // costs the instantiation two loads instead of an array, a `Cow` and
@@ -361,7 +368,9 @@ macro_rules! _impl_ndt {
         // instead of a `(Generic, DataType)` array, a `Cow` and an
         // `Option<Deprecated>` and the drop glue of all three.
         $types.define_instantiation_params(
+            ::core::any::TypeId::of::<__SpectaMarker>(),
             $sentinel,
+            None,
             impl_ndt!(@type_name $($type_name)*),
             $module_path,
             __SPECTA_GENERICS,

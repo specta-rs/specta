@@ -78,7 +78,7 @@ these types.
 
 Features for third-party crates carry the version that bounds the supported range in their name: the major for 1.x and newer (`uuid1`, `tokio1`), and the major and minor for 0.x (`chrono04`, `glam034`, `smol_str03`). Support for a new major of a crate can then arrive as a new feature in a minor release of Specta rather than a major one. The pre-2.0 unversioned names are gone rather than aliased, so a manifest that enabled `uuid` now says `uuid1` and one that enabled `chrono` says `chrono04`; every versioned feature states the range it applies to.
 
-Named types are identified by their crate path and type name rather than by crate version, so enabling more than one major of the same crate exports a single type per name, built from whichever version registers first. Only enable multiple majors together when their named types have the same serialized shape, and alias the new dependency to the canonical crate name in its impl block (`use bson2 as bson;`): identities are stringified from the path written in the impl, so `bson2::Bson` would register a second type with the same name instead of collapsing into the existing one.
+Named types have a nominal identity: every `Type` implementation is its own declaration, so two types are never merged just because they share a name, and exporting both reports the exporter's duplicate-name error. A type can opt into a shared identity with `#[specta(identity(key = "...", version = N))]`: every implementation with that key is one declaration, and the highest `version` provides it.
 
 [//]: # (FEATURE_FLAGS_START)
 Core Features

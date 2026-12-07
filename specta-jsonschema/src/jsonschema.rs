@@ -98,6 +98,9 @@ impl JsonSchema {
     }
 
     /// Export the schema document as a pretty-printed JSON string.
+    ///
+    /// Object keys are sorted so the output does not depend on whether a
+    /// dependency enabled `serde_json`'s `preserve_order` feature.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         Ok(serde_json::to_string_pretty(
             &self.export_value(types, format)?,
@@ -155,7 +158,9 @@ impl JsonSchema {
             Value::Object(definitions),
         );
 
-        Ok(Value::Object(root))
+        let mut root = Value::Object(root);
+        sort_json_keys(&mut root);
+        Ok(root)
     }
 
     /// Export `T` as the document's root schema.
@@ -227,7 +232,9 @@ impl JsonSchema {
             self.schema_version.definitions_key().to_string(),
             Value::Object(definitions),
         );
-        Ok(Value::Object(document))
+        let mut document = Value::Object(document);
+        sort_json_keys(&mut document);
+        Ok(document)
     }
 
     /// Export `T` as a pretty-printed root schema document.
@@ -265,6 +272,7 @@ impl JsonSchema {
             );
         }
 
+        sort_json_keys(&mut schema);
         Ok(schema)
     }
 
@@ -303,5 +311,23 @@ impl JsonSchema {
             source,
         })?;
         Ok(())
+    }
+}
+
+/// Sorts JSON object keys recursively.
+///
+/// `serde_json::Map` keeps insertion order when any dependency enables its
+/// `preserve_order` feature and sorts keys otherwise. Normalising before
+/// serialising keeps the exported text identical either way.
+fn sort_json_keys(value: &mut Value) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(sort_json_keys),
+        Value::Object(map) => {
+            map.values_mut().for_each(sort_json_keys);
+            let mut entries = std::mem::take(map).into_iter().collect::<Vec<_>>();
+            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            map.extend(entries);
+        }
+        _ => {}
     }
 }

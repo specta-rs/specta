@@ -30,6 +30,12 @@ enum ErrorKind {
     },
     /// A type's name is empty and cannot be emitted as an Elm type name.
     EmptyName { path: String },
+    /// Multiple Rust types export as the same Elm type name.
+    DuplicateTypeName {
+        name: String,
+        first: String,
+        second: String,
+    },
     /// The generated module name isn't a valid Elm module name.
     InvalidModuleName { name: String },
     /// The Elm project's `elm.json` declares no source directories.
@@ -114,6 +120,19 @@ impl Error {
 
     pub(crate) fn empty_name(path: impl Into<String>) -> Self {
         Self::new(ErrorKind::EmptyName { path: path.into() })
+    }
+
+    /// Construct an error for two Rust types which export as the same Elm name.
+    pub(crate) fn duplicate_type_name(
+        name: impl Into<String>,
+        first: impl Into<String>,
+        second: impl Into<String>,
+    ) -> Self {
+        Self::new(ErrorKind::DuplicateTypeName {
+            name: name.into(),
+            first: first.into(),
+            second: second.into(),
+        })
     }
 
     pub(crate) fn invalid_module_name(name: impl Into<String>) -> Self {
@@ -215,6 +234,14 @@ impl fmt::Display for Error {
                 f,
                 "Attempted to export {} but the Elm type name is empty. Try renaming it or using `#[specta(rename = \"new name\")]`.",
                 display_path(path)
+            ),
+            ErrorKind::DuplicateTypeName {
+                name,
+                first,
+                second,
+            } => write!(
+                f,
+                "Duplicate Elm type name {name:?}: {first} and {second} both export as {name}"
             ),
             ErrorKind::InvalidModuleName { name } => write!(
                 f,

@@ -1,4 +1,5 @@
 use std::{
+    any::TypeId,
     borrow::Cow,
     collections::hash_map,
     fmt,
@@ -14,6 +15,87 @@ use crate::{
     },
     hash::FastHashMap,
 };
+
+/// One entry in [`Types`].
+///
+/// A `Building` entry is a placeholder for a declaration whose body is being
+/// resolved, so recursion can refer to it instead of re-entering resolution.
+#[derive(Clone, Debug)]
+pub(crate) enum Slot {
+    /// The declaration is being built at this version.
+    Building {
+        version: u32,
+        /// The slot this build superseded, restored if the build panics. It
+        /// may be another placeholder, which lets an enclosing build continue.
+        /// It is not counted in [`Types::len`].
+        fallback: Option<Box<Slot>>,
+    },
+    /// The declaration is complete at this version.
+    Done {
+        version: u32,
+        ndt: Box<NamedDataType>,
+    },
+}
+
+impl Slot {
+    pub(crate) fn version(&self) -> u32 {
+        match self {
+            Self::Building { version, .. } | Self::Done { version, .. } => *version,
+        }
+    }
+
+    pub(crate) fn ndt(&self) -> Option<&NamedDataType> {
+        match self {
+            Self::Done { ndt, .. } => Some(ndt.as_ref()),
+            Self::Building { .. } => None,
+        }
+    }
+
+    pub(crate) fn ndt_mut(&mut self) -> Option<&mut NamedDataType> {
+        match self {
+            Self::Done { ndt, .. } => Some(ndt.as_mut()),
+            Self::Building { .. } => None,
+        }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        matches!(self, Self::Done { .. })
+    }
+
+    /// Offers `done` as the definition to restore if this build (or an
+    /// enclosing one) panics.
+    ///
+    /// The fallback chain mirrors the builds that were superseded. A completed
+    /// definition replaces the first building slot whose version it reaches, and
+    /// otherwise settles at the deepest point that keeps every newer build ahead
+    /// of it.
+    pub(crate) fn offer_fallback(&mut self, done: &Slot) {
+        let Self::Building { version, fallback } = self else {
+            return;
+        };
+        if done.version() >= *version {
+            return;
+        }
+
+        match fallback.as_deref_mut() {
+            None => *fallback = Some(Box::new(done.clone())),
+            Some(Self::Done {
+                version: current, ..
+            }) => {
+                if done.version() > *current {
+                    *fallback = Some(Box::new(done.clone()));
+                }
+            }
+            Some(existing @ Self::Building { .. }) => {
+                if done.version() >= existing.version() {
+                    *fallback = Some(Box::new(done.clone()));
+                } else {
+                    existing.offer_fallback(done);
+                }
+            }
+        }
+    }
+}
 
 /// Collection of named datatypes that can be exported together.
 ///
@@ -33,12 +115,13 @@ pub struct Types {
 
     /// Registered named datatypes keyed by their stable identity.
     ///
-    /// A `None` value is a placeholder for a datatype whose definition is
-    /// currently being resolved. This lets recursive definitions refer to the
-    /// in-progress type without re-entering resolution indefinitely.
-    pub(crate) types: FastHashMap<NamedId, Option<NamedDataType>>,
+    /// A [`Slot::Building`] value is a placeholder for a datatype whose
+    /// definition is currently being resolved. This lets recursive definitions
+    /// refer to the in-progress type without re-entering resolution
+    /// indefinitely.
+    pub(crate) types: FastHashMap<NamedId, Slot>,
 
-    /// Cached count of completed entries in [`Self::types`].
+    /// Cached count of [`Slot::Done`] entries in [`Self::types`].
     ///
     /// Placeholders are excluded. Keeping this count avoids repeatedly walking
     /// the full map when exporters ask for iterator lengths which we need for `ExactSizeIterator`.
@@ -320,7 +403,8 @@ pub enum InstantiationParam {
 /// Everything one instantiation of a named datatype fixes, gathered so
 /// [`Types::instantiate`] can build it without being generic.
 struct Instantiation<'a> {
-    sentinel: &'static str,
+    id: NamedId,
+    version: u32,
     name: &'static str,
     module_path: &'static str,
     generics: Cow<'static, [GenericDefinition]>,
@@ -456,28 +540,6 @@ impl Types {
         }
     }
 
-    /// Rejects two different types claiming the same registration sentinel.
-    ///
-    /// The sentinel is a type's identity in [`Types`]. Two types sharing one
-    /// would silently export as a single named type — the second registration
-    /// sees the first and returns a reference to it — so this turns a
-    /// near-undebuggable export bug into a failing assertion. Only debug builds
-    /// pay for the lookup; a generated or hand-written implementation that
-    /// re-registers the same type (every generic instantiation does) passes,
-    /// because its name is unchanged.
-    #[cfg(debug_assertions)]
-    fn assert_sentinel_owner(&self, sentinel: &'static str, name: &str) {
-        let Some(Some(existing)) = self.types.get(&NamedId::Static(sentinel)) else {
-            return;
-        };
-        assert!(
-            existing.name.as_ref() == name,
-            "specta: two types are registered under the same sentinel `{sentinel}` \
-             (`{}` and `{name}`); a sentinel must identify exactly one type",
-            existing.name,
-        );
-    }
-
     /// Registers a named datatype that declares no generic parameters.
     ///
     /// This is [`NamedDataType::init_with_sentinel`] with every argument that
@@ -500,22 +562,23 @@ impl Types {
     #[track_caller]
     pub fn define_named(
         &mut self,
-        sentinel: &'static str,
+        marker: TypeId,
+        label: &'static str,
+        key: Option<(&'static str, u32)>,
         name: &'static str,
         module_path: &'static str,
         docs: &'static str,
         deprecated: Option<Deprecated>,
         build_ty: fn(&mut Types) -> DataType,
     ) -> DataType {
-        #[cfg(debug_assertions)]
-        self.assert_sentinel_owner(sentinel, name);
-
         let generic_substitution_base = self.generic_substitution_cursor();
         let location = Location::caller().to_owned();
 
         self.with_generic_substitution(&[], |types| {
+            let (id, version) = NamedId::declaration(marker, label, key);
             NamedDataType::init(
-                sentinel,
+                id,
+                version,
                 Vec::new(),
                 &[],
                 false,
@@ -569,7 +632,9 @@ impl Types {
     #[allow(clippy::too_many_arguments)]
     pub fn define_instantiation_params(
         &mut self,
-        sentinel: &'static str,
+        marker: TypeId,
+        label: &'static str,
+        key: Option<(&'static str, u32)>,
         name: &'static str,
         module_path: &'static str,
         generics: &'static [GenericDefinition],
@@ -585,7 +650,7 @@ impl Types {
     ) -> DataType {
         let location = Location::caller().to_owned();
         self.instantiate_params(
-            sentinel,
+            NamedId::declaration(marker, label, key),
             name,
             module_path,
             Cow::Borrowed(generics),
@@ -613,7 +678,9 @@ impl Types {
     #[allow(clippy::too_many_arguments)]
     pub fn define_instantiation_params_owned(
         &mut self,
-        sentinel: &'static str,
+        marker: TypeId,
+        label: &'static str,
+        key: Option<(&'static str, u32)>,
         name: &'static str,
         module_path: &'static str,
         generics: Cow<'static, [GenericDefinition]>,
@@ -629,7 +696,7 @@ impl Types {
     ) -> DataType {
         let location = Location::caller().to_owned();
         self.instantiate_params(
-            sentinel,
+            NamedId::declaration(marker, label, key),
             name,
             module_path,
             generics,
@@ -650,7 +717,7 @@ impl Types {
     #[allow(clippy::too_many_arguments)]
     fn instantiate_params(
         &mut self,
-        sentinel: &'static str,
+        (id, version): (NamedId, u32),
         name: &'static str,
         module_path: &'static str,
         generics: Cow<'static, [GenericDefinition]>,
@@ -665,9 +732,6 @@ impl Types {
         build_ty: fn(&mut Types) -> DataType,
         build_reference_ty: fn(&mut Types) -> DataType,
     ) -> DataType {
-        #[cfg(debug_assertions)]
-        self.assert_sentinel_owner(sentinel, name);
-
         let generic_substitution_base = self.generic_substitution_cursor();
         let mut instantiation_generics = Vec::with_capacity(params.len());
 
@@ -692,7 +756,8 @@ impl Types {
         }
 
         let instantiation = Instantiation {
-            sentinel,
+            id,
+            version,
             name,
             module_path,
             generics,
@@ -728,7 +793,8 @@ impl Types {
     /// [`Types::instantiate`] with the inline context already entered.
     fn init_instantiation(&mut self, instantiation: Instantiation<'_>) -> DataType {
         let Instantiation {
-            sentinel,
+            id,
+            version,
             name,
             module_path,
             generics,
@@ -758,7 +824,8 @@ impl Types {
         };
 
         let reference = NamedDataType::init(
-            sentinel,
+            id,
+            version,
             instantiation_generics,
             instantiation_generic_identities,
             has_const_param,
@@ -1066,7 +1133,7 @@ impl Types {
     /// Returns `None` if the reference is unknown or currently only has an
     /// internal placeholder entry.
     pub fn get(&self, r: &NamedReference) -> Option<&NamedDataType> {
-        self.types.get(&r.id)?.as_ref()
+        self.types.get(&r.id)?.ndt()
     }
 
     /// Gets the named datatype targeted by a [`NamedReference`] mutably.
@@ -1074,14 +1141,14 @@ impl Types {
     /// The entry's identity cannot change; mutating the returned value updates
     /// the same graph node that the reference resolves to.
     pub fn get_mut(&mut self, r: &NamedReference) -> Option<&mut NamedDataType> {
-        self.types.get_mut(&r.id)?.as_mut()
+        self.types.get_mut(&r.id)?.ndt_mut()
     }
 
     /// Returns the number of completed named datatypes in the collection.
     pub fn len(&self) -> usize {
         debug_assert_eq!(
             self.len,
-            self.types.values().filter_map(|ndt| ndt.as_ref()).count(),
+            self.types.values().filter(|slot| slot.is_done()).count(),
             "Types count logic mismatch"
         );
 
@@ -1092,7 +1159,7 @@ impl Types {
     pub fn is_empty(&self) -> bool {
         debug_assert_eq!(
             self.len,
-            self.types.values().filter_map(|ndt| ndt.as_ref()).count(),
+            self.types.values().filter(|slot| slot.is_done()).count(),
             "Types count logic mismatch"
         );
 
@@ -1101,28 +1168,57 @@ impl Types {
 
     /// Merges types from another collection into this one.
     ///
-    /// Existing completed entries in `self` are kept. A placeholder in `self` is
-    /// replaced by a completed entry from `other` when available.
+    /// Entries are merged by identity. A placeholder from `other` is never
+    /// imported, a completed entry beats one still being built, a higher keyed
+    /// version beats a lower one, and `self` wins a tie.
     pub fn extend(&mut self, other: &Self) {
+        enum Action {
+            Keep,
+            Insert,
+            /// Remember a completed definition for a build that may panic.
+            OfferFallback,
+        }
+
         self.roots.extend(other.roots.iter().cloned());
-        for (id, other) in &other.types {
-            match self.types.get(id) {
-                // Key doesn't exist - insert from other
+        for (id, incoming) in &other.types {
+            let action = match self.types.get(id) {
                 None => {
-                    if other.is_some() {
-                        self.len += 1;
+                    if incoming.is_done() {
+                        Action::Insert
+                    } else {
+                        // A build belongs to the collection that started it and
+                        // will never publish into this one.
+                        Action::Keep
                     }
-                    self.types.insert(id.clone(), other.clone());
                 }
-                // Key exists with Some - keep self (prefer self over other)
-                Some(Some(_)) => {}
-                // Key exists with None, but other has Some - use other (prefer Some over None)
-                Some(None) if other.is_some() => {
-                    self.len += 1;
-                    self.types.insert(id.clone(), other.clone());
+                Some(existing) => match (existing.is_done(), incoming.is_done()) {
+                    // Never import a placeholder.
+                    (_, false) => Action::Keep,
+                    // Both are complete: the higher version wins and an equal
+                    // version keeps `self`.
+                    (true, true) if incoming.version() > existing.version() => Action::Insert,
+                    (true, true) => Action::Keep,
+                    // A completed definition replaces an in-progress one at the
+                    // same or a higher version.
+                    (false, true) if incoming.version() >= existing.version() => Action::Insert,
+                    // A lower version would be superseded by the build in
+                    // progress, so keep it in case that build panics.
+                    (false, true) => Action::OfferFallback,
+                },
+            };
+
+            match action {
+                Action::Keep => {}
+                Action::Insert => {
+                    let was_done = self.types.get(id).is_some_and(Slot::is_done);
+                    self.len = self.len - usize::from(was_done) + 1;
+                    self.types.insert(id.clone(), incoming.clone());
                 }
-                // Key exists with None, other also None - do nothing
-                Some(None) => {}
+                Action::OfferFallback => {
+                    if let Some(slot) = self.types.get_mut(id) {
+                        slot.offer_fallback(incoming);
+                    }
+                }
             }
         }
     }
@@ -1138,7 +1234,7 @@ impl Types {
         let mut v = self
             .types
             .values()
-            .filter_map(|ndt| ndt.as_ref())
+            .filter_map(Slot::ndt)
             .collect::<Vec<_>>();
         assert_eq!(v.len(), self.len, "Types count logic mismatch");
         v.sort_by(|a, b| {
@@ -1146,6 +1242,11 @@ impl Types {
                 .cmp(&b.name)
                 .then(a.module_path.cmp(&b.module_path))
                 .then(a.location.cmp(&b.location))
+                // Macro twins share all of the above. Their bodies usually
+                // differ, which gives duplicate-name errors a stable order;
+                // declaring identical twins in one expansion remains
+                // unspecified.
+                .then_with(|| format!("{:?}", a.ty).cmp(&format!("{:?}", b.ty)))
         });
         v.into_iter()
     }
@@ -1163,7 +1264,7 @@ impl Types {
     where
         F: FnMut(&mut NamedDataType),
     {
-        for ndt in self.types.values_mut().flatten() {
+        for ndt in self.types.values_mut().filter_map(Slot::ndt_mut) {
             f(ndt);
         }
     }
@@ -1173,17 +1274,25 @@ impl Types {
     where
         F: FnMut(NamedDataType) -> NamedDataType,
     {
-        for slot in self.types.values_mut() {
-            if let Some(ndt) = slot.take() {
-                *slot = Some(f(ndt));
-            }
-        }
+        self.types = std::mem::take(&mut self.types)
+            .into_iter()
+            .map(|(id, slot)| {
+                let slot = match slot {
+                    Slot::Done { version, ndt } => Slot::Done {
+                        version,
+                        ndt: Box::new(f(*ndt)),
+                    },
+                    building => building,
+                };
+                (id, slot)
+            })
+            .collect();
         self
     }
 }
 
 struct UnsortedIter<'a> {
-    iter: hash_map::Iter<'a, NamedId, Option<NamedDataType>>,
+    iter: hash_map::Iter<'a, NamedId, Slot>,
     count: usize,
 }
 
@@ -1191,7 +1300,7 @@ impl<'a> Iterator for UnsortedIter<'a> {
     type Item = &'a NamedDataType;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.iter.find_map(|(_, ndt)| ndt.as_ref()).inspect(|_| {
+        self.iter.find_map(|(_, slot)| slot.ndt()).inspect(|_| {
             self.count -= 1;
         })
     }
@@ -1243,8 +1352,8 @@ mod tests {
     #[test]
     fn inline_frames_share_storage_and_release_lifo() {
         let mut types = Types::default();
-        let outer = NamedId::Static("test::Outer");
-        let inner = NamedId::Static("test::Inner");
+        let outer = NamedId::Key("test::Outer");
+        let inner = NamedId::Key("test::Inner");
         let arguments = [(
             Generic::new("T".into()),
             DataType::Primitive(Primitive::u32),
@@ -1283,23 +1392,122 @@ mod tests {
         DataType::Primitive(Primitive::i32)
     }
 
-    /// A sentinel identifies exactly one type; two types sharing one would
-    /// silently collapse into a single export.
+    struct MarkerA;
+    struct MarkerB;
+
+    /// Every `impl Type` gets its own identity, so two declarations with the
+    /// same name do not merge.
     #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "same sentinel")]
-    fn two_types_cannot_share_a_sentinel() {
+    fn distinct_impls_are_distinct_declarations() {
         let mut types = Types::default();
-        types.define_named("crate::A", "A", "crate", "", None, primitive);
-        types.define_named("crate::A", "B", "crate", "", None, primitive);
+        types.define_named(
+            TypeId::of::<MarkerA>(),
+            "crate::A",
+            None,
+            "A",
+            "crate",
+            "",
+            None,
+            primitive,
+        );
+        types.define_named(
+            TypeId::of::<MarkerB>(),
+            "crate::A",
+            None,
+            "A",
+            "crate",
+            "",
+            None,
+            primitive,
+        );
+
+        assert_eq!(types.len(), 2);
     }
 
-    /// Every instantiation of a generic type re-registers under the same
-    /// sentinel and name, so that must stay accepted.
+    /// A placeholder belongs to the collection that is building it and is
+    /// never imported by `extend`.
     #[test]
-    fn re_registering_the_same_type_is_allowed() {
+    fn extend_does_not_import_a_placeholder() {
+        let mut other = Types::default();
+        other.types.insert(
+            NamedId::Key("test::placeholder"),
+            Slot::Building {
+                version: 0,
+                fallback: None,
+            },
+        );
+
         let mut types = Types::default();
-        types.define_named("crate::A", "A", "crate", "", None, primitive);
-        types.define_named("crate::A", "A", "crate", "", None, primitive);
+        types.extend(&other);
+        assert!(types.types.is_empty());
+
+        // A later registration still builds instead of reusing a placeholder.
+        types.define_named(
+            TypeId::of::<()>(),
+            "test::placeholder",
+            Some(("test::placeholder", 0)),
+            "A",
+            "crate",
+            "",
+            None,
+            primitive,
+        );
+        assert_eq!(types.len(), 1);
+    }
+
+    /// Re-registering one implementation (every instantiation of a generic type)
+    /// reuses the declaration.
+    #[test]
+    fn re_registering_the_same_impl_is_allowed() {
+        let mut types = Types::default();
+        types.define_named(
+            TypeId::of::<MarkerA>(),
+            "crate::A",
+            None,
+            "A",
+            "crate",
+            "",
+            None,
+            primitive,
+        );
+        types.define_named(
+            TypeId::of::<MarkerA>(),
+            "crate::A",
+            None,
+            "A",
+            "crate",
+            "",
+            None,
+            primitive,
+        );
+
+        assert_eq!(types.len(), 1);
+    }
+
+    /// The highest keyed version provides the declaration, regardless of
+    /// registration order.
+    #[test]
+    fn keyed_version_replaces_a_completed_declaration() {
+        let mut types = Types::default();
+        let define = |types: &mut Types, version| {
+            types.define_named(
+                TypeId::of::<()>(),
+                "crate::A",
+                Some(("crate::A", version)),
+                "A",
+                "crate",
+                "",
+                None,
+                primitive,
+            );
+        };
+
+        define(&mut types, 1);
+        define(&mut types, 2);
+        assert_eq!(types.len(), 1);
+        assert_eq!(types.into_sorted_iter().next().unwrap().name, "A");
+
+        define(&mut types, 1);
+        assert_eq!(types.len(), 1);
     }
 }
