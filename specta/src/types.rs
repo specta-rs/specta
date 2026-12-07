@@ -1189,19 +1189,16 @@ impl Types {
         let roots = std::mem::take(&mut output.roots);
         let mut formatted_roots = Vec::with_capacity(roots.len());
         for (index, root) in roots.iter().enumerate() {
-            formatted_roots.push(format_datatype(root, source, format).map_err(|err| {
-                // A root is often the reference produced by register, so name
-                // the declaration it targets instead of only its position.
-                let named = match root {
-                    DataType::Reference(Reference::Named(reference)) => source.get(reference),
-                    _ => None,
-                };
-                let context = named.map_or_else(
-                    || format!("root type #{index}"),
-                    |ndt| format!("root type {}", ndt.name),
-                );
-                crate::format::with_context(context, err)
-            })?);
+            // A root is often the reference produced by register, so name the
+            // declaration it targets instead of only its position.
+            let root_path = match root {
+                DataType::Reference(Reference::Named(reference)) => source
+                    .get(reference)
+                    .map_or(PathRoot::Index(index), PathRoot::Named),
+                _ => PathRoot::Index(index),
+            };
+            let mut path = FormatPath::new(root_path);
+            formatted_roots.push(format_datatype(root, source, format, &mut path)?);
         }
         output.roots = formatted_roots;
 
@@ -1209,9 +1206,6 @@ impl Types {
         // `map_type` receives, so a formatter can recognise a declaration body
         // by address instead of comparing it with every declaration.
         for (reference, ndt) in source.iter_references() {
-            let context =
-                |err| crate::format::with_context(format!("named type `{}`", ndt.name), err);
-
             let defaults = ndt
                 .generics
                 .iter()
@@ -1219,17 +1213,24 @@ impl Types {
                     generic
                         .default
                         .as_ref()
-                        .map(|default| format_datatype(default, source, format))
+                        .map(|default| {
+                            let mut path = FormatPath::new(PathRoot::GenericDefault(
+                                ndt,
+                                generic.name.as_ref(),
+                            ));
+                            format_datatype(default, source, format, &mut path)
+                        })
                         .transpose()
                 })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(context)?;
+                .collect::<Result<Vec<_>, _>>()?;
             let ty = ndt
                 .ty
                 .as_ref()
-                .map(|ty| format_datatype(ty, source, format))
-                .transpose()
-                .map_err(context)?;
+                .map(|ty| {
+                    let mut path = FormatPath::new(PathRoot::Named(ndt));
+                    format_datatype(ty, source, format, &mut path)
+                })
+                .transpose()?;
 
             let Some(target) = output.get_mut(&reference) else {
                 continue;
@@ -1495,6 +1496,7 @@ fn format_datatype(
     dt: &DataType,
     types: &Types,
     format: &dyn Format,
+    path: &mut FormatPath<'_>,
 ) -> Result<DataType, FormatError> {
     if matches!(dt, DataType::Generic(_)) {
         return Ok(dt.clone());
@@ -1509,46 +1511,59 @@ fn format_datatype(
         // that a child formatter rewrites.
         Ok(std::borrow::Cow::Owned(node)) => node,
         Ok(std::borrow::Cow::Borrowed(node)) => node.clone(),
-        Err(err) => return Err(err),
+        // The path is only complete while the recursion is unwinding, so a
+        // failure is annotated here rather than at the top of the walk.
+        Err(err) => return Err(crate::format::with_context(path.join(), err)),
     };
 
     match &mut node {
         DataType::Primitive(_) | DataType::Generic(_) => {}
         DataType::List(list) => {
-            *list.ty = format_datatype(&list.ty, types, format)?;
+            *list.ty = path.with(Segment::Static("<list_item>"), |path| {
+                format_datatype(&list.ty, types, format, path)
+            })?;
         }
         DataType::Map(map) => {
-            let key = format_datatype(map.key_ty(), types, format)?;
-            let value = format_datatype(map.value_ty(), types, format)?;
+            let key = path.with(Segment::Static("<map_key>"), |path| {
+                format_datatype(map.key_ty(), types, format, path)
+            })?;
+            let value = path.with(Segment::Static("<map_value>"), |path| {
+                format_datatype(map.value_ty(), types, format, path)
+            })?;
             map.set_key_ty(key);
             map.set_value_ty(value);
         }
         DataType::Nullable(inner) => {
-            **inner = format_datatype(inner, types, format)?;
+            **inner = format_datatype(inner, types, format, path)?;
         }
         DataType::Tuple(tuple) => {
-            for element in &mut tuple.elements {
-                *element = format_datatype(element, types, format)?;
+            for (index, element) in tuple.elements.iter_mut().enumerate() {
+                *element = path.with(Segment::Index(index), |path| {
+                    format_datatype(element, types, format, path)
+                })?;
             }
         }
         DataType::Intersection(parts) => {
             for part in parts {
-                *part = format_datatype(part, types, format)?;
+                *part = format_datatype(part, types, format, path)?;
             }
         }
-        DataType::Struct(data) => format_fields(&mut data.fields, types, format)?,
+        DataType::Struct(data) => format_fields(&mut data.fields, types, format, path)?,
         DataType::Enum(data) => {
-            for (_, variant) in &mut data.variants {
-                format_fields(&mut variant.fields, types, format)?;
+            for (name, variant) in &mut data.variants {
+                let name = name.clone();
+                path.with(Segment::Name(name), |path| {
+                    format_fields(&mut variant.fields, types, format, path)
+                })?;
             }
         }
         DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
             NamedReferenceType::Inline { dt } => {
-                **dt = format_datatype(dt, types, format)?;
+                **dt = format_datatype(dt, types, format, path)?;
             }
             NamedReferenceType::Reference { generics } => {
                 for (_, ty) in generics {
-                    *ty = format_datatype(ty, types, format)?;
+                    *ty = format_datatype(ty, types, format, path)?;
                 }
             }
             NamedReferenceType::Recursive(_) => {}
@@ -1563,25 +1578,105 @@ fn format_fields(
     fields: &mut Fields,
     types: &Types,
     format: &dyn Format,
+    path: &mut FormatPath<'_>,
 ) -> Result<(), FormatError> {
     match fields {
         Fields::Unit => {}
         Fields::Unnamed(unnamed) => {
-            for field in &mut unnamed.fields {
+            for (index, field) in unnamed.fields.iter_mut().enumerate() {
                 if let Some(ty) = &mut field.ty {
-                    *ty = format_datatype(ty, types, format)?;
+                    *ty = path.with(Segment::Index(index), |path| {
+                        format_datatype(ty, types, format, path)
+                    })?;
                 }
             }
         }
         Fields::Named(named) => {
-            for (_, field) in &mut named.fields {
+            for (name, field) in &mut named.fields {
                 if let Some(ty) = &mut field.ty {
-                    *ty = format_datatype(ty, types, format)?;
+                    let name = name.clone();
+                    *ty = path.with(Segment::Name(name), |path| {
+                        format_datatype(ty, types, format, path)
+                    })?;
                 }
             }
         }
     }
     Ok(())
+}
+
+/// The declaration a formatted datatype belongs to, for error messages.
+enum PathRoot<'a> {
+    /// A named declaration's body, joined as `module::Type`.
+    Named(&'a NamedDataType),
+    /// A root that is not a named reference, joined as `root type #N`.
+    Index(usize),
+    /// A generic's default, joined as `module::Type<T> default`.
+    GenericDefault(&'a NamedDataType, &'a str),
+}
+
+/// Location within the datatype currently being formatted, for error messages.
+///
+/// Segments are pushed and popped on a single stack as the recursion descends,
+/// so no string is built per node: the path is joined only when a format fails.
+struct FormatPath<'a> {
+    root: Option<PathRoot<'a>>,
+    segments: Vec<Segment>,
+}
+
+enum Segment {
+    Static(&'static str),
+    Index(usize),
+    Name(Cow<'static, str>),
+}
+
+impl<'a> FormatPath<'a> {
+    fn new(root: PathRoot<'a>) -> Self {
+        Self {
+            root: Some(root),
+            segments: Vec::new(),
+        }
+    }
+
+    /// Runs `f` with `segment` appended to the path.
+    fn with<T>(&mut self, segment: Segment, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.segments.push(segment);
+        let out = f(self);
+        self.segments.pop();
+        out
+    }
+
+    /// Builds the path only when it has to be reported.
+    fn join(&self) -> String {
+        let mut out = match self.root.as_ref() {
+            Some(PathRoot::Named(ndt)) => named_datatype_path(ndt),
+            Some(PathRoot::Index(index)) => format!("root type #{index}"),
+            Some(PathRoot::GenericDefault(ndt, generic)) => {
+                format!("{}<{generic}> default", named_datatype_path(ndt))
+            }
+            None => String::new(),
+        };
+        for segment in &self.segments {
+            out.push('.');
+            match segment {
+                Segment::Static(segment) => out.push_str(segment),
+                Segment::Name(name) => out.push_str(name),
+                Segment::Index(index) => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "{index}");
+                }
+            }
+        }
+        out
+    }
+}
+
+fn named_datatype_path(ndt: &NamedDataType) -> String {
+    if ndt.module_path.is_empty() {
+        ndt.name.to_string()
+    } else {
+        format!("{}::{}", ndt.module_path, ndt.name)
+    }
 }
 
 struct UnsortedIter<'a> {

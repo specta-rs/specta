@@ -393,6 +393,75 @@ fn a_generic_default_error_names_its_declaration() {
         .expect_err("the default is rejected");
     assert_eq!(
         err.to_string(),
-        "while formatting named type `Defaulted`: i8 is rejected"
+        "while formatting tests::tests::format_contract::Defaulted<T> default: i8 is rejected"
+    );
+}
+
+/// Rejects `i8` wherever it appears, so the walk has to report where it was.
+struct RejectI8Paths;
+
+impl Format for RejectI8Paths {
+    fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
+        Ok(Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<Cow<'a, DataType>, FormatError> {
+        match dt {
+            DataType::Primitive(Primitive::i8) => Err("i8 is rejected".into()),
+            dt => Ok(Cow::Borrowed(dt)),
+        }
+    }
+}
+
+fn path_error<T: std::fmt::Debug>(result: Result<T, FormatError>) -> String {
+    result.expect_err("i8 is rejected").to_string()
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct FieldPath {
+    field: i8,
+}
+
+#[test]
+fn a_field_error_names_the_declaration_and_field() {
+    let types = Types::default().register::<FieldPath>();
+    assert_eq!(
+        path_error(types.format(&RejectI8Paths)),
+        "while formatting test::format_contract::FieldPath.field: i8 is rejected"
+    );
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct ListItemPath {
+    items: Vec<i8>,
+}
+
+#[test]
+fn a_list_item_error_names_the_declaration_and_item() {
+    let types = Types::default().register::<ListItemPath>();
+    assert_eq!(
+        path_error(types.format(&RejectI8Paths)),
+        "while formatting test::format_contract::ListItemPath.items.<list_item>: i8 is rejected"
+    );
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+enum VariantFieldPath {
+    Variant { field: i8 },
+}
+
+#[test]
+fn a_variant_field_error_names_the_declaration_and_field() {
+    let types = Types::default().register::<VariantFieldPath>();
+    assert_eq!(
+        path_error(types.format(&RejectI8Paths)),
+        "while formatting test::format_contract::VariantFieldPath.Variant.field: i8 is rejected"
     );
 }
