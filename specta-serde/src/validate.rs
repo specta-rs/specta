@@ -186,13 +186,14 @@ struct ValidationVisits {
     /// [`validate_for_mode`], which walks each one with both flatten directions
     /// live, so a closed reference reached live needs no second walk.
     graph_validated: bool,
-    /// Declaration bodies queued instead of followed recursively.
+    /// Declaration bodies queued instead of followed recursively, and errors
+    /// whose bodies must be validated first.
     ///
-    /// Every entry was already claimed in `active_root`, so the walk that drains
+    /// Every body was already claimed in `active_root`, so the walk that drains
     /// it sees the same cycle guard the recursive follow did. Only references
     /// that add no generic bindings are queued (see `follow_adds_no_bindings`),
     /// so the body can be walked later without the caller's frames.
-    pending: Vec<(NamedReference, FlattenDirections)>,
+    pending: Vec<Pending>,
 }
 
 impl ValidationVisits {
@@ -358,6 +359,17 @@ impl ValidationPath {
 /// stack on a long chain of declarations. References that add no generic
 /// bindings are queued in [`ValidationVisits::pending`] and walked here in a
 /// loop, so the recursion depth follows the datatype tree, not the chain.
+/// One item of the pending stack.
+enum Pending {
+    /// A declaration body to validate.
+    Body(NamedReference, FlattenDirections),
+    /// An error found after the bodies below it were queued.
+    ///
+    /// The bodies are validated first, because the recursion reached them
+    /// before the walk that found this error reached its own failing node.
+    Error(Error),
+}
+
 fn inner(
     dt: &DataType,
     types: &Types,
@@ -368,7 +380,8 @@ fn inner(
     env: Option<&GenericEnv<'_>>,
     root_directions: FlattenDirections,
 ) -> Result<(), Error> {
-    walk_datatype(
+    let start = checked_references.pending.len();
+    let walked = walk_datatype(
         dt,
         types,
         checked_references,
@@ -377,28 +390,69 @@ fn inner(
         follow_named_references,
         env,
         root_directions,
-    )?;
+    );
 
-    while let Some((reference, directions)) = checked_references.pending.pop() {
-        let Some(ndt) = types.get(&reference) else {
-            continue;
-        };
-        let Some(ty) = ndt.ty.as_ref() else {
-            continue;
-        };
-        // The recursive follow reset the path to the declaration's own name so
-        // an error names that declaration; do the same from the queue.
-        let mut path = ValidationPath::new(ndt.name.as_ref());
-        walk_datatype(
-            ty,
-            types,
-            checked_references,
-            &mut path,
-            mode,
-            follow_named_references,
-            None,
-            directions,
-        )?;
+    // The pending list is a stack, so the bodies this walk queued are visited
+    // in source order once the batch is reversed: that is the order the
+    // recursion reached them in.
+    checked_references.pending[start..].reverse();
+    if let Err(err) = walked {
+        // Every body above this point was reached before the failing node, so
+        // each of their errors is reported first. Keep the walk's error below
+        // them.
+        checked_references
+            .pending
+            .insert(start, Pending::Error(err));
+    }
+
+    drain_pending(checked_references, types, mode, follow_named_references)
+}
+
+/// Validates the queued declaration bodies, in the order the recursion reached
+/// them.
+///
+/// A body is walked at the point its reference was found, so an error it
+/// reports wins over the error of the walk that queued it: every error item is
+/// pushed below the bodies queued before it.
+fn drain_pending(
+    checked_references: &mut ValidationVisits,
+    types: &Types,
+    mode: ApplyMode,
+    follow_named_references: bool,
+) -> Result<(), Error> {
+    while let Some(item) = checked_references.pending.pop() {
+        match item {
+            Pending::Error(err) => return Err(err),
+            Pending::Body(reference, directions) => {
+                let Some(ndt) = types.get(&reference) else {
+                    continue;
+                };
+                let Some(ty) = ndt.ty.as_ref() else {
+                    continue;
+                };
+                // The recursive follow reset the path to the declaration's own
+                // name so an error names that declaration; do the same from the
+                // queue.
+                let mut path = ValidationPath::new(ndt.name.as_ref());
+                let start = checked_references.pending.len();
+                let walked = walk_datatype(
+                    ty,
+                    types,
+                    checked_references,
+                    &mut path,
+                    mode,
+                    follow_named_references,
+                    None,
+                    directions,
+                );
+                checked_references.pending[start..].reverse();
+                if let Err(err) = walked {
+                    checked_references
+                        .pending
+                        .insert(start, Pending::Error(err));
+                }
+            }
+        }
     }
 
     Ok(())
@@ -889,7 +943,7 @@ fn walk_datatype(
                     {
                         checked_references
                             .pending
-                            .push((reference.clone(), root_directions));
+                            .push(Pending::Body(reference.clone(), root_directions));
                     } else {
                         // The traversal resets the path to the declaration's
                         // own name, so an error surfaced inside the definition
