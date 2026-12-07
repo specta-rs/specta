@@ -1179,11 +1179,12 @@ impl Types {
     /// - A named reference is not followed; the referenced declaration's body is
     ///   mapped once by the declaration walk instead of once per use.
     ///
-    ///
     /// A node the formatter leaves unchanged stays borrowed: only the nodes a
     /// formatter actually rewrites are cloned, and a graph
     /// [`Format::map_types`] returned by value is reused instead of being cloned
-    /// again.    /// Exporters that need to render fragments outside a whole graph should
+    /// again.
+    ///
+    /// Exporters that need to render fragments outside a whole graph should
     /// format the graph first and pass the result to their fragment renderer.
     pub fn format(&self, format: &dyn Format) -> Result<Self, FormatError> {
         let mapped = format.map_types(self)?;
