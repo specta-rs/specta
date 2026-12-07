@@ -400,6 +400,13 @@ pub enum InstantiationParam {
     Skipped,
 }
 
+/// Writes the declaration-level [`Attributes`] of a named datatype.
+///
+/// Generated code passes a `fn` item, so a declaration records attributes of
+/// any value type without a closure being compiled per instantiation. It runs
+/// once, when the declaration is first built.
+pub(crate) type BuildAttributes = fn(&mut Types, &mut datatype::Attributes);
+
 /// Everything one instantiation of a named datatype fixes, gathered so
 /// [`Types::instantiate`] can build it without being generic.
 struct Instantiation<'a> {
@@ -414,9 +421,9 @@ struct Instantiation<'a> {
     /// monomorphised `definition` would need a drop flag, drop glue and a
     /// cleanup path for.
     deprecated: Option<&'a Deprecated>,
-    /// Declaration-level string metadata recorded from the container's
-    /// attributes, such as its Serde rename.
-    attributes: &'static [(&'static str, &'static str)],
+    /// Writes declaration-level metadata, such as the container attributes of
+    /// a type whose shape `#[specta(type = ..)]` replaced.
+    build_attributes: Option<BuildAttributes>,
     instantiation_generics: Vec<(Generic, DataType)>,
     instantiation_generic_identities: &'a [&'static str],
     has_const_param: bool,
@@ -572,6 +579,7 @@ impl Types {
         module_path: &'static str,
         docs: &'static str,
         deprecated: Option<Deprecated>,
+        build_attributes: Option<BuildAttributes>,
         build_ty: fn(&mut Types) -> DataType,
     ) -> DataType {
         let generic_substitution_base = self.generic_substitution_cursor();
@@ -594,6 +602,9 @@ impl Types {
                     ndt.module_path = Cow::Borrowed(module_path);
                     ndt.docs = Cow::Borrowed(docs);
                     ndt.deprecated = deprecated.clone();
+                    if let Some(build_attributes) = build_attributes {
+                        build_attributes(types, &mut ndt.attributes);
+                    }
                     ndt.ty = Some(build_ty(types));
                 },
                 build_ty,
@@ -643,7 +654,7 @@ impl Types {
         generics: &'static [GenericDefinition],
         docs: &'static str,
         deprecated: Option<&'static Deprecated>,
-        attributes: &'static [(&'static str, &'static str)],
+        build_attributes: Option<BuildAttributes>,
         params: &[InstantiationParam],
         instantiation_generic_identities: &[&'static str],
         has_const_param: bool,
@@ -660,7 +671,7 @@ impl Types {
             Cow::Borrowed(generics),
             docs,
             deprecated,
-            attributes,
+            build_attributes,
             params,
             instantiation_generic_identities,
             has_const_param,
@@ -691,7 +702,7 @@ impl Types {
         generics: Cow<'static, [GenericDefinition]>,
         docs: &'static str,
         deprecated: Option<Deprecated>,
-        attributes: &'static [(&'static str, &'static str)],
+        build_attributes: Option<BuildAttributes>,
         params: &[InstantiationParam],
         instantiation_generic_identities: &[&'static str],
         has_const_param: bool,
@@ -708,7 +719,7 @@ impl Types {
             generics,
             docs,
             deprecated.as_ref(),
-            attributes,
+            build_attributes,
             params,
             instantiation_generic_identities,
             has_const_param,
@@ -730,7 +741,7 @@ impl Types {
         generics: Cow<'static, [GenericDefinition]>,
         docs: &'static str,
         deprecated: Option<&Deprecated>,
-        attributes: &'static [(&'static str, &'static str)],
+        build_attributes: Option<BuildAttributes>,
         params: &[InstantiationParam],
         instantiation_generic_identities: &[&'static str],
         has_const_param: bool,
@@ -771,7 +782,7 @@ impl Types {
             generics,
             docs,
             deprecated,
-            attributes,
+            build_attributes,
             has_const_param,
             inline,
             passthrough,
@@ -809,7 +820,7 @@ impl Types {
             generics,
             docs,
             deprecated,
-            attributes,
+            build_attributes,
             has_const_param,
             inline,
             passthrough,
@@ -828,11 +839,8 @@ impl Types {
             ndt.generics = generics.clone();
             ndt.docs = Cow::Borrowed(docs);
             ndt.deprecated = deprecated.cloned();
-            for (key, value) in attributes {
-                // Stored as `String`, the type every attribute reader expects;
-                // the `&`static str` in the parameter is only a way to pass a
-                // constant from generated code.
-                ndt.attributes.insert(*key, String::from(*value));
+            if let Some(build_attributes) = build_attributes {
+                build_attributes(types, &mut ndt.attributes);
             }
             if !inline && !passthrough {
                 ndt.ty = Some(build_reference_ty(types));
@@ -1684,6 +1692,7 @@ mod tests {
             "crate",
             "",
             None,
+            None,
             primitive,
         );
         types.define_named(
@@ -1693,6 +1702,7 @@ mod tests {
             "A",
             "crate",
             "",
+            None,
             None,
             primitive,
         );
@@ -1726,6 +1736,7 @@ mod tests {
             "crate",
             "",
             None,
+            None,
             primitive,
         );
         assert_eq!(types.named_len(), 1);
@@ -1744,6 +1755,7 @@ mod tests {
             "crate",
             "",
             None,
+            None,
             primitive,
         );
         types.define_named(
@@ -1753,6 +1765,7 @@ mod tests {
             "A",
             "crate",
             "",
+            None,
             None,
             primitive,
         );
@@ -1773,6 +1786,7 @@ mod tests {
                 "A",
                 "crate",
                 "",
+                None,
                 None,
                 primitive,
             );

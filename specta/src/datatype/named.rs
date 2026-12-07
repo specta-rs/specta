@@ -644,6 +644,7 @@ mod tests {
             "test",
             "",
             None,
+            None,
             u32_data_type,
         );
 
@@ -655,6 +656,7 @@ mod tests {
             "V2",
             "test",
             "",
+            None,
             None,
             u32_data_type,
         );

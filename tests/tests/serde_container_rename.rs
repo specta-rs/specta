@@ -667,3 +667,90 @@ fn generic_type_override_keeps_the_container_rename() {
     );
     assert!(!ts.contains("export type Generic"), "{ts}");
 }
+
+/// The container attributes of an overridden type are recorded on its
+/// declaration with their real value types, not only as strings, and the
+/// override no longer keeps a type off the `define_named` fast path.
+#[test]
+fn override_declaration_attributes_keep_their_value_types() {
+    #[derive(Type, Serialize)]
+    #[specta(collect = false, type = String)]
+    #[serde(rename = "TypedAttrsWire", deny_unknown_fields)]
+    struct TypedAttrs {
+        #[allow(dead_code)]
+        value: u32,
+    }
+
+    let types = Types::default().register::<TypedAttrs>();
+    let ndt = types
+        .iter_sorted()
+        .find(|ndt| ndt.name == "TypedAttrs")
+        .expect("TypedAttrs is registered");
+
+    assert_eq!(
+        ndt.attributes
+            .get_as::<String>("serde:container:rename_serialize")
+            .map(String::as_str),
+        Some("TypedAttrsWire")
+    );
+    assert_eq!(
+        ndt.attributes
+            .get_as::<bool>("serde:container:deny_unknown_fields"),
+        Some(&true)
+    );
+}
+
+/// An override fixes the wire shape, so a serde conversion on the same type is
+/// recorded as written but its type is not resolved: resolving it would
+/// register and export a declaration nothing references.
+#[test]
+fn override_does_not_export_its_conversion_type() {
+    #[derive(Type, Serialize, Clone)]
+    #[specta(collect = false)]
+    struct ConversionTarget {
+        x: u32,
+    }
+
+    #[derive(Type, Serialize, Clone)]
+    #[specta(collect = false, type = String)]
+    #[serde(rename = "ConvertedWire", into = "ConversionTarget")]
+    struct Converted {
+        #[allow(dead_code)]
+        value: u32,
+    }
+
+    impl From<Converted> for ConversionTarget {
+        fn from(_: Converted) -> Self {
+            Self { x: 0 }
+        }
+    }
+
+    #[derive(Type, Serialize, Clone)]
+    #[specta(collect = false, type = Vec<T>)]
+    #[serde(rename = "ConvertedGenericWire", into = "Vec<T>")]
+    struct ConvertedGeneric<T: Clone> {
+        value: T,
+    }
+
+    impl<T: Clone> From<ConvertedGeneric<T>> for Vec<T> {
+        fn from(value: ConvertedGeneric<T>) -> Self {
+            vec![value.value]
+        }
+    }
+
+    let ts = Typescript::default()
+        .export(
+            &Types::default()
+                .register::<Converted>()
+                .register::<ConvertedGeneric<u32>>(),
+            specta_serde::Format,
+        )
+        .expect("export should succeed");
+
+    assert!(ts.contains("export type ConvertedWire = string;"), "{ts}");
+    assert!(
+        ts.contains("export type ConvertedGenericWire<T> = T[];"),
+        "{ts}"
+    );
+    assert!(!ts.contains("ConversionTarget"), "{ts}");
+}

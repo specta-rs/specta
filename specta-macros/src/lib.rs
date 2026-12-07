@@ -26,9 +26,12 @@ use syn::{Error, LitStr, Type, parse_macro_input};
 ///
 /// - `#[specta(type = T)]` overrides the generated type definition with `T`.
 ///   `T` may be a path or Rust type, such as `String`, `Vec<T>`, or `(String, i32)`.
-///   The declaration keeps its name, docs, deprecation and container rename, but
-///   attributes that describe the replaced shape (tagging, conversion, field
-///   rules) no longer apply.
+///   The declaration keeps its name, docs and deprecation. Container attributes
+///   such as `#[serde(..)]` are recorded on the declaration, and the format
+///   decides which still apply to the replaced shape: `specta-serde` honours the
+///   container rename, while tagging and field rules describe the shape that was
+///   replaced. A conversion type (`from`, `into`) is recorded as written but not
+///   resolved, because the override already fixes the wire shape.
 /// - `#[specta(crate = path::to::specta)]` uses a custom path to the `specta` crate.
 ///   The target must re-export the `specta` crate wholesale (for example with
 ///   `pub use specta;`): the generated code resolves `Type`, `Types`, the

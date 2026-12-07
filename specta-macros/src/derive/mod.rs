@@ -162,30 +162,6 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         (attrs, container_attrs)
     };
 
-    // A container-level type override replaces the struct/enum node, so the
-    // container rename would be lost with it. Keep the declaration's rename on
-    // the declaration; shape-specific attributes describe the replaced shape.
-    let declaration_renames = serde::container_rename_pairs(raw_attrs)?;
-    // The declaration-level copy exists only when an override replaced the
-    // shape, so the two copies never coexist.
-    let shape_was_replaced = container_attrs.r#type.is_some();
-    let declaration_attr_pairs = if shape_was_replaced {
-        let keys = declaration_renames.iter().map(|(key, _)| *key);
-        let values = declaration_renames.iter().map(|(_, value)| value.as_str());
-        quote!(&[#((#keys, #values)),*])
-    } else {
-        quote!(&[])
-    };
-    let declaration_rename_attrs =
-        (shape_was_replaced && !declaration_renames.is_empty()).then(|| {
-            let keys = declaration_renames.iter().map(|(key, _)| *key);
-            let values = declaration_renames.iter().map(|(_, value)| value.as_str());
-            quote!({
-                let attrs = &mut ndt.attributes;
-                #(attrs.insert(#keys, ::std::string::String::from(#values));)*
-            })
-        });
-
     let (crate_ref, names, ident, name) = {
         let crate_ref = container_attrs
             .crate_name
@@ -356,6 +332,27 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             Ok((container_attrs_apply, enum_attrs_apply))
         };
 
+    // `#[specta(type = ..)]` replaces the struct/enum node the container
+    // attributes are normally written to, so they are written to the declaration
+    // instead, with the same lowering. Which of them still apply to the replaced
+    // shape is the format's decision, not the derive's.
+    let declaration_attributes = if container_attrs.r#type.is_some() {
+        serde::lower_declaration_attributes(
+            &names.ty,
+            AttributeTarget::Statements(quote!(attributes)),
+            raw_attrs.iter().filter(|attr| {
+                !attr.path().segments.last().is_some_and(|segment| {
+                    container_attrs
+                        .skip_attrs
+                        .iter()
+                        .any(|skip| segment.ident == skip.as_str())
+                })
+            }),
+        )?
+    } else {
+        None
+    };
+
     // Whether the container attributes resolve a user type at all. The
     // placeholder fast path cannot be used then, because it resolves every user
     // type at the placeholder parameters.
@@ -381,10 +378,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         .any(|param| matches!(param, GenericParam::Type(_)))
         || erase_generics)
         && !has_const_param
-        && !container_attrs.inline
-        // An override keeps its container rename on the declaration, which
-        // `define_named` does not accept; the full path records it.
-        && container_attrs.r#type.is_none();
+        && !container_attrs.inline;
 
     // A container with used type parameters builds its datatype twice: the
     // canonical declaration (parameters replaced by placeholders) and a concrete
@@ -582,6 +576,22 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         // instantiate the fn.
         let build_ty_passthrough_args =
             generic_type_and_const_args(generics, |ty| ty.ident.to_token_stream());
+
+        // The declaration attributes are written by a `fn` item, which the
+        // registration call takes as a `fn` pointer like the builds. Its values
+        // never name a parameter, so it is compiled once per container.
+        let (attributes_fn, attributes_arg, attributes_stmt) = match &declaration_attributes {
+            None => (None, quote!(::core::option::Option::None), None),
+            Some(body) => (
+                Some(quote! {
+                    fn __attributes(_: &mut #types, attributes: &mut #dt::Attributes) {
+                        #body
+                    }
+                }),
+                quote!(::core::option::Option::Some(__attributes)),
+                Some(quote!(__attributes(types, &mut ndt.attributes);)),
+            ),
+        };
 
         // `generics_for_ndt` is the declaration's generic list;
         // `instantiation_params` is the per-parameter table
@@ -782,7 +792,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         };
 
         let build_fns = invisible({
-            if needs_declaration {
+            let builds = if needs_declaration {
                 let declaration_fn = declaration_dt_expr.map(|declaration_dt_expr| {
                 let declaration_where = if declaration_uses_params || has_const_param {
                     build_ty_where_bound.as_ref()
@@ -810,6 +820,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                         #concrete_dt_expr
                     }
                 }
+            };
+
+            quote! {
+                #builds
+                #attributes_fn
             }
         });
 
@@ -863,6 +878,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                         module_path!(),
                         #docs,
                         #deprecated_arg,
+                        #attributes_arg,
                         #build_ty_arg,
                     )
                 }
@@ -907,7 +923,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                             #generics
                             #docs
                             #deprecated_stmt
-                            #declaration_rename_attrs
+                            #attributes_stmt
 
                             #ndt_ty
                         },
@@ -940,7 +956,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                                 __declaration_generics,
                                 #docs_arg,
                                 #deprecated_arg,
-                                #declaration_attr_pairs,
+                                #attributes_arg,
                                 #params,
                                 #identities,
                                 #has_const_param,
@@ -997,7 +1013,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                                 #generics,
                                 #docs_arg,
                                 #deprecated_borrowed_arg,
-                                #declaration_attr_pairs,
+                                #attributes_arg,
                                 #params,
                                 #identities,
                                 #has_const_param,
