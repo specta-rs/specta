@@ -7,9 +7,15 @@
 //!
 //! Rather than reproduce any of that — which would be a copy of the JSON Schema exporter's
 //! internals, free to drift from them — this asks the exporter directly. A probe type holding one
-//! field per referenced type is exported alongside the real ones, and whatever the exporter emits
+//! field per resolved type is exported alongside the real ones, and whatever the exporter emits
 //! for each field is the answer: a `$ref` for a named type, an inline schema for anything else. The
 //! probe is dropped from the components afterwards.
+//!
+//! An inline body exists only at its use site, so formatting the graph alone never sees it (and
+//! `Types::format` only walks declarations). Each non-component operation type is therefore
+//! declared as a synthetic named type before the graph is formatted, which applies the caller's
+//! field rules to it and lets `PhasesFormat` split it like any declaration. Its rendered body is
+//! read back and inlined, and the synthetic declarations are removed from the components again.
 //!
 //! Resolution is phase-aware: request-side types (bodies and parameters, the shapes the server
 //! deserializes) resolve through the deserialize phase, response-side types through the serialize
@@ -17,16 +23,22 @@
 //! under [`specta_serde::PhasesFormat`] a type whose phases diverge resolves to its
 //! `_Serialize`/`_Deserialize` projection per use — the format is the switch, not a knob here.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 use specta::{
     Format, Types,
-    datatype::{DataType, Field, NamedDataType, NamedReference, Reference, Struct},
+    datatype::{
+        DataType, Field, NamedDataType, NamedReference, NamedReferenceType, Reference, Struct,
+    },
 };
 use specta_serde::{Phase, select_phase_datatype};
 
-use crate::{Error, OasVersion, SchemaMode, operation::Operation, transform::components};
+use crate::{
+    Error, OasVersion, SchemaMode,
+    operation::Operation,
+    transform::{component_name, components},
+};
 
 /// A no-op formatter for a graph this module has already formatted.
 struct AlreadyFormatted;
@@ -49,8 +61,7 @@ impl specta::Format for AlreadyFormatted {
 }
 
 /// Preferred name of the probe definition. It is only a hint: the resolver
-/// checks the exported component names and picks another name if a user type
-/// already occupies it.
+/// avoids the names the graph already exports and picks another one if needed.
 const PROBE: &str = "__specta_openapi_probe";
 
 /// What an operation's types are exported as, per side: a `$ref` to a component, or a schema in
@@ -73,8 +84,8 @@ impl Resolved {
 
 /// Exports `types`, and resolves every type referenced by `operations` per side.
 ///
-/// Returns the components with the probe removed, so the caller exports exactly what it would have
-/// without one.
+/// Returns the components with the probe and its synthetic declarations removed, so the caller
+/// exports exactly what it would have without them.
 pub(crate) fn resolve(
     types: &Types,
     operations: &[Operation],
@@ -82,52 +93,51 @@ pub(crate) fn resolve(
     mode: SchemaMode,
     version: OasVersion,
 ) -> Result<(BTreeMap<String, Value>, Resolved), Error> {
-    let mapped = types.format(&format)?;
+    // The types each side references, as the operation declared them.
+    let request_types = operation_types(operations, types, Operation::request_types)?;
+    let response_types = operation_types(operations, types, Operation::response_types)?;
 
-    // (original declaration, phase projection, Rust name) per side, deduplicated by projection.
-    let mut request: Vec<(DataType, DataType)> = Vec::new();
-    let mut response: Vec<(DataType, DataType)> = Vec::new();
+    // `Types::format` only walks declarations, so an inline body has to be
+    // declared before formatting for the formatter to see it. The declarations
+    // are dropped from the components again below.
+    let mut probe_types = types.clone();
+    let mut names = visible_names(types);
+    let mut synthetic = HashMap::<DataType, NamedReference>::new();
+    for dt in request_types.iter().chain(&response_types) {
+        if is_component_datatype(dt) || synthetic.contains_key(dt) {
+            continue;
+        }
+        let name = unique_name(&mut names, "type");
+        let mut ndt = NamedDataType::new(name);
+        ndt.ty = Some(declared_body(dt));
+        let reference = probe_types.declare(ndt);
+        synthetic.insert(dt.clone(), reference);
+    }
+
+    let mapped = probe_types.format(&format)?;
+
+    // (declared type, datatype to render) per side.
+    let mut request = Vec::new();
+    let mut response = Vec::new();
     let mut probe_fields: Vec<DataType> = Vec::new();
-    for operation in operations {
-        for (phase, roles, side) in [
-            (
-                Phase::Deserialize,
-                operation.request_types().collect::<Vec<_>>(),
-                &mut request,
-            ),
-            (
-                Phase::Serialize,
-                operation.response_types().collect::<Vec<_>>(),
-                &mut response,
-            ),
-        ] {
-            for (dt, type_name) in roles {
-                let selected = select_phase_datatype(dt, &mapped, phase);
-                // A named type is exported as a component, so it has to be in the collection being
-                // exported. Anything else is written in place and needs no registration.
-                if let DataType::Reference(Reference::Named(reference)) = &selected
-                    && is_component(reference)
-                    && mapped.get(reference).is_none()
-                {
-                    return Err(Error::UnregisteredOperationType {
-                        type_name: type_name.to_string(),
-                    });
-                }
-                if !probe_fields.contains(&selected) {
-                    probe_fields.push(selected.clone());
-                }
-                if !side.iter().any(|(original, _)| original == dt) {
-                    side.push((dt.clone(), selected));
-                }
+    for (phase, originals, side) in [
+        (Phase::Deserialize, &request_types, &mut request),
+        (Phase::Serialize, &response_types, &mut response),
+    ] {
+        for original in originals {
+            let field = phase_datatype(original, &synthetic, &mapped, phase)?;
+            if !probe_fields.contains(&field) {
+                probe_fields.push(field.clone());
             }
+            side.push((original.clone(), field));
         }
     }
 
-    let existing_components = components(&mapped, AlreadyFormatted, mode, version)?;
-
     if probe_fields.is_empty() {
+        let mut components = components(&mapped, AlreadyFormatted, mode, version)?;
+        remove_synthetic_components(&mut components, &synthetic, &mapped);
         return Ok((
-            existing_components,
+            components,
             Resolved {
                 request: HashMap::new(),
                 response: HashMap::new(),
@@ -135,27 +145,20 @@ pub(crate) fn resolve(
         ));
     }
 
-    // Pick a name the formatted graph does not already export. Checking the
-    // final component names covers container renames, not just Rust type names.
-    let probe_name = std::iter::once(PROBE.to_owned())
-        .chain((0..).map(|index| format!("{PROBE}_{index}")))
-        .find(|name| !existing_components.contains_key(name))
-        .ok_or(Error::UnresolvedOperationTypes)?;
-
-    let mut probe_types = mapped.clone();
+    // The probe renders every resolved datatype once; the same formatted graph
+    // names its components, so a `$ref` and its definition always agree.
+    let mut render_types = mapped.clone();
     let mut probe = Struct::named();
     for (index, dt) in probe_fields.iter().enumerate() {
         probe = probe.field(field_name(index), Field::new(dt.clone()));
     }
-    let body = probe.build();
-    {
-        let mut ndt = NamedDataType::new(probe_name.clone());
-        ndt.ty = Some(body.clone());
-        probe_types.declare(ndt)
-    };
+    let probe_name = unique_name(&mut names, "probe");
+    let mut ndt = NamedDataType::new(probe_name.clone());
+    ndt.ty = Some(probe.build());
+    render_types.declare(ndt);
 
-    let mut components = components(&probe_types, AlreadyFormatted, mode, version)?;
-    let Some(probe) = components.remove(&probe_name) else {
+    let mut components = components(&render_types, AlreadyFormatted, mode, version)?;
+    let Some(probe) = components.remove(&component_name(&probe_name)) else {
         return Err(Error::UnresolvedOperationTypes);
     };
 
@@ -176,15 +179,86 @@ pub(crate) fn resolve(
         response: HashMap::new(),
     };
     for (original, selected) in request {
-        let schema = schema_for(&selected)?;
-        resolved.request.insert(original, schema);
+        resolved.request.insert(original, schema_for(&selected)?);
     }
     for (original, selected) in response {
-        let schema = schema_for(&selected)?;
-        resolved.response.insert(original, schema);
+        resolved.response.insert(original, schema_for(&selected)?);
     }
 
+    remove_synthetic_components(&mut components, &synthetic, &mapped);
+
     Ok((components, resolved))
+}
+
+/// The deduplicated datatypes one side references.
+fn operation_types<'a, I>(
+    operations: &'a [Operation],
+    types: &Types,
+    side: impl Fn(&'a Operation) -> I,
+) -> Result<Vec<DataType>, Error>
+where
+    I: Iterator<Item = (&'a DataType, &'static str)>,
+{
+    let mut output = Vec::new();
+    for operation in operations {
+        for (dt, type_name) in side(operation) {
+            // A named type is exported as a component, so it has to be in the
+            // collection being exported. Anything else is written in place and
+            // needs no registration.
+            if let DataType::Reference(Reference::Named(reference)) = dt
+                && is_component(reference)
+                && types.get(reference).is_none()
+            {
+                return Err(Error::UnregisteredOperationType {
+                    type_name: type_name.to_string(),
+                });
+            }
+            if !output.contains(dt) {
+                output.push(dt.clone());
+            }
+        }
+    }
+    Ok(output)
+}
+
+/// The datatype that renders `original` for `phase`.
+fn phase_datatype(
+    original: &DataType,
+    synthetic: &HashMap<DataType, NamedReference>,
+    types: &Types,
+    phase: Phase,
+) -> Result<DataType, Error> {
+    let Some(reference) = synthetic.get(original) else {
+        return Ok(select_phase_datatype(original, types, phase));
+    };
+
+    // The synthetic declaration was formatted with the rest of the graph, and
+    // `PhasesFormat` may have split it. Select the declaration (or the phase
+    // half the split generated) and inline its body, because the original had
+    // no component to reference.
+    let selected = select_phase_datatype(
+        &DataType::Reference(Reference::Named(reference.clone())),
+        types,
+        phase,
+    );
+    match &selected {
+        DataType::Reference(Reference::Named(reference)) => types
+            .get(reference)
+            .and_then(|ndt| ndt.ty.clone())
+            .ok_or(Error::UnresolvedOperationTypes),
+        _ => Ok(selected),
+    }
+}
+
+/// The body of an operation type, which a synthetic declaration carries.
+fn declared_body(dt: &DataType) -> DataType {
+    match dt {
+        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+            NamedReferenceType::Inline { dt, .. } => (**dt).clone(),
+            _ => dt.clone(),
+        },
+        dt => dt.clone(),
+    }
 }
 
 /// Whether a named reference is exported as a component of its own.
@@ -196,6 +270,79 @@ fn is_component(reference: &NamedReference) -> bool {
         reference.inner,
         specta::datatype::NamedReferenceType::Reference { .. }
     )
+}
+
+fn is_component_datatype(dt: &DataType) -> bool {
+    matches!(dt, DataType::Reference(Reference::Named(reference)) if is_component(reference))
+}
+
+/// The names the graph can export, so a generated declaration cannot take one.
+///
+/// Container renames are read from the declaration and from a struct or enum
+/// body, matching `specta_serde`'s lookup, and the phase suffixes a split
+/// generates are reserved too.
+fn visible_names(types: &Types) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for ndt in types.iter_sorted() {
+        let attributes = match &ndt.ty {
+            Some(DataType::Struct(strct)) => &strct.attributes,
+            Some(DataType::Enum(enm)) => &enm.attributes,
+            _ => &ndt.attributes,
+        };
+        let mut visible = vec![ndt.name.to_string()];
+        for key in [
+            "serde:container:rename_serialize",
+            "serde:container:rename_deserialize",
+        ] {
+            if let Some(name) = attributes.get_as::<String>(key) {
+                visible.push(name.clone());
+            }
+        }
+        for name in visible {
+            names.insert(format!("{name}_Serialize"));
+            names.insert(format!("{name}_Deserialize"));
+            names.insert(name);
+        }
+    }
+    names
+}
+
+/// A name no visible declaration uses, reserved in `names`.
+fn unique_name(names: &mut HashSet<String>, kind: &str) -> String {
+    let base = match kind {
+        "probe" => PROBE.to_string(),
+        _ => format!("{PROBE}_type"),
+    };
+    if names.insert(base.clone()) {
+        return base;
+    }
+    let mut index = 0;
+    loop {
+        let name = format!("{base}_{index}");
+        if names.insert(name.clone()) {
+            return name;
+        }
+        index += 1;
+    }
+}
+
+/// Removes the declarations that only existed for the formatter, and the phase
+/// halves a split generated for them.
+fn remove_synthetic_components(
+    components: &mut BTreeMap<String, Value>,
+    synthetic: &HashMap<DataType, NamedReference>,
+    types: &Types,
+) {
+    for reference in synthetic.values() {
+        let Some(ndt) = types.get(reference) else {
+            continue;
+        };
+        let name = ndt.name.as_ref();
+        components.remove(&component_name(name));
+        for suffix in ["_Serialize", "_Deserialize"] {
+            components.remove(&component_name(&format!("{name}{suffix}")));
+        }
+    }
 }
 
 fn field_name(index: usize) -> String {

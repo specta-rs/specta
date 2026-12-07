@@ -1711,3 +1711,101 @@ fn conflicting_response_descriptions_are_rejected() {
             if first == "First" && second == "Second"
     ));
 }
+
+/// An inline operation body - one the exporter writes in place rather than as
+/// a component - still goes through the caller's format: `rename_all` renames
+/// its keys and a unified `Option` field is no longer required.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+#[serde(rename_all = "camelCase")]
+struct InlineRenamedBody {
+    some_field: u8,
+    maybe: Option<u8>,
+}
+
+#[test]
+fn inline_operation_bodies_are_formatted_like_components() {
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/inline")
+                .request_body::<InlineRenamedBody>()
+                .response::<InlineRenamedBody>(200, "Created"),
+        )
+        .export_document(
+            &Types::default().register::<InlineRenamedBody>(),
+            specta_serde::Format,
+        )
+        .expect("an inline body should be formatted");
+
+    let post = &document["paths"]["/inline"]["post"];
+    for schema in [
+        &post["requestBody"]["content"]["application/json"]["schema"],
+        &post["responses"]["200"]["content"]["application/json"]["schema"],
+    ] {
+        assert!(
+            schema["properties"].get("someField").is_some(),
+            "the renamed key must be used: {schema}"
+        );
+        assert!(
+            schema["properties"].get("some_field").is_none(),
+            "the Rust key must not appear: {schema}"
+        );
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["someField"]),
+            "a unified Option field is not required: {schema}"
+        );
+    }
+
+    assert!(
+        document["components"]
+            .get("schemas")
+            .is_none_or(|schemas| schemas.as_object().is_none_or(serde_json::Map::is_empty)),
+        "the inline body and the probe must leave no components behind: {document}"
+    );
+}
+
+/// The same inline body with a per-phase field rename: the request documents
+/// the deserialize key and the response the serialize key.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+struct InlinePhaseBody {
+    #[serde(rename(serialize = "serField", deserialize = "deField"))]
+    some_field: u8,
+}
+
+#[test]
+fn inline_operation_bodies_resolve_per_phase() {
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/phase")
+                .request_body::<InlinePhaseBody>()
+                .response::<InlinePhaseBody>(200, "Created"),
+        )
+        .export_document(
+            &Types::default().register::<InlinePhaseBody>(),
+            specta_serde::PhasesFormat,
+        )
+        .expect("an inline body should split per phase");
+
+    let post = &document["paths"]["/phase"]["post"];
+    let request = &post["requestBody"]["content"]["application/json"]["schema"];
+    let response = &post["responses"]["200"]["content"]["application/json"]["schema"];
+
+    assert_eq!(
+        request["required"],
+        serde_json::json!(["deField"]),
+        "{request}"
+    );
+    assert_eq!(
+        response["required"],
+        serde_json::json!(["serField"]),
+        "{response}"
+    );
+    assert!(
+        document["components"]
+            .get("schemas")
+            .is_none_or(|schemas| schemas.as_object().is_none_or(serde_json::Map::is_empty)),
+        "the inline body and the probe must leave no components behind: {document}"
+    );
+}
