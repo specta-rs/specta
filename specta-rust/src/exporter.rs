@@ -1589,9 +1589,6 @@ fn map_datatype(
     match format.map_type(types, ty) {
         Ok(Cow::Owned(mapped)) if mapped != *ty => Ok(mapped),
         Ok(_) => map_datatype_children(Some(format), types, ty.clone(), path),
-        Err(source) if source.to_string().contains("Unresolved generic reference") => {
-            map_datatype_children(Some(format), types, ty.clone(), path)
-        }
         Err(source) => Err(Error::format("datatype formatter failed", path, source)),
     }
 }

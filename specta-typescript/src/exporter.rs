@@ -566,93 +566,12 @@ fn map_datatype_format<'a>(
         // A borrowed or equal owned result is unchanged, so its children are
         // offered to the format in turn, as in `Types::format`.
         Ok(_) => map_datatype_format_children(format, types, dt, path),
-        Err(err) => {
-            // Formats commonly reject an unresolved generic, so a rejected node
-            // is still offered to the format child by child.
-            if is_unresolved_generic_format_error(err.as_ref()) && contains_generic_reference(dt)? {
-                return map_datatype_format_children(format, types, dt, path);
-            }
-            Err(Error::format_at(
-                "datatype formatter failed",
-                path.join(),
-                err,
-            ))
-        }
+        Err(err) => Err(Error::format_at(
+            "datatype formatter failed",
+            path.join(),
+            err,
+        )),
     }
-}
-
-/// Whether `dt` contains an unresolved generic, which formats commonly reject.
-fn contains_generic_reference(dt: &DataType) -> Result<bool, Error> {
-    Ok(match dt {
-        DataType::Primitive(_) => false,
-        DataType::List(list) => contains_generic_reference(&list.ty)?,
-        DataType::Map(map) => {
-            contains_generic_reference(map.key_ty())? || contains_generic_reference(map.value_ty())?
-        }
-        DataType::Nullable(inner) => contains_generic_reference(inner)?,
-        DataType::Struct(strct) => match &strct.fields {
-            Fields::Unit => false,
-            Fields::Unnamed(unnamed) => unnamed
-                .fields
-                .iter()
-                .filter_map(|field| field.ty.as_ref())
-                .try_fold(false, |found, ty| {
-                    Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                })?,
-            Fields::Named(named) => named
-                .fields
-                .iter()
-                .filter_map(|(_, field)| field.ty.as_ref())
-                .try_fold(false, |found, ty| {
-                    Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                })?,
-        },
-        DataType::Enum(enm) => enm.variants.iter().try_fold(false, |found, (_, variant)| {
-            let variant_found = match &variant.fields {
-                Fields::Unit => false,
-                Fields::Unnamed(unnamed) => unnamed
-                    .fields
-                    .iter()
-                    .filter_map(|field| field.ty.as_ref())
-                    .try_fold(false, |found, ty| {
-                        Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                    })?,
-                Fields::Named(named) => named
-                    .fields
-                    .iter()
-                    .filter_map(|(_, field)| field.ty.as_ref())
-                    .try_fold(false, |found, ty| {
-                        Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                    })?,
-            };
-
-            Ok::<_, Error>(found || variant_found)
-        })?,
-        DataType::Tuple(tuple) => tuple.elements.iter().try_fold(false, |found, ty| {
-            Ok::<_, Error>(found || contains_generic_reference(ty)?)
-        })?,
-        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-            NamedReferenceType::Reference { generics, .. } => {
-                generics.iter().try_fold(false, |found, (_, dt)| {
-                    Ok::<_, Error>(found || contains_generic_reference(dt)?)
-                })?
-            }
-            NamedReferenceType::Inline { .. } => false,
-            NamedReferenceType::Recursive(_) => false,
-        },
-        DataType::Generic(_) => true,
-        DataType::Reference(Reference::Opaque(_)) => false,
-        DataType::Intersection(types) => types.iter().try_fold(false, |found, ty| {
-            Ok::<_, Error>(found || contains_generic_reference(ty)?)
-        })?,
-    })
-}
-
-fn is_unresolved_generic_format_error(err: &(dyn std::error::Error + 'static)) -> bool {
-    // The format trait currently erases its concrete error type, so this is the
-    // narrowest compatibility fallback available for formatters that reject
-    // unresolved generics before child mapping has substituted them.
-    err.to_string().contains("Unresolved generic reference")
 }
 
 /// Formats the children of a node whose own `map_type` result was `Borrowed`.

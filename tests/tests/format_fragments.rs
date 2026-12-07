@@ -16,7 +16,7 @@ use std::borrow::Cow;
 
 use specta::{
     Format, FormatError, Types,
-    datatype::{DataType, Generic, List, Primitive},
+    datatype::{DataType, Fields, Generic, List, NamedReferenceType, Primitive, Reference},
 };
 
 /// Rewrites `i8` to `String` and a whole `Vec<bool>` to `Vec<i8>`, and
@@ -199,4 +199,146 @@ fn effect_framework_inline() {
         "Schema.String",
         "Schema.Int",
     );
+}
+
+/// A format that rejects a node holding an unresolved generic, the case the
+/// removed "Unresolved generic reference" fallback used to swallow.
+#[derive(Clone, Copy)]
+struct RejectsGenerics;
+
+const REJECTED: &str = "Unresolved generic reference: T";
+
+fn holds_generic(dt: &DataType) -> bool {
+    match dt {
+        DataType::Generic(_) => true,
+        DataType::List(list) => holds_generic(&list.ty),
+        DataType::Map(map) => holds_generic(map.key_ty()) || holds_generic(map.value_ty()),
+        DataType::Nullable(inner) => holds_generic(inner),
+        DataType::Tuple(tuple) => tuple.elements.iter().any(holds_generic),
+        DataType::Struct(strct) => fields_hold_generic(&strct.fields),
+        DataType::Enum(enm) => enm
+            .variants
+            .iter()
+            .any(|(_, variant)| fields_hold_generic(&variant.fields)),
+        DataType::Intersection(elements) => elements.iter().any(holds_generic),
+        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+            NamedReferenceType::Reference { generics, .. } => {
+                generics.iter().any(|(_, ty)| holds_generic(ty))
+            }
+            NamedReferenceType::Inline { dt, .. } => holds_generic(dt),
+            NamedReferenceType::Recursive(_) => false,
+        },
+        DataType::Primitive(_) | DataType::Reference(Reference::Opaque(_)) => false,
+    }
+}
+
+fn fields_hold_generic(fields: &Fields) -> bool {
+    match fields {
+        Fields::Unit => false,
+        Fields::Unnamed(fields) => fields
+            .fields
+            .iter()
+            .filter_map(|field| field.ty.as_ref())
+            .any(holds_generic),
+        Fields::Named(fields) => fields
+            .fields
+            .iter()
+            .filter_map(|(_, field)| field.ty.as_ref())
+            .any(holds_generic),
+    }
+}
+
+impl Format for RejectsGenerics {
+    fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
+        Ok(Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<Cow<'a, DataType>, FormatError> {
+        if holds_generic(dt) {
+            Err(REJECTED.into())
+        } else {
+            Ok(Cow::Owned(dt.clone()))
+        }
+    }
+}
+
+/// A formatter error in a fragment propagates, exactly as it does from a graph;
+/// no exporter swallows it to descend into the children instead.
+#[test]
+fn formatter_errors_propagate_from_fragments() {
+    let assert_reports = |result: Result<String, String>, fragment: &str| {
+        let err = result.expect_err(fragment);
+        assert!(err.contains(REJECTED), "{fragment}: {err}");
+    };
+
+    assert_reports(
+        specta_rust::Rust::default()
+            .inline(&Types::default(), &generic(), RejectsGenerics)
+            .map_err(|err| err.to_string()),
+        "rust inline",
+    );
+
+    assert_reports(
+        specta_java::Java::default()
+            .inline(&Types::default(), &generic(), RejectsGenerics)
+            .map_err(|err| err.to_string()),
+        "java inline",
+    );
+
+    for (fragment, result) in [
+        (
+            "typescript framework inline",
+            specta_typescript::Exporter::from(specta_typescript::Typescript::default())
+                .framework_runtime(|exporter| {
+                    Ok(Cow::Owned(format!(
+                        "export type Fragment = {};",
+                        exporter.inline(&generic())?
+                    )))
+                })
+                .export(&Types::default(), RejectsGenerics)
+                .map_err(|err| err.to_string()),
+        ),
+        (
+            "zod framework inline",
+            specta_zod::Zod::default()
+                .framework_runtime(|exporter| {
+                    Ok(Cow::Owned(format!(
+                        "const fragment = {};",
+                        exporter.inline(&generic())?
+                    )))
+                })
+                .export(&Types::default(), RejectsGenerics)
+                .map_err(|err| err.to_string()),
+        ),
+        (
+            "valibot framework inline",
+            specta_valibot::Valibot::default()
+                .framework_runtime(|exporter| {
+                    Ok(Cow::Owned(format!(
+                        "const fragment = {};",
+                        exporter.inline(&generic())?
+                    )))
+                })
+                .export(&Types::default(), RejectsGenerics)
+                .map_err(|err| err.to_string()),
+        ),
+        (
+            "effect framework inline",
+            specta_effect::Effect::default()
+                .framework_runtime(|exporter| {
+                    Ok(Cow::Owned(format!(
+                        "const fragment = {};",
+                        exporter.inline(&generic())?
+                    )))
+                })
+                .export(&Types::default(), RejectsGenerics)
+                .map_err(|err| err.to_string()),
+        ),
+    ] {
+        assert_reports(result, fragment);
+    }
 }
