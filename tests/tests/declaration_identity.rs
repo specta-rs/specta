@@ -847,3 +847,46 @@ fn renaming_then_registering_a_dependent_keeps_the_rename() {
     names.sort();
     assert_eq!(names, ["Holder", "Renamed"]);
 }
+
+/// Two `macro_rules!` twins share a name and source location, so ReScript
+/// must not tell declarations apart by either when it restores the shapes the
+/// serde format rewrote.
+/// https://github.com/specta-rs/specta/pull/645
+#[test]
+fn rescript_keeps_macro_twins_distinct() {
+    let mut types = Types::default();
+    macro_rules! twins {
+        ($($rename:literal $kind:ident { $($body:tt)* }),* $(,)?) => {
+            $({
+                #[derive(Type, serde::Serialize, serde::Deserialize)]
+                #[specta(collect = false)]
+                #[serde(rename = $rename)]
+                $kind Local {
+                    $($body)*
+                }
+
+                let _ = <Local as Type>::definition(&mut types);
+            })*
+        };
+    }
+    twins!("Units" enum { A, B }, "Record" struct { value: String });
+
+    let locations = types
+        .iter_unsorted()
+        .filter(|ndt| ndt.name == "Local")
+        .map(|ndt| ndt.location)
+        .collect::<Vec<_>>();
+    assert_eq!(locations.len(), 2);
+    assert_eq!(
+        locations[0], locations[1],
+        "the twins share a source location"
+    );
+
+    let output = specta_rescript::ReScript::default()
+        .with_serde()
+        .export(&types)
+        .unwrap();
+    assert!(output.contains("type units = [#A | #B]"), "{output}");
+    assert!(output.contains("type record = {"), "{output}");
+    assert!(output.contains("value: string"), "{output}");
+}
