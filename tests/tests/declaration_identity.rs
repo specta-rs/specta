@@ -807,3 +807,37 @@ fn editing_a_named_type_keeps_its_identity() {
 struct IdentityItem {
     value: bool,
 }
+
+/// Renaming a derived declaration in place and then registering a type that
+/// references it must keep resolving to the renamed declaration. A debug-only
+/// identity check used to panic here.
+/// https://github.com/specta-rs/specta/pull/645#discussion_r4711252469
+#[test]
+fn renaming_then_registering_a_dependent_keeps_the_rename() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Shared {
+        value: u32,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Holder {
+        shared: Shared,
+    }
+
+    let mut types = Types::default().register::<Shared>();
+    types.for_each_named_mut(|ndt| {
+        if ndt.name == "Shared" {
+            ndt.name = "Renamed".into();
+        }
+    });
+    let types = types.register::<Holder>();
+
+    let mut names = types
+        .iter_sorted()
+        .map(|ndt| ndt.name.to_string())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["Holder", "Renamed"]);
+}
