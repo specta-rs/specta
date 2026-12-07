@@ -1510,6 +1510,64 @@ fn openapi_emits_string_formats_for_well_known_types() {
     }
 }
 
+/// Built-in types keep the string and number formats they get as component
+/// fields when they are used directly as an operation's parameter, body or
+/// response: the format belongs to the type, not to where it is written out.
+#[derive(Type)]
+#[specta(collect = false)]
+struct OperationFormats {
+    path_id: uuid::Uuid,
+    query_id: uuid::Uuid,
+    starts_at: chrono::DateTime<chrono::Utc>,
+    links: Vec<url::Url>,
+    count: i64,
+}
+
+#[test]
+fn operation_types_keep_the_formats_their_fields_get() {
+    let types = Types::default().register::<OperationFormats>();
+    let formats: [(&str, Box<dyn Format>); 2] = [
+        ("unified", Box::new(specta_serde::Format)),
+        ("phased", Box::new(specta_serde::PhasesFormat)),
+    ];
+    for (name, format) in formats {
+        let document = OpenApi::default()
+            .operation(
+                Operation::post("/formats/{id}")
+                    .path_param::<uuid::Uuid>("id")
+                    .query_param::<uuid::Uuid>("cursor")
+                    .request_body::<chrono::DateTime<chrono::Utc>>()
+                    .response::<Vec<url::Url>>(200, "Links")
+                    .response::<i64>(201, "Count"),
+            )
+            .export_document(&types, format)
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+
+        let fields = &document["components"]["schemas"]["OperationFormats"]["properties"];
+        let post = &document["paths"]["/formats/{id}"]["post"];
+        assert_eq!(
+            post["parameters"][0]["schema"], fields["path_id"],
+            "{name}: a Uuid path parameter"
+        );
+        assert_eq!(
+            post["parameters"][1]["schema"], fields["query_id"],
+            "{name}: a Uuid query parameter"
+        );
+        assert_eq!(
+            post["requestBody"]["content"]["application/json"]["schema"], fields["starts_at"],
+            "{name}: a DateTime<Utc> request body"
+        );
+        assert_eq!(
+            post["responses"]["200"]["content"]["application/json"]["schema"], fields["links"],
+            "{name}: a Vec<Url> response"
+        );
+        assert_eq!(
+            post["responses"]["201"]["content"]["application/json"]["schema"], fields["count"],
+            "{name}: an i64 response"
+        );
+    }
+}
+
 /// Operations resolve per phase: request bodies and parameters describe what
 /// the server deserializes, responses what it serializes. Under the unified
 /// format both sides are one component; under `PhasesFormat` a type whose

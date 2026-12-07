@@ -19,6 +19,11 @@
 //! Each one is named for the body's Rust type, so a formatting error names the type the user
 //! declared instead of an internal name.
 //!
+//! A body read back from a temporary declaration is anonymous, so an inline reference is rebuilt
+//! around its formatted body: the reference carries the type's identity, and that is what the
+//! exporter matches `format` annotations on. Without it a top-level `Uuid` or `DateTime` would
+//! render as a bare string while the same type gets `uuid`/`date-time` as a component field.
+//!
 //! Resolution is phase-aware: request-side types (bodies and parameters, the shapes the server
 //! deserializes) resolve through the deserialize phase, response-side types through the serialize
 //! phase. Under [`specta_serde::Format`] the phases are unified and both resolve identically;
@@ -247,13 +252,28 @@ fn phase_datatype(
         types,
         phase,
     );
-    match &selected {
+    let body = match &selected {
         DataType::Reference(Reference::Named(reference)) => types
             .get(reference)
             .and_then(|ndt| ndt.ty.clone())
-            .ok_or(Error::UnresolvedOperationTypes),
-        _ => Ok(selected),
-    }
+            .ok_or(Error::UnresolvedOperationTypes)?,
+        _ => selected,
+    };
+
+    // A temporary declaration carries the body alone, so the body loses the
+    // identity the exporter annotates formats from: a `Uuid` or `DateTime`
+    // body is a bare `str`, which renders without the `format` its fields get.
+    // The operation declared an inline reference that still names the type, so
+    // put the formatted body back under it.
+    let DataType::Reference(Reference::Named(reference)) = original else {
+        return Ok(body);
+    };
+    let mut reference = reference.clone();
+    let NamedReferenceType::Inline { dt, .. } = &mut reference.inner else {
+        return Ok(body);
+    };
+    **dt = body;
+    Ok(DataType::Reference(Reference::Named(reference)))
 }
 
 /// The body of an operation type, which a synthetic declaration carries.
