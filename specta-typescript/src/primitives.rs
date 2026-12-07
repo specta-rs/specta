@@ -18,7 +18,7 @@ use specta::{
 };
 
 use crate::{
-    Branded, BrandedTypeExporter, Error, Exporter, Layout, map_keys, opaque,
+    Branded, BrandedTypeExporter, Error, Exporter, Layout, branded, map_keys, opaque,
     reserved_names::RESERVED_TYPE_NAMES,
 };
 
@@ -305,7 +305,18 @@ pub fn export<'a>(
     indent: &str,
 ) -> Result<String, Error> {
     let mut s = String::new();
-    export_internal(&mut s, exporter.as_ref(), None, types, ndts, indent)?;
+    if branded::has_brands(types) {
+        let ndts = ndts
+            .map(|ndt| {
+                let mut ndt = ndt.clone();
+                branded::lower_declaration(types, &mut ndt);
+                ndt
+            })
+            .collect::<Vec<_>>();
+        export_internal(&mut s, exporter.as_ref(), None, types, ndts.iter(), indent)?;
+    } else {
+        export_internal(&mut s, exporter.as_ref(), None, types, ndts, indent)?;
+    }
     Ok(s)
 }
 
@@ -427,13 +438,14 @@ pub fn inline(
     types: &Types,
     dt: &DataType,
 ) -> Result<String, Error> {
+    let dt = branded::lowered(types, Cow::Borrowed(dt));
     let mut s = String::new();
     inline_datatype(
         &mut s,
         exporter.as_ref(),
         None,
         types,
-        dt,
+        &dt,
         vec![],
         None,
         "",
@@ -790,13 +802,14 @@ pub fn reference(
     types: &Types,
     dt: &DataType,
 ) -> Result<String, Error> {
+    let dt = branded::lowered(types, Cow::Borrowed(dt));
     let mut s = String::new();
     datatype(
         &mut s,
         exporter.as_ref(),
         None,
         types,
-        dt,
+        &dt,
         vec![],
         None,
         "",

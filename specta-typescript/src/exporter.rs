@@ -14,7 +14,7 @@ use specta::{
     },
 };
 
-use crate::{Branded, Error, primitives, references};
+use crate::{Branded, Error, branded, primitives, references};
 
 /// Allows configuring the format of the final types file
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -188,7 +188,11 @@ impl Exporter {
     /// Note: This returns an error if the format is `Format::Files`.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         fn inner(exporter: Exporter, types: &Types, format: &dyn Format) -> Result<String, Error> {
-            let types = format_graph(types, &format)?;
+            let types = branded::lower_types(
+                types
+                    .format(&format)
+                    .map_err(|err| Error::format("type graph formatter failed", err))?,
+            );
             let types = &types;
 
             if let Layout::Files = exporter.layout {
@@ -252,7 +256,11 @@ impl Exporter {
             types: &Types,
             format: &dyn Format,
         ) -> Result<(), Error> {
-            let types = format_graph(types, &format)?;
+            let types = branded::lower_types(
+                types
+                    .format(&format)
+                    .map_err(|err| Error::format("type graph formatter failed", err))?,
+            );
             let types = &types;
 
             if exporter.layout != Layout::Files {
@@ -507,207 +515,6 @@ fn reference_module_path(types: &Types, r: &NamedReference) -> Result<Option<Str
     }
 }
 
-fn format_graph(types: &Types, format: &dyn Format) -> Result<Types, Error> {
-    // Collected before formatting, so a `Branded` the formatter makes is not in
-    // the set. `types` stays borrowed until the post-pass ends, so none of these
-    // allocations can be freed and its address reused by a new `Branded`.
-    let mut originals = HashSet::new();
-    types
-        .iter_unsorted()
-        .flat_map(declaration_datatypes)
-        .chain(types.roots())
-        .for_each(|dt| collect_branded(dt, &mut originals));
-
-    let formatted = types
-        .format(format)
-        .map_err(|err| Error::format("type graph formatter failed", err))?;
-    format_branded_payloads(formatted, format, &originals)
-}
-
-/// The generic defaults and body of a declaration.
-fn declaration_datatypes(ndt: &NamedDataType) -> impl Iterator<Item = &DataType> {
-    ndt.generics
-        .iter()
-        .filter_map(|generic| generic.default.as_ref())
-        .chain(&ndt.ty)
-}
-
-/// The addresses of the [`Branded`] values in the caller's graph.
-///
-/// A `DataType` clone shares the opaque reference's allocation, so a
-/// `Branded` that formatting kept has the same address afterwards.
-type OriginalBrands = HashSet<*const Branded>;
-
-/// Formats the payload of every [`Branded`] in `types` that came from the
-/// caller's graph.
-///
-/// [`Types::format`] cannot see inside an opaque reference, so it leaves
-/// branded payloads untouched; they are formatted here exactly once. A
-/// `Branded` the formatter produced is its own result, so its payload is not
-/// formatted again.
-fn format_branded_payloads(
-    mut types: Types,
-    format: &dyn Format,
-    originals: &OriginalBrands,
-) -> Result<Types, Error> {
-    // Most graphs have no branded type; skip the copy below for them.
-    if originals.is_empty() {
-        return Ok(types);
-    }
-
-    let source = types.clone();
-    let mut result = Ok(());
-    let mut visit = |dt: &mut DataType, path: &mut FormatPath| {
-        if result.is_ok() {
-            result = format_branded_in(dt, &source, format, originals, path);
-        }
-    };
-
-    types.for_each_named_mut(|ndt| {
-        let mut path = FormatPath::default();
-        path.with(PathSegment::Name(ndt.name.clone()), |path| {
-            for generic in ndt.generics.to_mut() {
-                if let Some(default) = &mut generic.default {
-                    visit(default, path);
-                }
-            }
-            if let Some(ty) = &mut ndt.ty {
-                visit(ty, path);
-            }
-        });
-    });
-    let types = types.map_roots(|mut root| {
-        visit(&mut root, &mut FormatPath::default());
-        root
-    });
-
-    result.map(|()| types)
-}
-
-/// Records the address of each [`Branded`] reachable from `dt` without
-/// following named references.
-fn collect_branded(dt: &DataType, out: &mut OriginalBrands) {
-    let fields = |fields: &Fields, out: &mut OriginalBrands| match fields {
-        Fields::Unit => {}
-        Fields::Unnamed(unnamed) => unnamed
-            .fields
-            .iter()
-            .filter_map(|field| field.ty.as_ref())
-            .for_each(|ty| collect_branded(ty, out)),
-        Fields::Named(named) => named
-            .fields
-            .iter()
-            .filter_map(|(_, field)| field.ty.as_ref())
-            .for_each(|ty| collect_branded(ty, out)),
-    };
-
-    match dt {
-        DataType::Primitive(_) | DataType::Generic(_) => {}
-        DataType::List(list) => collect_branded(&list.ty, out),
-        DataType::Map(map) => {
-            collect_branded(map.key_ty(), out);
-            collect_branded(map.value_ty(), out);
-        }
-        DataType::Nullable(inner) => collect_branded(inner, out),
-        DataType::Tuple(tuple) => tuple
-            .elements
-            .iter()
-            .for_each(|ty| collect_branded(ty, out)),
-        DataType::Intersection(parts) => parts.iter().for_each(|ty| collect_branded(ty, out)),
-        DataType::Struct(strct) => fields(&strct.fields, out),
-        DataType::Enum(enm) => enm
-            .variants
-            .iter()
-            .for_each(|(_, variant)| fields(&variant.fields, out)),
-        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-            NamedReferenceType::Inline { dt, .. } => collect_branded(dt, out),
-            NamedReferenceType::Reference { generics, .. } => {
-                generics.iter().for_each(|(_, ty)| collect_branded(ty, out))
-            }
-            NamedReferenceType::Recursive(_) => {}
-        },
-        DataType::Reference(Reference::Opaque(reference)) => {
-            if let Some(branded) = reference.downcast_ref::<Branded>() {
-                out.insert(std::ptr::from_ref(branded));
-            }
-        }
-    }
-}
-
-/// Replaces each of the caller's [`Branded`] values reachable from `dt` with
-/// one whose payload is formatted. Named references are not followed: their declarations are
-/// visited on their own.
-fn format_branded_in(
-    dt: &mut DataType,
-    types: &Types,
-    format: &dyn Format,
-    originals: &OriginalBrands,
-    path: &mut FormatPath,
-) -> Result<(), Error> {
-    let fields = |fields: &mut Fields, path: &mut FormatPath| -> Result<(), Error> {
-        match fields {
-            Fields::Unit => Ok(()),
-            Fields::Unnamed(unnamed) => unnamed
-                .fields
-                .iter_mut()
-                .filter_map(|field| field.ty.as_mut())
-                .try_for_each(|ty| format_branded_in(ty, types, format, originals, path)),
-            Fields::Named(named) => named.fields.iter_mut().try_for_each(|(name, field)| {
-                let Some(ty) = &mut field.ty else {
-                    return Ok(());
-                };
-                path.with(PathSegment::Name(name.clone()), |path| {
-                    format_branded_in(ty, types, format, originals, path)
-                })
-            }),
-        }
-    };
-
-    match dt {
-        DataType::Primitive(_) | DataType::Generic(_) => Ok(()),
-        DataType::List(list) => format_branded_in(&mut list.ty, types, format, originals, path),
-        DataType::Map(map) => {
-            format_branded_in(map.key_ty_mut(), types, format, originals, path)?;
-            format_branded_in(map.value_ty_mut(), types, format, originals, path)
-        }
-        DataType::Nullable(inner) => format_branded_in(inner, types, format, originals, path),
-        DataType::Tuple(tuple) => tuple
-            .elements
-            .iter_mut()
-            .try_for_each(|element| format_branded_in(element, types, format, originals, path)),
-        DataType::Intersection(parts) => parts
-            .iter_mut()
-            .try_for_each(|part| format_branded_in(part, types, format, originals, path)),
-        DataType::Struct(strct) => fields(&mut strct.fields, path),
-        DataType::Enum(enm) => enm
-            .variants
-            .iter_mut()
-            .try_for_each(|(_, variant)| fields(&mut variant.fields, path)),
-        DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
-            NamedReferenceType::Inline { dt, .. } => {
-                format_branded_in(dt, types, format, originals, path)
-            }
-            NamedReferenceType::Reference { generics, .. } => generics
-                .iter_mut()
-                .try_for_each(|(_, ty)| format_branded_in(ty, types, format, originals, path)),
-            NamedReferenceType::Recursive(_) => Ok(()),
-        },
-        DataType::Reference(Reference::Opaque(reference)) => {
-            let Some(branded) = reference
-                .downcast_ref::<Branded>()
-                .filter(|branded| originals.contains(&std::ptr::from_ref(*branded)))
-            else {
-                return Ok(());
-            };
-            let payload = map_datatype_format(Some(format), types, branded.ty(), path)?;
-            if let Cow::Owned(payload) = payload {
-                *dt = Reference::opaque(Branded::new(branded.brand().clone(), payload)).into();
-            }
-            Ok(())
-        }
-    }
-}
-
 fn render_runtime(exporter: &Exporter, framework_runtime: Cow<'static, str>) -> String {
     let mut runtime = String::new();
 
@@ -733,8 +540,7 @@ fn render_runtime(exporter: &Exporter, framework_runtime: Cow<'static, str>) -> 
 /// descending into it would format those nodes a second time. A `Cow::Borrowed`
 /// result, or an owned one equal to `dt`, means "unchanged", so the children are
 /// offered to the format in turn - that is what lets a leaf-only format (say,
-/// `u32` -> `str`) reach primitives nested in a struct. Unlike `Types::format`,
-/// this also descends into `Branded` payloads.
+/// `u32` -> `str`) reach primitives nested in a struct.
 ///
 /// Each datatype in a named body is therefore formatted exactly once, matching
 /// the single-pass contract the other exporters follow.
@@ -1019,20 +825,11 @@ fn map_datatype_format_children<'a>(
 
             Ok(Cow::Owned(DataType::Reference(Reference::Named(reference))))
         }
-        DataType::Reference(Reference::Opaque(reference)) => {
-            let Some(branded) = reference.downcast_ref::<Branded>() else {
-                return Ok(Cow::Borrowed(dt));
-            };
-
-            Ok(
-                match map_datatype_format(Some(format), types, branded.ty(), path)? {
-                    Cow::Borrowed(_) => Cow::Borrowed(dt),
-                    Cow::Owned(ty) => Cow::Owned(
-                        Reference::opaque(Branded::new(branded.brand().clone(), ty)).into(),
-                    ),
-                },
-            )
-        }
+        // An opaque value is a leaf: a `branded!` type reaches here as an inline
+        // reference, whose payload is formatted above, and a `Branded` built by
+        // hand with `Reference::opaque` is hidden from formats, as it is from
+        // `Types::format`.
+        DataType::Reference(Reference::Opaque(_)) => Ok(Cow::Borrowed(dt)),
     }
 }
 
@@ -1191,7 +988,10 @@ impl Deref for BrandedTypeExporter<'_> {
 impl BrandedTypeExporter<'_> {
     /// [primitives::inline]
     pub fn inline(&self, dt: &DataType) -> Result<String, Error> {
-        let mapped = map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?;
+        let mapped = branded::lowered(
+            self.types,
+            map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?,
+        );
         primitives::inline(self, self.types, &mapped)
     }
 
@@ -1199,7 +999,10 @@ impl BrandedTypeExporter<'_> {
     ///
     /// See [`primitives::reference`] for details.
     pub fn reference(&self, dt: &DataType) -> Result<String, Error> {
-        let mapped = map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?;
+        let mapped = branded::lowered(
+            self.types,
+            map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?,
+        );
         primitives::reference(self, self.types, &mapped)
     }
 }
@@ -1255,7 +1058,10 @@ impl FrameworkExporter<'_> {
 
     /// [primitives::inline]
     pub fn inline(&self, dt: &DataType) -> Result<String, Error> {
-        let mapped = map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?;
+        let mapped = branded::lowered(
+            self.types,
+            map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?,
+        );
         primitives::inline(self, self.types, &mapped)
     }
 
@@ -1263,7 +1069,10 @@ impl FrameworkExporter<'_> {
     ///
     /// See [`primitives::reference`] for details.
     pub fn reference(&self, dt: &DataType) -> Result<String, Error> {
-        let mapped = map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?;
+        let mapped = branded::lowered(
+            self.types,
+            map_datatype_format(self.format, self.types, dt, &mut FormatPath::default())?,
+        );
         primitives::reference(self, self.types, &mapped)
     }
 
