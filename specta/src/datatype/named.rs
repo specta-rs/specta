@@ -1,4 +1,5 @@
 use std::{
+    any::TypeId,
     borrow::Cow,
     mem,
     panic::{self, AssertUnwindSafe, Location},
@@ -11,7 +12,7 @@ use crate::{
         DataType, Generic, NamedReference, NamedReferenceType, RecursiveInlineFrame,
         RecursiveInlineType, Reference, generic::GenericDefinition, reference::NamedId,
     },
-    types::{DeclarationIdentity, Identity, Slot},
+    types::Slot,
 };
 
 /// Resolves any named types created by `func` as inline references.
@@ -146,8 +147,11 @@ impl NamedDataType {
     /// traversals in lockstep instead of letting one consume the other's slots.
     #[doc(hidden)]
     #[track_caller]
+    #[allow(clippy::too_many_arguments)]
     pub fn init_with_sentinel(
-        identity: DeclarationIdentity,
+        marker: TypeId,
+        label: &'static str,
+        key: Option<(&'static str, u32)>,
         instantiation_generics: &[(Generic, DataType)],
         instantiation_generic_identities: &[&'static str],
         has_const_param: bool,
@@ -157,8 +161,10 @@ impl NamedDataType {
         build_ndt: fn(&mut Types, &mut NamedDataType),
         build_ty: fn(&mut Types) -> DataType,
     ) -> Reference {
+        let (id, version) = NamedId::declaration(marker, label, key);
         Self::init(
-            identity.0,
+            id,
+            version,
             instantiation_generics.to_vec(),
             instantiation_generic_identities,
             has_const_param,
@@ -184,7 +190,8 @@ impl NamedDataType {
     /// which `#[track_caller]` cannot see through.
     #[track_caller]
     pub(crate) fn init(
-        identity: Identity,
+        id: NamedId,
+        version: u32,
         instantiation_generics: Vec<(Generic, DataType)>,
         instantiation_generic_identities: &[&'static str],
         has_const_param: bool,
@@ -196,8 +203,6 @@ impl NamedDataType {
         mut build_ty: fn(&mut Types) -> DataType,
     ) -> Reference {
         types.set_generic_substitution_cursor(generic_substitution_base);
-        let id = identity.id();
-        let version = identity.version();
         let caller_inline = types.should_inline;
         let mut inline = caller_inline || passthrough;
 
@@ -485,7 +490,7 @@ mod tests {
     use super::file_path_to_module_path;
     use crate::Types;
     use crate::datatype::DataType;
-    use crate::types::{DeclarationIdentity, Identity};
+    use std::any::TypeId;
 
     #[test]
     fn duplicate_identity_reuses_the_first_definition() {
@@ -502,11 +507,11 @@ mod tests {
             unreachable!("inline definitions are not built for a non-inline type")
         }
 
-        let identity = DeclarationIdentity::key("test::Dup", 0);
-
         let mut types = Types::default();
         super::NamedDataType::init_with_sentinel(
-            identity.clone(),
+            TypeId::of::<()>(),
+            "test::Dup",
+            Some(("test::Dup", 0)),
             &[],
             &[],
             false,
@@ -520,7 +525,9 @@ mod tests {
         // It must reuse the first definition instead of exporting another type
         // with the same name.
         super::NamedDataType::init_with_sentinel(
-            identity,
+            TypeId::of::<()>(),
+            "test::Dup",
+            Some(("test::Dup", 0)),
             &[],
             &[],
             false,
@@ -547,7 +554,7 @@ mod tests {
             static OTHER: RefCell<Types> = RefCell::new(Types::default());
         }
 
-        let identity = DeclarationIdentity::key("test::ExtendDuringResolution", 0);
+        const KEY: &str = "test::ExtendDuringResolution";
 
         fn metadata(ndt: &mut super::NamedDataType) {
             ndt.name = std::borrow::Cow::Borrowed("ExtendDuringResolution");
@@ -572,7 +579,9 @@ mod tests {
 
         OTHER.with(|other| {
             super::NamedDataType::init_with_sentinel(
-                identity.clone(),
+                TypeId::of::<()>(),
+                KEY,
+                Some((KEY, 0)),
                 &[],
                 &[],
                 false,
@@ -586,7 +595,9 @@ mod tests {
 
         let mut types = Types::default();
         super::NamedDataType::init_with_sentinel(
-            identity,
+            TypeId::of::<()>(),
+            KEY,
+            Some((KEY, 0)),
             &[],
             &[],
             false,
@@ -623,7 +634,9 @@ mod tests {
 
         let mut types = Types::default();
         types.define_named(
-            DeclarationIdentity::key(key, 1),
+            TypeId::of::<()>(),
+            key,
+            Some((key, 1)),
             "V1",
             "test",
             "",
@@ -633,7 +646,9 @@ mod tests {
 
         let mut mid = Types::default();
         mid.define_named(
-            DeclarationIdentity::key(key, 2),
+            TypeId::of::<()>(),
+            key,
+            Some((key, 2)),
             "V2",
             "test",
             "",
@@ -644,7 +659,8 @@ mod tests {
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             super::NamedDataType::init(
-                Identity::Key { key, version: 3 },
+                super::NamedId::Key(key),
+                3,
                 Vec::new(),
                 &[],
                 false,

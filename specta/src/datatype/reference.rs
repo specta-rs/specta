@@ -422,6 +422,25 @@ impl PartialEq for NamedId {
 impl Eq for NamedId {}
 
 impl NamedId {
+    /// The id and version of a declaration registered through the hidden
+    /// entry points.
+    ///
+    /// Every `impl Type` block passes the `TypeId` of a marker declared in its
+    /// `definition` body and a label for diagnostics. A `key` opts into a
+    /// shared identity, and the marker is then unused. The version decides
+    /// which keyed implementation provides the declaration; an unkeyed one is
+    /// always version `0`.
+    pub(crate) fn declaration(
+        marker: TypeId,
+        label: &'static str,
+        key: Option<(&'static str, u32)>,
+    ) -> (Self, u32) {
+        match key {
+            Some((key, version)) => (Self::Key(key), version),
+            None => (Self::Impl { marker, label }, 0),
+        }
+    }
+
     /// Best-effort path for diagnostics when the name itself is unavailable.
     pub(crate) fn display(&self) -> Cow<'static, str> {
         match self {

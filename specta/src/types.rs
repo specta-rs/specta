@@ -16,79 +16,6 @@ use crate::{
     hash::FastHashMap,
 };
 
-/// Identity of a named declaration.
-///
-/// This is an implementation detail of the derive and the built-in
-/// implementations. It spells out what is already public through
-/// [`Type::definition`](crate::Type::definition): an id is either unique to one
-/// `impl Type` block, or shared by every implementation with the same key.
-#[derive(Clone)]
-pub(crate) enum Identity {
-    /// One declaration per `impl Type` block.
-    Impl {
-        /// [`TypeId`] of a marker type declared in the `definition` body.
-        marker: TypeId,
-        /// Human-readable path, used in diagnostics only.
-        label: &'static str,
-    },
-    /// Opt-in shared identity.
-    ///
-    /// Every implementation with this key is the same declaration. The highest
-    /// `version` provides the declaration; ties go to the first one registered.
-    Key {
-        /// Non-empty key, conventionally the canonical Rust path of the type.
-        key: &'static str,
-        /// Which implementation wins. Not part of the identity.
-        version: u32,
-    },
-}
-
-/// Constructible registration identity passed to the hidden entry points.
-///
-/// The identity itself is crate-private: generated code can only build the two
-/// valid forms through these constructors, so it cannot name or construct an
-/// invalid combination.
-#[doc(hidden)]
-#[derive(Clone)]
-pub struct DeclarationIdentity(pub(crate) Identity);
-
-impl DeclarationIdentity {
-    /// A declaration unique to one `impl Type` block.
-    #[doc(hidden)]
-    #[inline]
-    pub const fn marker(marker: TypeId, label: &'static str) -> Self {
-        Self(Identity::Impl { marker, label })
-    }
-
-    /// A declaration shared by every implementation with this key.
-    #[doc(hidden)]
-    #[inline]
-    pub const fn key(key: &'static str, version: u32) -> Self {
-        Self(Identity::Key { key, version })
-    }
-}
-
-impl Identity {
-    /// The identity shared by every declaration this implementation may be.
-    pub(crate) fn id(&self) -> NamedId {
-        match self {
-            Self::Impl { marker, label } => NamedId::Impl {
-                marker: *marker,
-                label,
-            },
-            Self::Key { key, .. } => NamedId::Key(key),
-        }
-    }
-
-    /// The version this implementation registers at.
-    pub(crate) fn version(&self) -> u32 {
-        match self {
-            Self::Impl { .. } => 0,
-            Self::Key { version, .. } => *version,
-        }
-    }
-}
-
 /// One entry in [`Types`].
 ///
 /// A `Building` entry is a placeholder for a declaration whose body is being
@@ -476,7 +403,8 @@ pub enum InstantiationParam {
 /// Everything one instantiation of a named datatype fixes, gathered so
 /// [`Types::instantiate`] can build it without being generic.
 struct Instantiation<'a> {
-    identity: Identity,
+    id: NamedId,
+    version: u32,
     name: &'static str,
     module_path: &'static str,
     generics: Cow<'static, [GenericDefinition]>,
@@ -634,7 +562,9 @@ impl Types {
     #[track_caller]
     pub fn define_named(
         &mut self,
-        identity: DeclarationIdentity,
+        marker: TypeId,
+        label: &'static str,
+        key: Option<(&'static str, u32)>,
         name: &'static str,
         module_path: &'static str,
         docs: &'static str,
@@ -645,8 +575,10 @@ impl Types {
         let location = Location::caller().to_owned();
 
         self.with_generic_substitution(&[], |types| {
+            let (id, version) = NamedId::declaration(marker, label, key);
             NamedDataType::init(
-                identity.0,
+                id,
+                version,
                 Vec::new(),
                 &[],
                 false,
@@ -700,7 +632,9 @@ impl Types {
     #[allow(clippy::too_many_arguments)]
     pub fn define_instantiation_params(
         &mut self,
-        identity: DeclarationIdentity,
+        marker: TypeId,
+        label: &'static str,
+        key: Option<(&'static str, u32)>,
         name: &'static str,
         module_path: &'static str,
         generics: &'static [GenericDefinition],
@@ -716,7 +650,7 @@ impl Types {
     ) -> DataType {
         let location = Location::caller().to_owned();
         self.instantiate_params(
-            identity.0,
+            NamedId::declaration(marker, label, key),
             name,
             module_path,
             Cow::Borrowed(generics),
@@ -744,7 +678,9 @@ impl Types {
     #[allow(clippy::too_many_arguments)]
     pub fn define_instantiation_params_owned(
         &mut self,
-        identity: DeclarationIdentity,
+        marker: TypeId,
+        label: &'static str,
+        key: Option<(&'static str, u32)>,
         name: &'static str,
         module_path: &'static str,
         generics: Cow<'static, [GenericDefinition]>,
@@ -760,7 +696,7 @@ impl Types {
     ) -> DataType {
         let location = Location::caller().to_owned();
         self.instantiate_params(
-            identity.0,
+            NamedId::declaration(marker, label, key),
             name,
             module_path,
             generics,
@@ -781,7 +717,7 @@ impl Types {
     #[allow(clippy::too_many_arguments)]
     fn instantiate_params(
         &mut self,
-        identity: Identity,
+        (id, version): (NamedId, u32),
         name: &'static str,
         module_path: &'static str,
         generics: Cow<'static, [GenericDefinition]>,
@@ -820,7 +756,8 @@ impl Types {
         }
 
         let instantiation = Instantiation {
-            identity,
+            id,
+            version,
             name,
             module_path,
             generics,
@@ -856,7 +793,8 @@ impl Types {
     /// [`Types::instantiate`] with the inline context already entered.
     fn init_instantiation(&mut self, instantiation: Instantiation<'_>) -> DataType {
         let Instantiation {
-            identity,
+            id,
+            version,
             name,
             module_path,
             generics,
@@ -886,7 +824,8 @@ impl Types {
         };
 
         let reference = NamedDataType::init(
-            identity,
+            id,
+            version,
             instantiation_generics,
             instantiation_generic_identities,
             has_const_param,
@@ -1456,17 +1395,15 @@ mod tests {
     struct MarkerA;
     struct MarkerB;
 
-    fn marker<T: 'static>(label: &'static str) -> DeclarationIdentity {
-        DeclarationIdentity::marker(TypeId::of::<T>(), label)
-    }
-
     /// Every `impl Type` gets its own identity, so two declarations with the
     /// same name do not merge.
     #[test]
     fn distinct_impls_are_distinct_declarations() {
         let mut types = Types::default();
         types.define_named(
-            marker::<MarkerA>("crate::A"),
+            TypeId::of::<MarkerA>(),
+            "crate::A",
+            None,
             "A",
             "crate",
             "",
@@ -1474,7 +1411,9 @@ mod tests {
             primitive,
         );
         types.define_named(
-            marker::<MarkerB>("crate::A"),
+            TypeId::of::<MarkerB>(),
+            "crate::A",
+            None,
             "A",
             "crate",
             "",
@@ -1504,7 +1443,9 @@ mod tests {
 
         // A later registration still builds instead of reusing a placeholder.
         types.define_named(
-            DeclarationIdentity::key("test::placeholder", 0),
+            TypeId::of::<()>(),
+            "test::placeholder",
+            Some(("test::placeholder", 0)),
             "A",
             "crate",
             "",
@@ -1520,7 +1461,9 @@ mod tests {
     fn re_registering_the_same_impl_is_allowed() {
         let mut types = Types::default();
         types.define_named(
-            marker::<MarkerA>("crate::A"),
+            TypeId::of::<MarkerA>(),
+            "crate::A",
+            None,
             "A",
             "crate",
             "",
@@ -1528,7 +1471,9 @@ mod tests {
             primitive,
         );
         types.define_named(
-            marker::<MarkerA>("crate::A"),
+            TypeId::of::<MarkerA>(),
+            "crate::A",
+            None,
             "A",
             "crate",
             "",
@@ -1544,14 +1489,25 @@ mod tests {
     #[test]
     fn keyed_version_replaces_a_completed_declaration() {
         let mut types = Types::default();
-        let identity = |version| DeclarationIdentity::key("crate::A", version);
+        let define = |types: &mut Types, version| {
+            types.define_named(
+                TypeId::of::<()>(),
+                "crate::A",
+                Some(("crate::A", version)),
+                "A",
+                "crate",
+                "",
+                None,
+                primitive,
+            );
+        };
 
-        types.define_named(identity(1), "A", "crate", "", None, primitive);
-        types.define_named(identity(2), "A", "crate", "", None, primitive);
+        define(&mut types, 1);
+        define(&mut types, 2);
         assert_eq!(types.len(), 1);
         assert_eq!(types.into_sorted_iter().next().unwrap().name, "A");
 
-        types.define_named(identity(1), "A", "crate", "", None, primitive);
+        define(&mut types, 1);
         assert_eq!(types.len(), 1);
     }
 }

@@ -192,24 +192,25 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // `fn definition`, unless it opts into a shared key. The marker is an item
     // in the function body, so a generic type has one marker for all of its
     // instantiations and each macro expansion has its own.
-    let identity_item = if container_attrs.identity.is_none() {
-        quote! {
-            #[allow(dead_code, non_camel_case_types)]
-            struct __SpectaMarker;
-        }
-    } else {
-        TokenStream::new()
+    //
+    // The identity is passed as the leading `marker, label, key` arguments of
+    // the registration entry points.
+    let identity_item = quote! {
+        #[allow(dead_code, non_camel_case_types)]
+        struct __SpectaMarker;
     };
-    let identity = match &container_attrs.identity {
+    let key = match &container_attrs.identity {
         Some(identity) => {
             let key = &identity.key;
             let version = identity.version;
-            quote!(#crate_ref::DeclarationIdentity::key(#key, #version))
+            quote!(::core::option::Option::Some((#key, #version)))
         }
-        None => quote!(#crate_ref::DeclarationIdentity::marker(
-            ::core::any::TypeId::of::<__SpectaMarker>(),
-            concat!(module_path!(), "::", stringify!(#raw_ident)),
-        )),
+        None => quote!(::core::option::Option::None),
+    };
+    let identity = quote! {
+        ::core::any::TypeId::of::<__SpectaMarker>(),
+        concat!(module_path!(), "::", stringify!(#raw_ident)),
+        #key
     };
 
     let dt = &names.dt;

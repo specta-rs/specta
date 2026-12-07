@@ -46,10 +46,7 @@ macro_rules! _impl_ndt {
                 fn definition(types: &mut Types) -> DataType {
                     impl_ndt!(@definition_body
                         false, true
-                        $crate::DeclarationIdentity::key(
-                            impl_ndt!(@key $head :: $( $tail )::+),
-                            $version,
-                        ),
+                        Some((impl_ndt!(@key $head :: $( $tail )::+), $version)),
                         [],
                         [$head :: $( $tail )::+],
                         impl_ndt!(@module_path $head :: $( $tail )::+),
@@ -61,15 +58,6 @@ macro_rules! _impl_ndt {
                 }
             }
         )+
-    };
-
-    // Marker identity for one `impl Type` block.
-    (@identity [$($label:tt)*]) => {
-        $crate::DeclarationIdentity::marker(
-            ::core::any::TypeId::of::<__SpectaMarker>(),
-            // Only used in diagnostics; the path is already absolute.
-            stringify!($($label)*),
-        )
     };
 
     // Entry parsing. Every entry is forwarded to `@kind` with the type path and
@@ -257,7 +245,7 @@ macro_rules! _impl_ndt {
             $($bounds)*
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body false, false impl_ndt!(@identity [$($ty)* $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$($ty)* $(< $( $generic ),* >)?], $($module_path)*, $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body false, false None, [$( $( $generic ),* )?], [$($ty)* $(< $( $generic ),* >)?], $($module_path)*, $inline, $container, $as_ty, types)
             }
         }
     };
@@ -269,7 +257,7 @@ macro_rules! _impl_ndt {
             )?
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body false, true impl_ndt!(@identity [$($ty)* $(< $( $generic ),* >)?]), [$( $( $generic ),* )?], [$($ty)* $(< $( $generic ),* >)?], $($module_path)*, $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body false, true None, [$( $( $generic ),* )?], [$($ty)* $(< $( $generic ),* >)?], $($module_path)*, $inline, $container, $as_ty, types)
             }
         }
     };
@@ -283,7 +271,7 @@ macro_rules! _impl_ndt {
             $($bounds)*
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body true, false impl_ndt!(@identity [$($ty)* $($ty_generics)*]), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body true, false None, [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
             }
         }
     };
@@ -293,14 +281,14 @@ macro_rules! _impl_ndt {
             $($generic: Type,)*
         {
             fn definition(types: &mut Types) -> DataType {
-                impl_ndt!(@definition_body true, true impl_ndt!(@identity [$($ty)* $($ty_generics)*]), [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
+                impl_ndt!(@definition_body true, true None, [$($generic),*], [$($ty)* $($specta_generics)*], impl_ndt!(@module_path $($ty)*), $inline, $container, $as_ty, types)
             }
         }
     };
 
     // The body of `definition`. The two flags arrive in the order
     // `has_const_param, typed_generics`.
-    (@definition_body $has_const_param:literal, $typed_generics:tt $identity:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
+    (@definition_body $has_const_param:literal, $typed_generics:tt $key:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
         // One marker per macro expansion. Items in a function body cannot use
         // the enclosing generics, so a generic type has one marker for all of
         // its instantiations. Two expansions of a `macro_rules!` that emits an
@@ -332,7 +320,10 @@ macro_rules! _impl_ndt {
         // instead of a `(Generic, DataType)` array, a `Cow` and an
         // `Option<Deprecated>` and the drop glue of all three.
         $types.define_instantiation_params(
-            $identity,
+            ::core::any::TypeId::of::<__SpectaMarker>(),
+            // Only used in diagnostics.
+            stringify!($($type_name)*),
+            $key,
             impl_ndt!(@type_name $($type_name)*),
             $module_path,
             __SPECTA_GENERICS,
