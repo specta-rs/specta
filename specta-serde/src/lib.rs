@@ -218,7 +218,8 @@ impl specta::Format for Format {
     }
 
     /// A container or a plain reference is returned as it is: this formatter
-    /// has nothing of its own to change there ([unchanged_by_map_type]), and
+    /// has nothing of its own to change there (see [the crate
+    /// docs](crate#formatting-a-single-datatype)), and
     /// the caller descends into an unchanged result. A single-datatype caller
     /// that does not descend gets the node back unchanged and must walk it
     /// itself, exactly as it must when the result happens to equal its input.
@@ -520,7 +521,8 @@ impl specta::Format for PhasesFormat {
     }
 
     /// A container or a plain reference is returned as it is: this formatter
-    /// has nothing of its own to change there ([unchanged_by_map_type]), and
+    /// has nothing of its own to change there (see [the crate
+    /// docs](crate#formatting-a-single-datatype)), and
     /// the caller descends into an unchanged result. A single-datatype caller
     /// that does not descend gets the node back unchanged and must walk it
     /// itself, exactly as it must when the result happens to equal its input.
