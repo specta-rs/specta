@@ -4,6 +4,7 @@ description = "Export your Rust types to Swift"
 version = "0.0.6"
 authors = ["Jamie Pine <hello@jamiepine.com>", "Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/specta-rs/specta"
 documentation = "https://docs.rs/specta-swift/latest/specta-swift"

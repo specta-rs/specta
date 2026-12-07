@@ -76,6 +76,23 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-features
 
+  msrv:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install 1.95 --profile minimal
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      # Every published crate declares `rust-version = "1.95"`. Stable CI alone
+      # would not notice a newer API creeping in.
+      - name: Check the declared rust-version
+        run: cargo +1.95 check --workspace --lib --all-features --locked
+
   features-docs:
     runs-on: ubuntu-latest
     steps:
