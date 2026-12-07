@@ -218,19 +218,16 @@ impl Rust {
             .format(&format)
             .map_err(|source| Error::format("type graph formatter failed", "", source))?;
         let types = &formatted;
-        let format = Identity;
         validate_names(self, types)?;
 
         let mut out = render_header(self);
         match self.layout {
             Layout::FlatFile | Layout::ModulePrefixedName => {
                 for ndt in types.iter_sorted() {
-                    render_named(&mut out, self, Some(&format), types, ndt, 0)?;
+                    render_named(&mut out, self, None, types, ndt, 0)?;
                 }
             }
-            Layout::Modules | Layout::Namespaces => {
-                render_modules(&mut out, self, Some(&format), types)?
-            }
+            Layout::Modules | Layout::Namespaces => render_modules(&mut out, self, None, types)?,
             Layout::Files => unreachable!("handled above"),
         }
         render_raw(&mut out, self);
@@ -256,9 +253,8 @@ impl Rust {
             .format(&format)
             .map_err(|source| Error::format("type graph formatter failed", "", source))?;
         let types = &formatted;
-        let format = Identity;
         validate_names(self, types)?;
-        export_files(self, path, Some(&format), types)
+        export_files(self, path, None, types)
     }
 }
 
