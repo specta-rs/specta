@@ -102,7 +102,12 @@ fn rust_type_path(ndt: &NamedDataType) -> Cow<'static, str> {
 }
 
 fn module_prefixed_type_name(ndt: &NamedDataType) -> String {
-    let mut name = ndt.module_path.split("::").collect::<Vec<_>>().join("_");
+    let mut name = ndt
+        .module_path
+        .split("::")
+        .map(|segment| segment.strip_prefix("r#").unwrap_or(segment))
+        .collect::<Vec<_>>()
+        .join("_");
     if !name.is_empty() {
         name.push('_');
     }
@@ -130,7 +135,7 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
                     ndt.module_path
                         .split("::")
                         .fold("$s$.".to_string(), |mut s, segment| {
-                            s.push_str(segment);
+                            s.push_str(&crate::exporter::namespace_segment(segment));
                             s.push('.');
                             s
                         });

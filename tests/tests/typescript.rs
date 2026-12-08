@@ -1162,6 +1162,63 @@ fn typescript_export_to() {
 }
 
 #[test]
+fn module_path_segments_are_normalised_for_identifiers() {
+    // `module_path!()` keeps the `r#` of raw identifiers, which is not a
+    // TypeScript identifier. Namespace declarations, import aliases and
+    // module-prefixed names used to embed it verbatim (or reject the name).
+    mod r#enum {
+        use super::*;
+
+        #[derive(Type)]
+        #[specta(collect = false)]
+        pub struct Inner {
+            pub a: String,
+        }
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct UsesRawModule {
+        inner: r#enum::Inner,
+    }
+
+    let types = Types::default().register::<UsesRawModule>();
+
+    let prefixed = Typescript::default()
+        .layout(Layout::ModulePrefixedName)
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert!(!prefixed.contains("r#"), "{prefixed}");
+    assert!(prefixed.contains("_enum_Inner"), "{prefixed}");
+
+    let namespaced = Typescript::default()
+        .layout(Layout::Namespaces)
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert!(!namespaced.contains("r#"), "{namespaced}");
+    assert!(namespaced.contains("namespace $enum {"), "{namespaced}");
+    assert!(
+        namespaced.contains("$s$.test.typescript.$enum.Inner"),
+        "{namespaced}"
+    );
+
+    let temp = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let temp = TempDir::new_in(temp).unwrap();
+    let path = temp.path().join("files");
+    Typescript::default()
+        .layout(Layout::Files)
+        .export_to(&path, &types, specta_serde::Format)
+        .unwrap();
+    let files = fs_to_string(&path).unwrap();
+    // File import aliases keep the raw bytes (escaped to an identifier) so the
+    // zod/valibot exporters can rewrite them consistently.
+    assert!(files.contains("as $test$typescript$r_enum from"), "{files}");
+    assert!(files.contains("$test$typescript$r_enum.Inner"), "{files}");
+    temp.close().unwrap();
+}
+
+#[test]
 fn typescript_module_prefixed_root_has_no_empty_prefix() {
     let mut types = Types::default();
     {

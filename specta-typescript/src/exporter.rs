@@ -1091,7 +1091,7 @@ fn render_types(
                         s.push_str("export ");
                     }
                     s.push_str("namespace ");
-                    s.push_str(name);
+                    s.push_str(&namespace_segment(name));
                     s.push_str(" {\n");
 
                     // Types
@@ -1143,10 +1143,11 @@ fn render_types(
                             .map(|ndt| ndt.name.as_ref()),
                     )
                 {
+                    let name = namespace_segment(name);
                     reexports.push_str("export import ");
-                    reexports.push_str(name);
+                    reexports.push_str(&name);
                     reexports.push_str(" = $s$.");
-                    reexports.push_str(name);
+                    reexports.push_str(&name);
                     reexports.push_str(";\n");
                 }
                 reexports
@@ -1330,12 +1331,43 @@ fn exported_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<'a
     }
 }
 
+/// Escape `name` into a TypeScript identifier, borrowing it when it already
+/// is one. Keywords are escaped rather than rejected because module path
+/// segments cannot be renamed by the user.
+fn typescript_identifier(name: &str) -> Cow<'_, str> {
+    if crate::primitives::is_identifier(name)
+        && !crate::reserved_names::RESERVED_TYPE_NAMES.contains(&name)
+    {
+        return Cow::Borrowed(name);
+    }
+
+    let mut escaped = String::from("$");
+    escaped.extend(name.chars().map(|ch| {
+        if ch.is_alphanumeric() || ch == '_' || ch == '$' {
+            ch
+        } else {
+            '_'
+        }
+    }));
+    Cow::Owned(escaped)
+}
+
+/// Normalise a Rust module path segment for identifier position.
+///
+/// `module_path!()` keeps the `r#` of raw identifiers, and a module may be
+/// named after a keyword. Neither is valid as a namespace name or import alias,
+/// so the prefix is stripped and anything still invalid is escaped.
+pub(crate) fn namespace_segment(segment: &str) -> Cow<'_, str> {
+    typescript_identifier(segment.strip_prefix("r#").unwrap_or(segment))
+}
+
 pub(crate) fn module_alias(module_path: &str) -> String {
     if module_path.is_empty() {
-        "$root".to_string()
-    } else {
-        module_path.split("::").collect::<Vec<_>>().join("$")
+        return "$root".to_string();
     }
+
+    let alias = module_path.split("::").collect::<Vec<_>>().join("$");
+    typescript_identifier(&alias).into_owned()
 }
 
 fn module_import_statement(
