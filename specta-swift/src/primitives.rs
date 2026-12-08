@@ -2482,7 +2482,7 @@ fn generic_to_swift(
 ) -> Result<String, Error> {
     generic_scope
         .iter()
-        .find_map(|generic| (generic.reference() == *g).then(|| generic.name().to_string()))
+        .find_map(|generic| (generic == g).then(|| generic.name().to_string()))
         .ok_or_else(|| Error::GenericConstraint(format!("Unresolved generic reference: {g:?}")))
 }
 
