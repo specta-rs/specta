@@ -178,21 +178,22 @@ impl Eq for Attributes {}
 
 impl Hash for Attributes {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let mut entries = self
-            .0
-            .iter()
-            .map(|(key, value)| {
-                let mut hasher = DefaultHasher::new();
-                key.hash(&mut hasher);
-                value.hash_dyn(&mut hasher);
-                hasher.finish()
-            })
-            .collect::<Vec<_>>();
-
-        entries.sort_unstable();
+        // The entries are unordered, so two equal `Attributes` can iterate in
+        // different orders. Adding the per-entry hashes is commutative, which
+        // keeps the hash order-independent without collecting the entries into
+        // a temporary vector and sorting it. Every datatype that carries
+        // attributes hashes through here, and a consumer that keys a map by
+        // datatype (such as the OpenAPI exporter) paid one allocation per entry.
+        let mut combined = 0u64;
+        for (key, value) in &self.0 {
+            let mut hasher = DefaultHasher::new();
+            key.hash(&mut hasher);
+            value.hash_dyn(&mut hasher);
+            combined = combined.wrapping_add(hasher.finish());
+        }
 
         self.0.len().hash(state);
-        entries.hash(state);
+        combined.hash(state);
     }
 }
 
