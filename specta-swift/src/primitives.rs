@@ -1284,19 +1284,25 @@ fn fields_contain_recursive_reference(fields: &Fields) -> bool {
     fields_iter(fields).any(|field| field.ty.as_ref().is_some_and(contains_recursive_reference))
 }
 
-/// Check if a struct is a Duration by examining its fields
+/// Check if a struct is a Duration by examining its fields.
+///
+/// The shape has to match exactly: any user struct which merely happens to have
+/// a field named `secs` and one named `nanos` is a different type, and
+/// rendering it as `RustDuration` would silently change its field types.
 pub fn is_duration_struct(s: &specta::datatype::Struct) -> bool {
     match &s.fields {
         specta::datatype::Fields::Named(fields) => {
-            let field_names: Vec<String> = fields
-                .fields
-                .iter()
-                .map(|(name, _)| name.to_string())
-                .collect();
-            // Duration has exactly two fields: "secs" (u64) and "nanos" (u32)
-            field_names.len() == 2
-                && field_names.contains(&"secs".to_string())
-                && field_names.contains(&"nanos".to_string())
+            // Duration has exactly two fields: "secs" (u64) and "nanos" (u32).
+            // Field order is irrelevant on the wire, so both orders match.
+            fields.fields.len() == 2
+                && fields.fields.iter().all(|(name, field)| {
+                    let primitive = match name.as_ref() {
+                        "secs" => Primitive::u64,
+                        "nanos" => Primitive::u32,
+                        _ => return false,
+                    };
+                    field.ty.as_ref() == Some(&DataType::Primitive(primitive))
+                })
         }
         _ => false,
     }

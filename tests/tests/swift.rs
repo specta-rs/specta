@@ -2846,6 +2846,56 @@ fn swift_keyed_tuple_and_unit_fields_report_errors() {
     assert!(unit.to_string().contains("cannot encode"), "{unit}");
 }
 
+/// A user struct is only `std::time::Duration` if its fields *are* Duration's:
+/// field names alone are not enough because rendering a struct with, say,
+/// `String` fields as `RustDuration` silently changes their types.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+struct SwiftTiming {
+    secs: String,
+    nanos: String,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftUsesTiming {
+    t: SwiftTiming,
+}
+
+/// A struct which happens to have Duration's exact fields is wire-compatible
+/// with the helper, whatever order it declares them in.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+struct SwiftReorderedDuration {
+    nanos: u32,
+    secs: u64,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftUsesReorderedDuration {
+    d: SwiftReorderedDuration,
+}
+
+#[test]
+fn swift_duration_detection_checks_field_types() {
+    let error = Swift::default()
+        .export(
+            &Types::default().register::<SwiftUsesTiming>(),
+            specta_serde::Format,
+        )
+        .expect_err("a struct with String fields is not std::time::Duration");
+    assert!(error.to_string().contains("inline"), "{error}");
+
+    let rendered = Swift::default()
+        .export(
+            &Types::default().register::<SwiftUsesReorderedDuration>(),
+            specta_serde::Format,
+        )
+        .expect("a struct with Duration's fields is wire-compatible with RustDuration");
+    assert!(rendered.contains("d: RustDuration"), "{rendered}");
+}
+
 /// A named-field variant is emitted as a generated wrapper struct. Its name is
 /// derived from the enum and variant, so it can collide with an ordinary
 /// exported type (or another wrapper) and produce an invalid redeclaration.
