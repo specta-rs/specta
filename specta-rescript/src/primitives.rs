@@ -458,10 +458,7 @@ fn render_named_fields(
                 return Err(Error::DuplicateRecordLabel(name.to_string()));
             }
             let ty_str = datatype_to_rescript(types, scope, ty)?;
-            let mut out = render_docs(&field.docs, "  ");
-            if let Some(dep) = &field.deprecated {
-                out.push_str(&render_deprecated(dep, "  "));
-            }
+            let mut out = render_docs(&field.docs, field.deprecated.as_ref(), "  ");
             let optional = if field.optional { "?" } else { "" };
             out.push_str(&format!("  {name}{optional}: {ty_str}"));
             Ok(out)
@@ -478,14 +475,34 @@ fn deprecated_msg(dep: &Deprecated) -> &str {
     dep.note.as_deref().unwrap_or("deprecated")
 }
 
-fn render_docs(docs: &str, indent: &str) -> String {
-    if docs.is_empty() {
+/// Render docs and a deprecation as one ReScript doc comment block.
+///
+/// ReScript rejects two doc comments in a row on one item, so a deprecation has
+/// to be a line inside the same block as the docs rather than a second block.
+fn render_docs(docs: &str, deprecated: Option<&Deprecated>, indent: &str) -> String {
+    let mut lines = docs
+        .lines()
+        .map(|line| line.trim().replace("*/", "* /"))
+        .collect::<Vec<_>>();
+    if let Some(deprecated) = deprecated {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        for (index, line) in deprecated_msg(deprecated).lines().enumerate() {
+            let line = line.trim().replace("*/", "* /");
+            lines.push(if index == 0 {
+                format!("@deprecated {line}")
+            } else {
+                line
+            });
+        }
+    }
+    if lines.is_empty() {
         return String::new();
     }
 
     let mut out = format!("{indent}/**\n");
-    for line in docs.lines() {
-        let line = line.trim().replace("*/", "* /");
+    for line in lines {
         if line.is_empty() {
             out.push_str(&format!("{indent} *\n"));
         } else {
@@ -494,13 +511,6 @@ fn render_docs(docs: &str, indent: &str) -> String {
     }
     out.push_str(&format!("{indent} */\n"));
     out
-}
-
-fn render_deprecated(deprecated: &Deprecated, indent: &str) -> String {
-    format!(
-        "{indent}/** @deprecated {} */\n",
-        deprecated_msg(deprecated).replace("*/", "* /")
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -530,10 +540,7 @@ fn render_enum_variants(
             return Err(Error::InvalidVariantConstructor(variant_name.to_string()));
         }
 
-        let mut prefix = render_docs(&variant.docs, "  ");
-        if let Some(dep) = &variant.deprecated {
-            prefix.push_str(&render_deprecated(dep, "  "));
-        }
+        let prefix = render_docs(&variant.docs, variant.deprecated.as_ref(), "  ");
 
         let line = match &variant.fields {
             Fields::Unit => variant_name.to_string(),
@@ -587,12 +594,7 @@ pub fn export_type(types: &Types, dt: &NamedDataType) -> Result<String> {
 
     let mut out = String::new();
 
-    out.push_str(&render_docs(&dt.docs, ""));
-
-    // Deprecated comment
-    if let Some(dep) = &dt.deprecated {
-        out.push_str(&render_deprecated(dep, ""));
-    }
+    out.push_str(&render_docs(&dt.docs, dt.deprecated.as_ref(), ""));
 
     let rescript_name = type_name(&dt.name);
 
@@ -644,10 +646,11 @@ pub fn export_type(types: &Types, dt: &NamedDataType) -> Result<String> {
                 if has_metadata {
                     out.push_str(&format!("type {}{} = [\n", rescript_name, generics_decl));
                     for (name, variant) in e.variants.iter().filter(|(_, variant)| !variant.skip) {
-                        out.push_str(&render_docs(&variant.docs, "  "));
-                        if let Some(dep) = &variant.deprecated {
-                            out.push_str(&render_deprecated(dep, "  "));
-                        }
+                        out.push_str(&render_docs(
+                            &variant.docs,
+                            variant.deprecated.as_ref(),
+                            "  ",
+                        ));
                         out.push_str(&format!("  | #{}\n", name));
                     }
                     out.push_str("]\n");
