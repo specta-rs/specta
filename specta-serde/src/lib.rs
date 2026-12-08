@@ -353,15 +353,28 @@ impl specta::Format for PhasesFormat {
 
         for (position, (key, original)) in originals.iter().enumerate() {
             if split[position] {
-                let serialize_ndt = build_from_original(original, PhaseRewrite::Serialize)?;
+                // The graph clone already copied this body, and a split
+                // declaration never keeps it: the phase wrapper replaces it.
+                // Take that copy and clone only the declaration's metadata
+                // instead of deeply cloning the body again.
+                let mut serialize = match out.get_mut(key) {
+                    Some(ndt) => {
+                        let body = ndt.ty.take();
+                        let mut metadata = ndt.clone();
+                        metadata.ty = body;
+                        metadata
+                    }
+                    None => build_from_original(original, PhaseRewrite::Serialize)?,
+                };
+                serialize.name = Cow::Owned(split_type_name(original, PhaseRewrite::Serialize)?);
 
-                let deserialize_ndt = build_from_original(original, PhaseRewrite::Deserialize)?;
+                let deserialize = build_from_original(original, PhaseRewrite::Deserialize)?;
 
                 generated.insert(
                     key.clone(),
                     SplitGeneratedTypes {
-                        serialize: serialize_ndt,
-                        deserialize: Box::new(deserialize_ndt),
+                        serialize,
+                        deserialize: Box::new(deserialize),
                     },
                 );
             }
@@ -493,24 +506,25 @@ impl specta::Format for PhasesFormat {
             }
         }
 
-        for (
-            key,
-            SplitHandles {
+        for (key, original) in &originals {
+            let Some(SplitHandles {
                 serialize,
                 deserialize,
-            },
-        ) in &registered
-        {
+            }) = registered.get(key)
+            else {
+                continue;
+            };
             let Some(ndt) = out.get_mut(key) else {
                 continue;
             };
 
             // The wrapper is the split type's public name, so a *symmetric*
-            // (effective) container rename must apply to it too; `ndt.ty` is
-            // still the untouched original here, so the attrs are intact.
-            // Authored-distinct per-phase renames keep the Rust name: there
-            // is no single user-authored name to give the wrapper.
-            let wrapper_rename = symmetric_container_rename(ndt)?;
+            // (effective) container rename must apply to it too. The body was
+            // moved to the serialize twin above, so the rename is read from
+            // the untouched original; authored-distinct per-phase renames keep
+            // the Rust name because there is no single user-authored name to
+            // give the wrapper.
+            let wrapper_rename = symmetric_container_rename(original)?;
 
             let generic_args = ndt
                 .generics
