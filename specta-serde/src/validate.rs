@@ -7,8 +7,8 @@ use std::{
 use specta::{
     Types,
     datatype::{
-        DataType, Enum, Field, Fields, Generic, NamedFields, NamedReference, NamedReferenceType,
-        Reference, Variant,
+        DataType, Enum, Field, Fields, Generic, NamedDataType, NamedFields, NamedReference,
+        NamedReferenceType, Reference, Variant,
     },
 };
 
@@ -76,21 +76,35 @@ pub enum ApplyMode {
 }
 
 pub fn validate_for_mode(types: &Types, mode: ApplyMode) -> Result<(), Error> {
+    // Declarations are roots too, and the first error aborts the walk. Which
+    // invalid declaration reports first must not depend on a build's type
+    // identities, so errors come from the exporter's sorted order (name, module
+    // path, location). Sorting the whole graph is only needed to pick that
+    // error, so a graph is first walked in storage order and walked again
+    // sorted only when it turns out to be invalid.
+    validate_declarations(types, types.iter_unsorted(), mode)
+        .or_else(|_| validate_declarations(types, types.iter_sorted(), mode))
+}
+
+fn validate_declarations<'a>(
+    types: &'a Types,
+    declarations: impl Iterator<Item = &'a NamedDataType>,
+    mode: ApplyMode,
+) -> Result<(), Error> {
     let mut checked_references = ValidationVisits::batch();
-    // Declarations are roots too, and the first error aborts the walk. Iterate in
-    // the exporter's sorted order (name, module path, location) rather than hash
-    // order, so which invalid declaration reports first does not depend on a
-    // build's type identities.
-    for ndt in types.iter_sorted() {
+    // One path buffer serves every root: each walk truncates what it pushed.
+    let mut path = ValidationPath::default();
+    for ndt in declarations {
         let Some(ty) = &ndt.ty else {
             continue;
         };
 
+        path.reset(ndt.name.as_ref());
         inner(
             ty,
             types,
             &mut checked_references,
-            &mut ValidationPath::new(ndt.name.as_ref()),
+            &mut path,
             mode,
             true,
             None,
@@ -104,11 +118,12 @@ pub fn validate_for_mode(types: &Types, mode: ApplyMode) -> Result<(), Error> {
     // Walk registered roots as use sites so their concrete generic arguments
     // are available through `GenericEnv` when following the named reference.
     for root in types.roots() {
+        path.reset("<root>");
         inner(
             root,
             types,
             &mut checked_references,
-            &mut ValidationPath::new("<root>"),
+            &mut path,
             mode,
             true,
             None,
@@ -296,6 +311,12 @@ impl ValidationPath {
         let mut buf = String::with_capacity(root.len() + 16);
         buf.push_str(root);
         Self { buf }
+    }
+
+    /// Starts the path over at `root`, keeping the buffer.
+    fn reset(&mut self, root: &str) {
+        self.buf.clear();
+        self.buf.push_str(root);
     }
 
     fn as_str(&self) -> &str {
