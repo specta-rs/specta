@@ -47,6 +47,93 @@ mod jsdoc_export_to_files_runtime_imports_types {
     }
 }
 
+mod jsdoc_module_prefixed_alpha {
+    use super::*;
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    pub struct Thing {
+        pub a: String,
+    }
+}
+
+mod jsdoc_module_prefixed_beta {
+    use super::*;
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    pub struct Thing {
+        pub b: i32,
+    }
+}
+
+#[test]
+fn module_prefixed_names_are_used_for_jsdoc_typedefs() {
+    // The layout prefixes exported names, and references to them. The typedef
+    // declarations used the bare name, so the file declared `Thing` twice
+    // and every reference pointed at an undeclared prefixed name.
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Root {
+        one: jsdoc_module_prefixed_alpha::Thing,
+        two: jsdoc_module_prefixed_beta::Thing,
+    }
+
+    let types = Types::default().register::<Root>();
+    let output = JSDoc::default()
+        .layout(Layout::ModulePrefixedName)
+        .export(&types, specta_serde::Format)
+        .unwrap();
+
+    assert!(
+        output.matches("_alpha_Thing").count() >= 2,
+        "expected a prefixed declaration and reference:\n{output}"
+    );
+    assert!(
+        output.matches("_beta_Thing").count() >= 2,
+        "expected a prefixed declaration and reference:\n{output}"
+    );
+    assert!(
+        !output.contains("}} Thing"),
+        "the bare colliding name was still declared:\n{output}"
+    );
+}
+
+#[test]
+fn jsdoc_rejects_invalid_and_reserved_typedef_names() {
+    #[derive(Type, serde::Serialize)]
+    #[specta(collect = false)]
+    #[serde(rename = "with-dash")]
+    struct Invalid {
+        value: String,
+    }
+
+    let error = JSDoc::default()
+        .export(
+            &Types::default().register::<Invalid>(),
+            specta_serde::Format,
+        )
+        .expect_err("an invalid typedef name must not be written")
+        .to_string();
+    assert!(error.contains("invalid character"), "{error}");
+
+    #[derive(Type, serde::Serialize)]
+    #[specta(collect = false)]
+    #[serde(rename = "enum")]
+    struct Reserved {
+        value: String,
+    }
+
+    let error = JSDoc::default()
+        .export(
+            &Types::default().register::<Reserved>(),
+            specta_serde::Format,
+        )
+        .expect_err("a reserved typedef name must not be written")
+        .to_string();
+    assert!(error.contains("reserved keyword"), "{error}");
+}
+
 #[test]
 fn export_to() {
     let temp = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");

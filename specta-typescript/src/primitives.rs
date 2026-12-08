@@ -731,8 +731,13 @@ fn append_typedef_body(
     indent: &str,
     alias_cycles: &mut AliasCycles,
 ) -> Result<(), Error> {
-    let name = &dt.name;
-    let mut type_name = String::from(name.as_ref());
+    // JSDoc declarations share the TypeScript exporter's name rules: reject
+    // keywords and invalid characters, and apply the layout's exported name so
+    // `ModulePrefixedName` declarations match the references they are used in.
+    let raw_name = exported_type_name(exporter, dt);
+    let name =
+        sanitise_type_name(dt, raw_name.as_ref()).map_err(|err| err.with_named_datatype(dt))?;
+    let mut type_name = String::from(name);
     write_generic_parameters(
         &mut type_name,
         exporter,
