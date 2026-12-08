@@ -107,29 +107,6 @@ impl<T> VariantBuilder<T> {
         self.v.skip = true;
         self
     }
-
-    /// Sets documentation for the variant.
-    pub fn docs(mut self, docs: Cow<'static, str>) -> Self {
-        self.v.docs = docs;
-        self
-    }
-
-    /// Sets deprecation metadata for the variant.
-    pub fn deprecated(mut self, reason: Deprecated) -> Self {
-        self.v.deprecated = Some(reason);
-        self
-    }
-
-    /// Sets runtime attributes on the variant.
-    pub fn attributes(mut self, attributes: Attributes) -> Self {
-        self.v.attributes = attributes;
-        self
-    }
-
-    /// Sets runtime attributes on the variant in-place.
-    pub fn attributes_mut(&mut self, attributes: Attributes) {
-        self.v.attributes = attributes;
-    }
 }
 
 impl VariantBuilder<UnnamedFields> {
