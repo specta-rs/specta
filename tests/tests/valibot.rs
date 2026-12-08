@@ -647,6 +647,27 @@ fn valibot_module_prefixed_duplicate_checks_use_rendered_names() {
 }
 
 #[test]
+fn valibot_module_prefixed_names_strip_raw_identifier_prefixes() {
+    let mut types = Types::default();
+    let mut ndt = NamedDataType::new("Thing");
+    ndt.module_path = "foo::r#type".into();
+    ndt.ty = Some(Primitive::str.into());
+    types.declare(ndt);
+
+    let out = Valibot::default()
+        .layout(Layout::ModulePrefixedName)
+        .export(&types, specta_serde::Format)
+        .expect("a raw-identifier module must produce a valid name");
+
+    assert!(
+        out.contains("export type foo_type_Thing = string;"),
+        "{out}"
+    );
+    assert!(out.contains("foo_type_ThingSchema"), "{out}");
+    assert!(!out.contains("r#"), "{out}");
+}
+
+#[test]
 fn valibot_layout_files_export_to() {
     let types = Types::default().register::<Testing>().register::<Another>();
     let temp = temp_dir();
