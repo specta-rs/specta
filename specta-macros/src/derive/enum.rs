@@ -3,7 +3,7 @@ use super::{
     attr::*,
     field::construct_field_with_variant_skip,
     generics::{BuildKind, resolve_ty_expr, type_with_inferred_lifetimes},
-    r#struct::VariantInfo,
+    r#struct::{VariantInfo, builder_statements},
 };
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -144,7 +144,7 @@ pub(crate) fn parse_enum(
         let variant_docs = (!attrs.common.doc.is_empty()).then(|| {
             let docs = &attrs.common.doc;
             quote! {
-                #binding.docs = #docs.into();
+                #binding.docs = ::std::borrow::Cow::Borrowed(#docs);
             }
         });
         let field_deprecated = attrs.common.deprecated.as_ref().map(|deprecated| {
@@ -163,44 +163,50 @@ pub(crate) fn parse_enum(
             || field_deprecated.is_some()
             || info.runtime_attrs.is_some();
 
+        // Each variant is pushed as soon as it is built, so only `e` and the
+        // variant being built are live across a call that can unwind. Binding
+        // every variant first and collecting them at the end kept all of them
+        // alive, which gave each call its own cleanup path. The name is a
+        // `Cow::Borrowed` constructor rather than `.into()` so pushing makes no
+        // call of its own while the variant is live.
+        let name = &info.name;
         let runtime_attrs = info.runtime_attrs.as_ref();
         let steps = if !variant_metadata {
             quote! {
                 let #binding = #variant_value;
+                e.variants.push((::std::borrow::Cow::Borrowed(#name), #binding));
             }
         } else {
-            quote! {
+            quote! {{
                 let mut #binding = #variant_value;
                 #variant_skip
                 #field_deprecated
                 #variant_docs
                 #runtime_attrs
                 #type_overridden_attribute
-            }
+                e.variants.push((::std::borrow::Cow::Borrowed(#name), #binding));
+            }}
         };
 
         variant_steps.push(invisible(steps));
     }
 
-    // The variants are built as statements and only then collected into the
-    // list: building them inside the literal nests each one (and everything in
-    // it) a level deeper, and the derives are printed back out that way.
     let dt = &names.dt;
     if variant_steps.is_empty() && attrs_apply.is_none() {
         return Ok((quote!(#dt::Enum::default().into()), uses_params));
     }
 
-    let steps = variant_steps.iter();
-    let variants = variant_steps.iter().zip(variants).map(|(_, info)| {
-        let name = &info.name;
-        let binding = &info.binding;
-        quote!((#name.into(), #binding))
+    // Reserved up front so the list is allocated once at its exact size, as
+    // collecting an array into it did.
+    let reserve = (!variant_steps.is_empty()).then(|| {
+        let len = variant_steps.len();
+        quote!(e.variants.reserve_exact(#len);)
     });
     Ok((
         quote!({
             let mut e = #dt::Enum::default();
-            #(#steps)*
-            e.variants = [#(#variants),*].into();
+            #reserve
+            #(#variant_steps)*
             #attrs_apply
             e.into()
         }),
@@ -210,23 +216,10 @@ pub(crate) fn parse_enum(
 
 /// The expression that builds a variant's value.
 ///
-/// `VariantBuilder::field` consumes the builder, so the fields have to be
-/// chained; each field's own value is a self-contained expression.
+/// Built like a struct: see [`builder_statements`].
 fn variant_builder(
     constructor: TokenStream,
     fields: Vec<(Option<&str>, TokenStream)>,
 ) -> TokenStream {
-    if fields.is_empty() {
-        return quote!(#constructor.build());
-    }
-
-    let named = fields.first().is_some_and(|(name, _)| name.is_some());
-    let names = fields.iter().map(|(name, _)| name);
-    let values = fields.iter().map(|(_, value)| value);
-
-    if named {
-        quote!(#constructor #( .field(#names, #values) )* .build())
-    } else {
-        quote!(#constructor #( .field(#values) )* .build())
-    }
+    builder_statements(constructor, fields)
 }

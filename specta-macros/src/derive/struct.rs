@@ -252,19 +252,52 @@ pub(crate) fn parse_struct(
     Ok((items, uses_params))
 }
 
-/// A struct built by chaining its fields onto the constructor.
+/// A struct built by adding its fields to one mutable builder.
 ///
-/// The names and values are interpolated directly into the chain template: a
-/// separate `quote!` per `.field(..)` call would pay its fixed cost once per
-/// field for nothing.
+/// See [`builder_statements`] for why this is not a `.field(..)` chain.
 fn chained(constructor: TokenStream, fields: Vec<(Option<&str>, TokenStream)>) -> TokenStream {
+    builder_statements(constructor, fields)
+}
+
+/// The block that builds a struct or variant from its fields.
+///
+/// The fields are added with `field_mut` on one `let mut` builder rather than
+/// chained with the consuming `.field(..)`. Each consuming call moves the
+/// builder into a new temporary, so every call that can unwind needs its own
+/// drop flags and cleanup path for that temporary. With one binding the live
+/// state is the same across every call and they share a single cleanup path,
+/// which roughly a third less LLVM IR for a typical derived type.
+///
+/// The builder binding has a mixed-site span so it can never shadow a user
+/// item a field type refers to, such as a `const` in an array length.
+///
+/// The names and values are interpolated directly into the template: a
+/// separate `quote!` per field would pay its fixed cost once per field for
+/// nothing.
+pub(crate) fn builder_statements(
+    constructor: TokenStream,
+    fields: Vec<(Option<&str>, TokenStream)>,
+) -> TokenStream {
+    if fields.is_empty() {
+        return quote!(#constructor.build());
+    }
+
+    let builder = syn::Ident::new("builder", proc_macro2::Span::mixed_site());
     let named = fields.first().is_some_and(|(name, _)| name.is_some());
     let names = fields.iter().map(|(name, _)| name);
     let values = fields.iter().map(|(_, value)| value);
 
     if named {
-        quote!(#constructor #( .field(#names, #values) )* .build())
+        quote!({
+            let mut #builder = #constructor;
+            #( #builder.field_mut(#names, #values); )*
+            #builder.build()
+        })
     } else {
-        quote!(#constructor #( .field(#values) )* .build())
+        quote!({
+            let mut #builder = #constructor;
+            #( #builder.field_mut(#values); )*
+            #builder.build()
+        })
     }
 }
