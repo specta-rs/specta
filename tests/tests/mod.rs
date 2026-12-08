@@ -29,6 +29,7 @@ mod format_fragments;
 mod go;
 mod java;
 mod jsdoc;
+mod jsdoc_typecheck;
 mod jsonschema;
 mod kotlin;
 mod layouts;

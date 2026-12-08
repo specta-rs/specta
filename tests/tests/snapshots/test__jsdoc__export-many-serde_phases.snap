@@ -52,25 +52,37 @@ expression: output
 	* @typedef {UntaggedWithAlias_Serialize | UntaggedWithAlias_Deserialize} UntaggedWithAlias
 	* @property {UntaggedWithAlias_Serialize} Serialize
 	* @property {UntaggedWithAlias_Deserialize} Deserialize
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		start: T,
 	*		end: T,
-	*	}} Range<T>
+	*	}} Range
 	* @property {T} start
 	* @property {T} end
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		start: T,
 	*		end: T,
-	*	}} RangeInclusive<T>
+	*	}} RangeInclusive
 	* @property {T} start
 	* @property {T} end
-	*
-	* @typedef {({ Ok: T }) & { Err?: never } | ({ Err: E }) & { Ok?: never }} Result<T, E>
+	*/
+
+/**
+	* @template T
+	* @template E
+	* @typedef {({ Ok: T }) & { Err?: never } | ({ Err: E }) & { Ok?: never }} Result
 	* @property {{ Ok: T }} Ok
 	* @property {{ Err: E }} Err
-	*
+	*/
+
+/**
 	* @typedef {null} Unit1
 	*
 	* @typedef {Record<string, never>} Unit2
@@ -117,17 +129,25 @@ expression: output
 	* @typedef {InlinerStruct_Serialize | InlinerStruct_Deserialize} InlinerStruct
 	* @property {InlinerStruct_Serialize} Serialize
 	* @property {InlinerStruct_Deserialize} Deserialize
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		arg: T,
-	*	}} GenericStruct<T>
+	*	}} GenericStruct
 	* @property {T} arg
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		arg: T,
-	*	}} GenericStruct<T>
+	*	}} GenericStruct
 	* @property {T} arg
-	*
+	*/
+
+/**
 	* @typedef {{
 	*		outer: string,
 	*	} & FlattenEnum} FlattenEnumStruct
@@ -222,18 +242,26 @@ expression: output
 	*		default_unity_arguments: string[],
 	*	}} Issue281
 	* @property {string[]} default_unity_arguments
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		borrowed: T[],
 	*		owned: T[],
-	*	}} LifetimeGenericStruct<T>
+	*	}} LifetimeGenericStruct
 	* @property {T[]} borrowed
 	* @property {T[]} owned
-	*
-	* @typedef {({ Borrowed: T }) & { Owned?: never } | ({ Owned: T }) & { Borrowed?: never }} LifetimeGenericEnum<T>
+	*/
+
+/**
+	* @template T
+	* @typedef {({ Borrowed: T }) & { Owned?: never } | ({ Owned: T }) & { Borrowed?: never }} LifetimeGenericEnum
 	* @property {{ Borrowed: T }} Borrowed
 	* @property {{ Owned: T }} Owned
-	*
+	*/
+
+/**
 	* @typedef {{
 	*		"@odata.context": string,
 	*	}} RenameWithWeirdCharsField
@@ -283,13 +311,23 @@ expression: output
 	* @typedef {string} ContainerTypeOverrideEnum
 	*
 	* @typedef {string} ContainerTypeOverrideGeneric
-	*
-	* @typedef {T} ContainerTypeOverrideToGeneric<T>
-	*
+	*/
+
+/**
+	* @template T
+	* @typedef {T} ContainerTypeOverrideToGeneric
+	*/
+
+/**
 	* @typedef {[string, number]} ContainerTypeOverrideTuple
-	*
-	* @typedef {[T, string]} ContainerTypeOverrideTupleGeneric<T>
-	*
+	*/
+
+/**
+	* @template T
+	* @typedef {[T, string]} ContainerTypeOverrideTupleGeneric
+	*/
+
+/**
 	* @typedef {InvalidToValidType_Serialize | InvalidToValidType_Deserialize} InvalidToValidType
 	* @property {InvalidToValidType_Serialize} Serialize
 	* @property {InvalidToValidType_Deserialize} Deserialize
@@ -299,10 +337,15 @@ expression: output
 	*
 	* @typedef {string} TupleStructWithRep
 	* @property {string} "0"
-	*
-	* @typedef {T} GenericTupleStruct<T>
+	*/
+
+/**
+	* @template T
+	* @typedef {T} GenericTupleStruct
 	* @property {T} "0"
-	*
+	*/
+
+/**
 	* @typedef {string} BracedStruct
 	* @property {string} "0"
 	*
@@ -489,47 +532,72 @@ expression: output
 	* @property {{ B: {
 	* 	a: number,
 	* } }} B - Some single-line comment
-	*
+	*/
+
+/**
+	* @template A
+	* @template B
 	* @typedef {{
 	*		a: A,
 	*		b: B,
-	*	}} Demo<A, B>
+	*	}} Demo
 	* @property {A} a
 	* @property {B} b
-	*
+	*/
+
+/**
+	* @template A
+	* @template B
 	* @typedef {{
 	*		a: A,
 	*		b: B,
-	*	}} Demo<A, B>
+	*	}} Demo
 	* @property {A} a
 	* @property {B} b
-	*
+	*/
+
+/**
+	* @template A
+	* @template B
 	* @typedef {{
 	*		a: A,
 	*		b: B,
-	*	}} Demo<A, B>
+	*	}} Demo
 	* @property {A} a
 	* @property {B} b
-	*
+	*/
+
+/**
+	* @template A
+	* @template B
 	* @typedef {{
 	*		a: A,
 	*		b: B,
-	*	}} Demo<A, B>
+	*	}} Demo
 	* @property {A} a
 	* @property {B} b
-	*
+	*/
+
+/**
+	* @template A
+	* @template B
 	* @typedef {{
 	*		a: A,
 	*		b: B,
-	*	}} Demo<A, B>
+	*	}} Demo
 	* @property {A} a
 	* @property {B} b
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		field: Demo<T, boolean>,
-	*	}} AGenericStruct<T>
+	*	}} AGenericStruct
 	* @property {Demo<T, boolean>} field
-	*
+	*/
+
+/**
 	* @typedef {{
 	*		a: B,
 	*		b: {
@@ -883,28 +951,39 @@ expression: output
 	* @property {number[]} "0"
 	* @property {[number[], number[]]} "1"
 	* @property {[number[], number[], number[]]} "2"
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		value: T,
 	*		values: T[],
-	*	}} Generic1<T>
+	*	}} Generic1
 	* @property {T} value
 	* @property {T[]} values
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		value: T,
 	*		values: T[],
-	*	}} GenericAutoBound<T>
+	*	}} GenericAutoBound
 	* @property {T} value
 	* @property {T[]} values
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		value: T,
 	*		values: T[],
-	*	}} GenericAutoBound2<T>
+	*	}} GenericAutoBound2
 	* @property {T} value
 	* @property {T[]} values
-	*
+	*/
+
+/**
 	* @typedef {{
 	*		foo: Generic1<number>,
 	*		bar: Generic1<number>[],
@@ -913,12 +992,17 @@ expression: output
 	* @property {Generic1<number>} foo
 	* @property {Generic1<number>[]} bar
 	* @property {{ [key in string]: Generic1<string> }} baz
-	*
+	*/
+
+/**
+	* @template A
+	* @template B
+	* @template C
 	* @typedef {({ A: A }) & { B?: never; C?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ B: [B, B, B] }) & { A?: never; C?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ C: C[] }) & { A?: never; B?: never; D?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ D: A[][][] }) & { A?: never; B?: never; C?: never; E?: never; X?: never; Y?: never; Z?: never } | ({ E: {
 	* 	a: A,
 	* 	b: B,
 	* 	c: C,
-	* } }) & { A?: never; B?: never; C?: never; D?: never; X?: never; Y?: never; Z?: never } | ({ X: number[] }) & { A?: never; B?: never; C?: never; D?: never; E?: never; Y?: never; Z?: never } | ({ Y: number }) & { A?: never; B?: never; C?: never; D?: never; E?: never; X?: never; Z?: never } | ({ Z: number[][] }) & { A?: never; B?: never; C?: never; D?: never; E?: never; X?: never; Y?: never }} Generic2<A, B, C>
+	* } }) & { A?: never; B?: never; C?: never; D?: never; X?: never; Y?: never; Z?: never } | ({ X: number[] }) & { A?: never; B?: never; C?: never; D?: never; E?: never; Y?: never; Z?: never } | ({ Y: number }) & { A?: never; B?: never; C?: never; D?: never; E?: never; X?: never; Z?: never } | ({ Z: number[][] }) & { A?: never; B?: never; C?: never; D?: never; E?: never; X?: never; Y?: never }} Generic2
 	* @property {{ A: A }} A
 	* @property {{ B: [B, B, B] }} B
 	* @property {{ C: C[] }} C
@@ -931,15 +1015,24 @@ expression: output
 	* @property {{ X: number[] }} X
 	* @property {{ Y: number }} Y
 	* @property {{ Z: number[][] }} Z
-	*
-	* @typedef {T[][]} GenericNewType1<T>
+	*/
+
+/**
+	* @template T
+	* @typedef {T[][]} GenericNewType1
 	* @property {T[][]} "0"
-	*
-	* @typedef {[T, T[], T[][]]} GenericTuple<T>
+	*/
+
+/**
+	* @template T
+	* @typedef {[T, T[], T[][]]} GenericTuple
 	* @property {T} "0"
 	* @property {T[]} "1"
 	* @property {T[][]} "2"
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		a: T,
 	*		b: [T, T],
@@ -949,7 +1042,7 @@ expression: output
 	*		f: T[],
 	*		g: T[][],
 	*		h: ([([T, T]), ([T, T]), ([T, T])])[],
-	*	}} GenericStruct2<T>
+	*	}} GenericStruct2
 	* @property {T} a
 	* @property {[T, T]} b
 	* @property {[T, [T, T]]} c
@@ -958,12 +1051,17 @@ expression: output
 	* @property {T[]} f
 	* @property {T[][]} g
 	* @property {([([T, T]), ([T, T]), ([T, T])])[]} h
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		t: T,
-	*	}} InlineFlattenGenericsG<T>
+	*	}} InlineFlattenGenericsG
 	* @property {T} t
-	*
+	*/
+
+/**
 	* @typedef {{
 	*		g: InlineFlattenGenericsG<string>,
 	*		gi: {
@@ -974,50 +1072,77 @@ expression: output
 	* @property {{
 	*		t: string,
 	*	}} gi
-	*
+	*/
+
+/**
+	* @template [T=string]
 	* @typedef {{
 	*		value: T,
-	*	}} GenericDefault<T = string>
+	*	}} GenericDefault
 	* @property {T} value
-	*
+	*/
+
+/**
+	* @template [T=string]
+	* @template [U=T]
 	* @typedef {{
 	*		first: T,
 	*		second: U,
-	*	}} ChainedGenericDefault<T = string, U = T>
+	*	}} ChainedGenericDefault
 	* @property {T} first
 	* @property {U} second
-	*
+	*/
+
+/**
+	* @template [T=string]
+	* @template [U=T]
 	* @typedef {{
 	*		first: T,
 	*		second: U,
-	*	}} ChainedGenericDefault<T = string, U = T>
+	*	}} ChainedGenericDefault
 	* @property {T} first
 	* @property {U} second
-	*
+	*/
+
+/**
+	* @template [T=string]
+	* @template [U=T]
 	* @typedef {{
 	*		first: T,
 	*		second: U,
-	*	}} ChainedGenericDefault<T = string, U = T>
+	*	}} ChainedGenericDefault
 	* @property {T} first
 	* @property {U} second
-	*
+	*/
+
+/**
+	* @template [T=string]
+	* @template [U=T]
 	* @typedef {{
 	*		first: T,
 	*		second: U,
-	*	}} ChainedGenericDefault<T = string, U = T>
+	*	}} ChainedGenericDefault
 	* @property {T} first
 	* @property {U} second
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		value: T,
-	*	}} GenericDefaultSkipped<T>
+	*	}} GenericDefaultSkipped
 	* @property {T} value
-	*
+	*/
+
+/**
+	* @template T
 	* @typedef {{
 	*		value: number,
-	*	}} GenericDefaultSkippedNonType<T>
+	*	}} GenericDefaultSkippedNonType
 	* @property {number} value
-	*
+	*/
+
+/**
 	* @typedef {{
 	*		pair: Pair<number, string>,
 	*	}} GenericParameterOrderPreserved
