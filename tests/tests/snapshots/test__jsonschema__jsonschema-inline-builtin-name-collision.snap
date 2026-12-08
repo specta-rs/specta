@@ -1,0 +1,37 @@
+---
+source: tests/tests/jsonschema.rs
+expression: "JsonSchema::default().export(&types,\nspecta_serde::Format).expect(\"the graph exports\")"
+---
+{
+  "$defs": {
+    "HoldsUuid": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "HoldsUuid",
+      "type": "object"
+    },
+    "Uuid": {
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "Uuid",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

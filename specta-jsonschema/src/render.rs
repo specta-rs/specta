@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
 };
 
 use serde_json::{Map, Number, Value};
@@ -55,14 +55,16 @@ impl<'a> Renderer<'a> {
         number_formats: bool,
         string_formats: bool,
     ) -> Self {
+        let targets = definition_targets(types);
         let mut name_counts = BTreeMap::new();
-        for ndt in types.iter_sorted() {
-            // A declaration without a body is written inline at its use sites
-            // and never becomes a definition, so it cannot collide with one:
-            // counting an inline-only declaration would qualify a same-named
+        for (reference, ndt) in types.iter_references() {
+            // Only declarations that can become definitions take part in
+            // duplicate-name qualification: one with a body, or a body-less one
+            // a plain `$ref` points at. A declaration that is only inlined never
+            // defines anything, so counting it would qualify a same-named
             // component for nothing. Exporters that resolve a type against
             // another collection add inline identities on that basis.
-            if ndt.ty.is_some() {
+            if ndt.ty.is_some() || targets.contains(&reference) {
                 *name_counts.entry(ndt.name.clone()).or_default() += 1;
             }
         }
@@ -1312,6 +1314,71 @@ fn substitute_generics_mut(
         | DataType::Generic(_)
         | DataType::Reference(Reference::Opaque(_)) => {}
     }
+}
+
+/// Declarations the graph reaches through a plain `$ref` rather than inlining.
+///
+/// A body-less declaration only becomes a definition when a plain reference
+/// points at it; one that is written inline never does. Its name therefore
+/// still has to take part in duplicate-name qualification.
+fn definition_targets(types: &Types) -> HashSet<NamedReference> {
+    fn fields(fields: &Fields, out: &mut HashSet<NamedReference>) {
+        match fields {
+            Fields::Unit => {}
+            Fields::Unnamed(fields) => fields.fields.iter().for_each(|field| {
+                if let Some(ty) = &field.ty {
+                    walk(ty, out);
+                }
+            }),
+            Fields::Named(fields) => fields.fields.iter().for_each(|(_, field)| {
+                if let Some(ty) = &field.ty {
+                    walk(ty, out);
+                }
+            }),
+        }
+    }
+
+    fn walk(dt: &DataType, out: &mut HashSet<NamedReference>) {
+        match dt {
+            DataType::Struct(strct) => fields(&strct.fields, out),
+            DataType::Enum(enm) => enm
+                .variants
+                .iter()
+                .for_each(|(_, variant)| fields(&variant.fields, out)),
+            DataType::Tuple(tuple) => tuple.elements.iter().for_each(|dt| walk(dt, out)),
+            DataType::List(list) => walk(&list.ty, out),
+            DataType::Map(map) => {
+                walk(map.key_ty(), out);
+                walk(map.value_ty(), out);
+            }
+            DataType::Intersection(parts) => parts.iter().for_each(|dt| walk(dt, out)),
+            DataType::Nullable(inner) => walk(inner, out),
+            DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+                NamedReferenceType::Inline { dt, .. } => walk(dt, out),
+                NamedReferenceType::Reference { generics, .. } => {
+                    // Equality includes the use site, so normalise to the
+                    // declaration alone, matching `Types::iter_references`.
+                    out.insert(reference.with_generics(Vec::new()));
+                    generics.iter().for_each(|(_, dt)| walk(dt, out));
+                }
+                _ => {}
+            },
+            DataType::Reference(Reference::Opaque(_))
+            | DataType::Primitive(_)
+            | DataType::Generic(_) => {}
+        }
+    }
+
+    let mut out = HashSet::new();
+    for root in types.roots() {
+        walk(root, &mut out);
+    }
+    for ndt in types.iter_unsorted() {
+        if let Some(ty) = &ndt.ty {
+            walk(ty, &mut out);
+        }
+    }
+    out
 }
 
 fn substitute_fields(

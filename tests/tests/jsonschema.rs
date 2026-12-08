@@ -651,3 +651,82 @@ fn draft7_root_reference_does_not_shadow_its_definitions() {
     let validator = jsonschema::validator_for(&schema).expect("the document is a valid schema");
     assert!(validator.is_valid(&serde_json::json!({ "value": true })));
 }
+
+/// A user component that shares its name with a built-in used inline.
+mod inline_builtin {
+    use specta::Type;
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    pub struct Uuid {
+        pub value: u32,
+    }
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct HoldsUuid {
+    id: uuid::Uuid,
+}
+
+/// A body-less declaration is only a definition when a plain `$ref` points at
+/// it. Such a declaration still takes part in duplicate-name qualification.
+#[test]
+fn a_body_less_declaration_reached_by_reference_is_qualified() {
+    use specta::datatype::{Field, NamedDataType, Primitive, Struct};
+
+    let mut types = Types::default();
+
+    let mut plain = NamedDataType::new("Foo");
+    plain.module_path = "a".into();
+    let plain = types.declare(plain);
+
+    let mut component = NamedDataType::new("Foo");
+    component.module_path = "b".into();
+    component.ty = Some(
+        Struct::named()
+            .field("value", Field::new(Primitive::u32.into()))
+            .build(),
+    );
+    let component = types.declare(component);
+
+    let mut holder = NamedDataType::new("Holder");
+    holder.ty = Some(
+        Struct::named()
+            .field("plain", Field::new(plain.reference(vec![]).into()))
+            .field("component", Field::new(component.reference(vec![]).into()))
+            .build(),
+    );
+    types.declare(holder);
+
+    let value = JsonSchema::default()
+        .export_value(&types, NoSerdeAttrs)
+        .expect("a body-less declaration reached by a reference must be qualified");
+    let definitions = value["$defs"].as_object().expect("definitions");
+    assert!(definitions.contains_key("a::Foo"), "{value}");
+    assert!(definitions.contains_key("b::Foo"), "{value}");
+    assert_eq!(definitions["a::Foo"], serde_json::json!({}));
+    assert_eq!(
+        definitions["Holder"]["properties"]["plain"]["$ref"],
+        "#/$defs/a%3A%3AFoo"
+    );
+    assert_eq!(
+        definitions["Holder"]["properties"]["component"]["$ref"],
+        "#/$defs/b%3A%3AFoo"
+    );
+}
+
+/// The intended side effect of not counting inline-only declarations: a
+/// built-in written inline no longer module-qualifies a same-named component.
+#[test]
+fn an_inline_builtin_does_not_qualify_a_same_named_component() {
+    let types = Types::default()
+        .register::<HoldsUuid>()
+        .register::<inline_builtin::Uuid>();
+    insta::assert_snapshot!(
+        "jsonschema-inline-builtin-name-collision",
+        JsonSchema::default()
+            .export(&types, specta_serde::Format)
+            .expect("the graph exports")
+    );
+}
