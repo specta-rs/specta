@@ -88,6 +88,7 @@ Regenerate and commit bindings in the same change as the upgrade, because the ou
 - Under the unified `specta_serde::Format`, an `Option` field is optional: `x: T | null` becomes `x?: T | null` and drops out of a JSON Schema's `required`. When every field must be required, such as in LLM structured outputs, export with `specta_serde::PhasesFormat` and use the `_Serialize` definition, after rc.28.
 - `specta_typescript::branded!` types are inline declarations: TypeScript output is unchanged, and other exporters render their payload instead of rejecting the type, after rc.28.
 - An overridden type (`#[specta(type = ..)]`) with a per-phase container rename now splits under `PhasesFormat` like a plain struct, after rc.28.
+- A declaration created with `NamedDataType::new` from a crate-root file records the module path `crate` instead of `crate::lib` (or `crate::main`), so a multi-file layout places it at the root, after rc.28.
 
 ## Tauri apps
 

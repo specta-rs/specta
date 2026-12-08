@@ -494,7 +494,13 @@ fn file_path_to_module_path(file_path: &str) -> Option<String> {
     };
 
     let path = path.strip_suffix(".rs")?;
-    let path = path.strip_suffix("/mod").unwrap_or(path);
+    // A crate root (`lib.rs`/`main.rs` directly in the source directory) or a
+    // `mod.rs` file describes its parent module, not a child named after the file.
+    // A nested `foo/lib.rs` is an ordinary module called `lib`.
+    let path = match path {
+        "lib" | "main" | "mod" => "",
+        path => path.strip_suffix("/mod").unwrap_or(path),
+    };
 
     // Join the segments in place rather than replacing the separators into one
     // String and formatting that into another.
@@ -725,6 +731,35 @@ mod tests {
         assert_eq!(
             file_path_to_module_path("tests\\tests\\types.rs"),
             Some("tests::tests::types".to_string())
+        );
+    }
+
+    #[test]
+    fn module_roots_map_to_their_parent_module() {
+        assert_eq!(
+            file_path_to_module_path("src/lib.rs"),
+            Some("crate".to_string())
+        );
+        assert_eq!(
+            file_path_to_module_path("src/main.rs"),
+            Some("crate".to_string())
+        );
+        assert_eq!(
+            file_path_to_module_path("src\\main.rs"),
+            Some("crate".to_string())
+        );
+        assert_eq!(
+            file_path_to_module_path("tests/lib.rs"),
+            Some("tests".to_string())
+        );
+        assert_eq!(
+            file_path_to_module_path("src/datatype/mod.rs"),
+            Some("crate::datatype".to_string())
+        );
+        // Only a top-level `lib.rs` is a crate root; a nested one is a module.
+        assert_eq!(
+            file_path_to_module_path("src/foo/lib.rs"),
+            Some("crate::foo::lib".to_string())
         );
     }
 }
