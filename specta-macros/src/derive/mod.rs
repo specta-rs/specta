@@ -359,12 +359,23 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         None
     };
 
-    // Whether the container attributes resolve a user type at all. The
-    // placeholder fast path cannot be used then, because it resolves every user
-    // type at the placeholder parameters.
-    let container_resolves_user_type = {
-        let (container, enum_) = &declaration_container_attrs;
-        container.is_some() || enum_.is_some()
+    // Whether a container attribute resolves a user type naming one of the
+    // parameters. Only a serde `from`/`try_from`/`into` conversion can: it
+    // records the resolved type as a `DataType`, so a build at the placeholder
+    // parameters would record the placeholder instead of the argument. Every
+    // other attribute is a string or a flag, so both builds record the same
+    // value and the declaration can be built from the concrete one.
+    let container_names_param = {
+        let names_param = |(container, enum_): &(Option<TokenStream>, Option<TokenStream>)| {
+            container
+                .as_ref()
+                .is_some_and(|apply| names_type_param(apply, generics))
+                || enum_
+                    .as_ref()
+                    .is_some_and(|apply| names_type_param(apply, generics))
+        };
+
+        names_param(&concrete_container_attrs) || names_param(&declaration_container_attrs)
     };
 
     // `#[specta(bound = "")]` erases the parameters from the exported
@@ -407,7 +418,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         && container_attrs.bound.is_none()
         && generics.where_clause.is_none()
         && !has_const_param
-        && !container_resolves_user_type
+        && !container_names_param
         && generics
             .params
             .iter()
@@ -509,15 +520,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             // The container's runtime attributes resolve their own `from`/`into`
             // types, which may name a parameter; the declaration build would
             // then name one too.
-            let (container, enum_) = &declaration_container_attrs;
-            let uses_params = uses_params
-                || container
-                    .as_ref()
-                    .is_some_and(|apply| names_type_param(apply, generics))
-                || enum_
-                    .as_ref()
-                    .is_some_and(|apply| names_type_param(apply, generics));
-            (Some(wrap_body(dt_expr, container)), uses_params)
+            let uses_params = uses_params || container_names_param;
+            (
+                Some(wrap_body(dt_expr, &declaration_container_attrs.0)),
+                uses_params,
+            )
         } else {
             (None, false)
         };
