@@ -401,28 +401,31 @@ impl specta::Format for PhasesFormat {
             );
         }
 
+        // Only the references are left. The structural rewrites above run
+        // before the twins exist because they derive a container's shape from
+        // the *referenced* declarations' original bodies — an internally
+        // tagged variant refuses to merge a payload that is already a phase
+        // wrapper — so nothing repeats once the handles exist.
         for generated_types_for_phase in generated.values_mut() {
-            if let Some(ty) = generated_types_for_phase.serialize.ty.as_mut() {
-                rewrite_datatype_for_phase(
-                    ty,
-                    PhaseRewrite::Serialize,
-                    types,
-                    &registered,
-                    &split_types,
-                    Some(generated_types_for_phase.serialize.name.as_ref()),
-                )?;
-            }
-
-            if let Some(ty) = generated_types_for_phase.deserialize.ty.as_mut() {
-                rewrite_datatype_for_phase(
-                    ty,
-                    PhaseRewrite::Deserialize,
-                    types,
-                    &registered,
-                    &split_types,
-                    Some(generated_types_for_phase.deserialize.name.as_ref()),
-                )?;
-            }
+            let remap = |mode, ty: &mut Option<DataType>| {
+                if let Some(ty) = ty.as_mut() {
+                    SplitReferenceRemap {
+                        mode,
+                        original_types: types,
+                        registered: &registered,
+                    }
+                    .datatype(ty);
+                    defer_fully_optional_alias_unions(ty);
+                }
+            };
+            remap(
+                PhaseRewrite::Serialize,
+                &mut generated_types_for_phase.serialize.ty,
+            );
+            remap(
+                PhaseRewrite::Deserialize,
+                &mut generated_types_for_phase.deserialize.ty,
+            );
         }
 
         // Update the registered generated entries by identity. Matching their
@@ -1032,6 +1035,88 @@ fn rewrite_datatype_for_phase(
     )?;
     defer_fully_optional_alias_unions(ty);
     Ok(())
+}
+
+/// Points every reference to a split declaration at the generated twin.
+///
+/// The structural rewrites run before the twins exist because they derive a
+/// container's shape from the *referenced* declarations' original bodies — an
+/// internally tagged variant refuses to merge a payload that is already a
+/// phase wrapper — so a reference is all that is left once the handles exist.
+/// Walking for that alone skips the attribute parsing and container rewriting
+/// a second pass over the same bodies would repeat.
+struct SplitReferenceRemap<'a> {
+    mode: PhaseRewrite,
+    original_types: &'a Types,
+    registered: &'a HashMap<NamedReference, SplitHandles>,
+}
+
+impl SplitReferenceRemap<'_> {
+    fn datatype(&self, ty: &mut DataType) {
+        let fields = |fields: &mut Fields| self.fields(fields);
+
+        match ty {
+            DataType::Struct(strct) => fields(&mut strct.fields),
+            DataType::Enum(enm) => enm
+                .variants
+                .iter_mut()
+                .for_each(|(_, variant)| fields(&mut variant.fields)),
+            DataType::Tuple(tuple) => tuple.elements.iter_mut().for_each(|ty| self.datatype(ty)),
+            DataType::List(list) => self.datatype(&mut list.ty),
+            DataType::Map(map) => {
+                self.datatype(map.key_ty_mut());
+                self.datatype(map.value_ty_mut());
+            }
+            DataType::Intersection(types) => types.iter_mut().for_each(|ty| self.datatype(ty)),
+            DataType::Nullable(inner) => self.datatype(inner),
+            DataType::Reference(Reference::Named(reference)) => {
+                if let NamedReferenceType::Inline { dt, .. } = &mut reference.inner {
+                    self.datatype(dt);
+                }
+
+                if self.original_types.get(reference).is_none() {
+                    return;
+                }
+                for (_, dt) in named_reference_generics_mut(reference) {
+                    self.datatype(dt);
+                }
+
+                let Some(SplitHandles {
+                    serialize,
+                    deserialize,
+                }) = self.registered.get(&declaration_key(reference))
+                else {
+                    return;
+                };
+
+                let generics = named_reference_generics(reference).to_vec();
+                *reference = match self.mode {
+                    PhaseRewrite::Unified => {
+                        unreachable!("unified mode should not reference split types")
+                    }
+                    PhaseRewrite::Serialize => serialize.with_generics(generics),
+                    PhaseRewrite::Deserialize => deserialize.with_generics(generics),
+                };
+            }
+            DataType::Reference(Reference::Opaque(_))
+            | DataType::Generic(_)
+            | DataType::Primitive(_) => {}
+        }
+    }
+
+    fn fields(&self, fields: &mut Fields) {
+        let walk = |field: &mut Field| {
+            if let Some(ty) = field.ty.as_mut() {
+                self.datatype(ty);
+            }
+        };
+
+        match fields {
+            Fields::Unit => {}
+            Fields::Unnamed(unnamed) => unnamed.fields.iter_mut().for_each(walk),
+            Fields::Named(named) => named.fields.iter_mut().for_each(|(_, field)| walk(field)),
+        }
+    }
 }
 
 fn rewrite_datatype_for_phase_inner(
