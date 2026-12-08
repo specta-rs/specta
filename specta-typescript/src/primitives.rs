@@ -1004,7 +1004,6 @@ fn datatype_with_inline_attr(
     shallow_inline: bool,
 ) -> Result<(), Error> {
     if shallow_inline {
-        let inline_path = path_string(location);
         return shallow_inline_datatype(
             s,
             exporter,
@@ -1016,7 +1015,9 @@ fn datatype_with_inline_attr(
             prefix,
             generics,
         )
-        .map_err(|err| err.with_inline_trace(inline_named_datatype(types, dt), inline_path));
+        .map_err(|err| {
+            err.with_inline_trace(inline_named_datatype(types, dt), path_string(location))
+        });
     }
 
     datatype(
@@ -1314,9 +1315,9 @@ fn render_datatype(
                     generics: reference_generics,
                     ..ctx
                 };
-                let inline_path = path_string(location);
-                render_datatype(s, child_ctx, ty, location, mode)
-                    .map_err(|err| err.with_inline_trace(ctx.types.get(r), inline_path))?;
+                render_datatype(s, child_ctx, ty, location, mode).map_err(|err| {
+                    err.with_inline_trace(ctx.types.get(r), path_string(location))
+                })?;
             }
             Reference::Opaque(_) => reference_dt(
                 s,
@@ -1735,7 +1736,6 @@ fn inline_datatype(
                 && let Ok(ty) = named_reference_ty(types, r, location)
             {
                 let reference_generics = named_reference_generics(r)?;
-                let inline_path = path_string(location);
                 inline_datatype(
                     s,
                     exporter,
@@ -1748,7 +1748,7 @@ fn inline_datatype(
                     depth + 1,
                     reference_generics,
                 )
-                .map_err(|err| err.with_inline_trace(types.get(r), inline_path))?;
+                .map_err(|err| err.with_inline_trace(types.get(r), path_string(location)))?;
             } else {
                 reference_dt(s, exporter, format, types, r, location, prefix, generics)?;
             }
@@ -3791,13 +3791,10 @@ fn reference_dt(
             NamedReferenceType::Reference { .. } => {
                 reference_named_dt(s, exporter, types, r, location, generics)
             }
-            NamedReferenceType::Inline { dt, .. } => {
-                let inline_path = path_string(location);
-                inline_datatype(
-                    s, exporter, format, types, dt, location, None, prefix, 0, generics,
-                )
-                .map_err(|err| err.with_inline_trace(types.get(r), inline_path))
-            }
+            NamedReferenceType::Inline { dt, .. } => inline_datatype(
+                s, exporter, format, types, dt, location, None, prefix, 0, generics,
+            )
+            .map_err(|err| err.with_inline_trace(types.get(r), path_string(location))),
             NamedReferenceType::Recursive(cycle) => Err(Error::infinite_recursive_inline_type(
                 path_string(location),
                 format!("{r:?}"),
