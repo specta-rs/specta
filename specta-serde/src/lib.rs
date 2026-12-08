@@ -284,31 +284,11 @@ impl specta::Format for PhasesFormat {
         // reference that identifies it.
         let originals = types.iter_references().collect::<Vec<_>>();
 
-        // The split spreads from a declaration to everything that references
-        // it, so only the reverse edges are kept. Positions stand in for the
-        // references in that graph: an edge, a queue entry and a flag are then
-        // indices, so building it hashes a reference once per edge rather than
-        // cloning it into two maps and hashing it again for every dependent.
-        let mut index = HashMap::<&NamedReference, usize>::with_capacity(originals.len());
-        for (position, (key, _)) in originals.iter().enumerate() {
-            index.insert(key, position);
-        }
-
-        let mut dependents = vec![Vec::new(); originals.len()];
-        let mut deps = HashSet::new();
-        for (position, (_, original)) in originals.iter().enumerate() {
-            deps.clear();
-            if let Some(ty) = &original.ty {
-                collect_dependencies(ty, types, &mut deps)?;
-            }
-            for dep in &deps {
-                if let Some(&target) = index.get(dep) {
-                    dependents[target].push(position);
-                }
-            }
-        }
-
+        // A declaration splits when its own shapes differ by direction. The
+        // split then spreads to everything that references it, so the rest of
+        // this only runs for a graph that has at least one such declaration.
         let mut split = vec![false; originals.len()];
+        let mut splits_locally = false;
         for (position, (_, ndt)) in originals.iter().enumerate() {
             // An overridden type keeps its container attributes on the
             // declaration, so a per-phase container rename splits it even when
@@ -319,20 +299,47 @@ impl specta::Format for PhasesFormat {
                 .is_some_and(|ty| has_local_phase_difference(ty).unwrap_or(false));
             let (serialize_name, deserialize_name) = phase_container_names(ndt)?;
             split[position] = body_differs || serialize_name != deserialize_name;
+            splits_locally |= split[position];
         }
 
-        let mut queue = VecDeque::from_iter(
-            split
-                .iter()
-                .enumerate()
-                .filter(|(_, split)| **split)
-                .map(|(position, _)| position),
-        );
-        while let Some(position) = queue.pop_front() {
-            for &dependent in &dependents[position] {
-                if !split[dependent] {
-                    split[dependent] = true;
-                    queue.push_back(dependent);
+        if splits_locally {
+            // Only the reverse edges are kept. Positions stand in for the
+            // references in that graph: an edge, a queue entry and a flag are
+            // then indices, so building it hashes a reference once per edge
+            // rather than cloning it into two maps and hashing it again for
+            // every dependent.
+            let mut index = HashMap::<&NamedReference, usize>::with_capacity(originals.len());
+            for (position, (key, _)) in originals.iter().enumerate() {
+                index.insert(key, position);
+            }
+
+            let mut dependents = vec![Vec::new(); originals.len()];
+            let mut deps = HashSet::new();
+            for (position, (_, original)) in originals.iter().enumerate() {
+                deps.clear();
+                if let Some(ty) = &original.ty {
+                    collect_dependencies(ty, types, &mut deps)?;
+                }
+                for dep in &deps {
+                    if let Some(&target) = index.get(dep) {
+                        dependents[target].push(position);
+                    }
+                }
+            }
+
+            let mut queue = VecDeque::from_iter(
+                split
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, split)| **split)
+                    .map(|(position, _)| position),
+            );
+            while let Some(position) = queue.pop_front() {
+                for &dependent in &dependents[position] {
+                    if !split[dependent] {
+                        split[dependent] = true;
+                        queue.push_back(dependent);
+                    }
                 }
             }
         }
