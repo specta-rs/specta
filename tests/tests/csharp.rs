@@ -1380,6 +1380,9 @@ fn generated_csharp_compiles_when_dotnet_sdk_is_available() {
     let output = std::process::Command::new("dotnet")
         .args(["build", "--nologo", "--verbosity", "quiet"])
         .current_dir(&root)
+        // Without this MSBuild leaves worker nodes alive after the build, holding handles
+        // open on the generated `obj/` directory, which makes cleanup fail on Windows.
+        .env("MSBUILDDISABLENODEREUSE", "1")
         .output()
         .unwrap();
     assert!(
@@ -1388,7 +1391,9 @@ fn generated_csharp_compiles_when_dotnet_sdk_is_available() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    std::fs::remove_dir_all(root).unwrap();
+    // `dotnet build` can still be releasing its own handles as it returns, so cleanup is
+    // best effort. This is scratch space, not something the test asserts on.
+    let _ = std::fs::remove_dir_all(root);
 }
 
 fn workspace_scratch(name: &str) -> PathBuf {
