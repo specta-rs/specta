@@ -299,6 +299,68 @@ fn an_owned_changed_node_is_not_formatted_again() {
     );
 }
 
+/// Returning `Owned(dt.clone())` for every node is the common formatter
+/// pattern, and an owned clone equal to its input is unchanged. The traversal
+/// must keep borrowing such a node: treating it as changed clones every parent
+/// and rewrites a declaration body with an equal copy.
+/// https://github.com/specta-rs/specta/pull/645
+#[test]
+fn an_owned_equal_node_keeps_its_declaration_body() {
+    struct OwnedPassthrough {
+        bodies: RefCell<Vec<*const ()>>,
+    }
+
+    impl Format for OwnedPassthrough {
+        fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
+            Ok(Cow::Owned(types.clone()))
+        }
+
+        fn map_type<'a>(
+            &'a self,
+            types: &'a Types,
+            dt: &'a DataType,
+        ) -> Result<Cow<'a, DataType>, FormatError> {
+            // Record the body's heap-allocated fields. Formatting the mapped
+            // graph in place leaves a body it does not replace untouched, but
+            // replacing it with an equal clone allocates a new vector.
+            if types.is_declaration_body(dt)
+                && let DataType::Struct(data) = dt
+                && let specta::datatype::Fields::Named(fields) = &data.fields
+            {
+                self.bodies.borrow_mut().push(fields.fields.as_ptr().cast());
+            }
+            Ok(Cow::Owned(dt.clone()))
+        }
+    }
+
+    let formatter = OwnedPassthrough {
+        bodies: RefCell::default(),
+    };
+    let formatted = Types::default()
+        .register::<Leaves>()
+        .format(&formatter)
+        .expect("formatting succeeds");
+
+    let body = formatted
+        .iter_sorted()
+        .find(|ndt| ndt.name == "Leaves")
+        .and_then(|ndt| ndt.ty.as_ref())
+        .expect("Leaves is exported");
+    let DataType::Struct(data) = body else {
+        panic!("expected a struct, got {body:?}");
+    };
+    let specta::datatype::Fields::Named(fields) = &data.fields else {
+        panic!("expected named fields");
+    };
+    let bodies = formatter.bodies.into_inner();
+    assert_eq!(bodies.len(), 1, "the declaration body is formatted once");
+    assert_eq!(
+        fields.fields.as_ptr().cast::<()>(),
+        bodies[0],
+        "an unchanged declaration body must not be replaced with an equal copy"
+    );
+}
+
 /// Unwraps the inline reference a passthrough container such as Vec produces.
 fn inline_datatype(ty: &DataType) -> &DataType {
     if let DataType::Reference(specta::datatype::Reference::Named(reference)) = ty

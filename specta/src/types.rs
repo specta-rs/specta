@@ -1614,9 +1614,9 @@ fn format_datatype<'a>(
         }
         // The formatter left the node unchanged (borrowed the input, or returned
         // an equal clone), so descend into its children and rebuild only the
-        // parts that a child formatter rewrites.
-        Ok(Cow::Owned(node)) => Cow::Owned(node),
-        Ok(Cow::Borrowed(_)) => Cow::Borrowed(dt),
+        // parts that a child formatter rewrites. An equal clone is dropped
+        // rather than carried: keeping it would make every parent look changed.
+        Ok(Cow::Owned(_) | Cow::Borrowed(_)) => Cow::Borrowed(dt),
         // The path is only complete while the recursion is unwinding, so a
         // failure is annotated here rather than at the top of the walk.
         Err(err) => return Err(crate::format::with_context(path.join(), err)),
