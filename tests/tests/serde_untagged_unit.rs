@@ -10,7 +10,7 @@
 //! name as a string literal (e.g. `"A"`). Every assertion below is anchored to
 //! `serde_json::to_string` runtime evidence, not assumption.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::{Type, Types};
 use specta_serde::{Format, PhasesFormat};
 use specta_typescript::Typescript;
@@ -241,4 +241,65 @@ fn untagged_unit_enum_as_map_key_fails_export_like_serde_fails_at_runtime() {
         err.to_string().contains("Invalid map key"),
         "unexpected export error: {err}"
     );
+}
+
+/// A container-untagged newtype variant whose sole field is serde-skipped has
+/// no live payload, so serde writes `null` (the discriminant is never part of
+/// an untagged enum's wire shape). Before the fix the exporter rendered the
+/// variant as `never`, which made the union reject serde's own output.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(untagged)]
+enum UntaggedSkipSole {
+    V(#[serde(skip)] u8),
+    W(u8),
+}
+
+/// Same, but a declared-multi-field tuple reduced to zero live fields: serde
+/// keeps the sequence shape and writes `[]`, not `null`.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(untagged)]
+enum UntaggedSkipAll {
+    V(#[serde(skip)] u8, #[serde(skip)] u8),
+    W(u8),
+}
+
+#[test]
+fn container_untagged_all_skipped_payloads_serde_ground_truth() {
+    assert_eq!(
+        serde_json::to_string(&UntaggedSkipSole::V(1)).unwrap(),
+        "null"
+    );
+    assert_eq!(
+        serde_json::to_string(&UntaggedSkipAll::V(1, 2)).unwrap(),
+        "[]"
+    );
+
+    assert!(serde_json::from_str::<UntaggedSkipSole>("null").is_ok());
+    assert!(serde_json::from_str::<UntaggedSkipAll>("[]").is_ok());
+}
+
+#[test]
+fn container_untagged_all_skipped_payloads_export_empty_shapes() {
+    for format in [
+        &Format as &dyn specta::Format,
+        &PhasesFormat as &dyn specta::Format,
+    ] {
+        let sole = Typescript::default()
+            .export(&Types::default().register::<UntaggedSkipSole>(), format)
+            .expect("typescript export should succeed");
+        assert!(
+            sole.contains("null | number") && !sole.contains("never |"),
+            "a skipped sole field is serde's `null` payload, not `never`:\n{sole}"
+        );
+
+        let all = Typescript::default()
+            .export(&Types::default().register::<UntaggedSkipAll>(), format)
+            .expect("typescript export should succeed");
+        assert!(
+            all.contains("[] | number") && !all.contains("never |"),
+            "an all-skipped tuple keeps serde's `[]` payload, not `never`:\n{all}"
+        );
+    }
 }

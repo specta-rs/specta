@@ -3236,7 +3236,7 @@ fn rewrite_enum_repr_for_phase(
 
     let repr = EnumRepr::from_attrs(&e.attributes)?;
     if matches!(repr, EnumRepr::Untagged) {
-        rewrite_container_untagged_unit_variants(e)?;
+        rewrite_container_untagged_unit_variants(e, mode)?;
         // Mark like every other branch so idempotency across passes comes
         // from explicit tracking, never from shape reasoning (the unit
         // rewrite happens to be shape-idempotent, but that's exactly the
@@ -3516,35 +3516,52 @@ fn transform_untagged_variant(variant: &Variant) -> Result<Variant, Error> {
     Ok(clone_variant_with_unnamed_fields(variant, vec![payload]))
 }
 
-/// Serde serializes a unit variant of a container-level `#[serde(untagged)]`
-/// enum as `null` -- no discriminant is ever written for untagged enums --
-/// but the exporter's serde-agnostic default for a `Fields::Unit` variant is
-/// the variant's name as a string literal (e.g. `"A"`). Rewrite unit variants
-/// into the same `null`-rendering shape [`transform_untagged_variant`]
-/// already produces for skip-all-fields variants.
+/// Serde writes no discriminant for a container-level `#[serde(untagged)]`
+/// enum, so a variant with no live payload serializes as its empty payload
+/// rather than its name: a unit variant and a newtype variant whose sole field
+/// is serde-skipped both become `null`, while a declared-multi-field tuple
+/// reduced to zero live fields stays `[]`. The exporter's serde-agnostic
+/// defaults would render the first two as the name string and the last as
+/// `never`, so rewrite all of them through [`transform_untagged_variant`],
+/// whose [`variant_payload_field`] already distinguishes the `null` and `[]`
+/// shapes by declared arity.
 ///
-/// Only `Fields::Unit` variants are touched. [`transform_untagged_variant`]
-/// (by way of [`variant_payload_field`]) is *not* shape-preserving for a
-/// zero-arg tuple variant (`Variant()`): serde serializes that as `[]`, but
-/// `variant_payload_field` maps it to the same empty-tuple shape as a unit
-/// variant, which would wrongly turn `[]` into `null`. Struct, newtype, and
-/// tuple variants (including zero-arg ones) already match serde's untagged
-/// wire shape under the exporter's defaults, so they're left untouched here.
+/// A zero-arg tuple variant (`Variant()`) is left alone: it already renders
+/// `[]`, and [`transform_untagged_variant`] would turn it into `null`.
+/// Struct variants are left alone too, even when every field is skipped:
+/// serde still writes `{}`. A field hidden only from Specta keeps the
+/// variant untouched because serde transports its value.
 ///
 /// A second pass (e.g. `PhasesFormat`'s cross-reference resolution pass)
 /// never reaches this rewrite again: the caller sets
 /// `specta_serde:enum_repr_rewritten` after applying it. (It also happens to be
-/// shape-idempotent - a transformed unit variant becomes `Fields::Unnamed`,
-/// which no longer matches `Fields::Unit` - but the marker is the invariant
-/// idempotency relies on.)
-fn rewrite_container_untagged_unit_variants(e: &mut Enum) -> Result<(), Error> {
+/// shape-idempotent - a transformed variant becomes `Fields::Unnamed` holding
+/// a payload datatype, which no longer matches the empty checks - but the
+/// marker is the invariant idempotency relies on.)
+fn rewrite_container_untagged_unit_variants(e: &mut Enum, mode: PhaseRewrite) -> Result<(), Error> {
     for (_, variant) in &mut e.variants {
-        if matches!(variant.fields, Fields::Unit) {
+        if untagged_variant_payload_is_empty(variant, mode)? {
             *variant = transform_untagged_variant(variant)?;
         }
     }
 
     Ok(())
+}
+
+/// Whether `variant` carries no live payload on serde's wire in `mode`.
+fn untagged_variant_payload_is_empty(variant: &Variant, mode: PhaseRewrite) -> Result<bool, Error> {
+    match &variant.fields {
+        Fields::Unit => Ok(true),
+        Fields::Unnamed(unnamed) if !unnamed.fields.is_empty() => {
+            for field in &unnamed.fields {
+                if field.ty.is_some() || !should_skip_field_for_mode(field, mode)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Fields::Unnamed(_) | Fields::Named(_) => Ok(false),
+    }
 }
 
 fn filter_enum_variants_for_phase(e: &mut Enum, mode: PhaseRewrite) -> Result<(), Error> {
