@@ -218,6 +218,7 @@ impl Exporter {
                 });
             }
             let runtime = render_runtime(&exporter, runtime?);
+            out.reserve(runtime.len() + 2);
 
             // Framework runtime
             if !runtime.is_empty() {
@@ -278,6 +279,7 @@ impl Exporter {
                     });
                 }
                 let runtime = render_runtime(&exporter, runtime?);
+                result.reserve(runtime.len() + 2);
 
                 if !runtime.is_empty() {
                     result.push('\n');
@@ -523,21 +525,25 @@ fn reference_module_path(types: &Types, r: &NamedReference) -> Result<Option<Str
     }
 }
 
-fn render_runtime(exporter: &Exporter, framework_runtime: Cow<'static, str>) -> String {
-    let mut runtime = String::new();
-
-    if !framework_runtime.is_empty() {
-        runtime.push_str(&framework_runtime);
+/// Joins the framework runtime and the raw snippets.
+///
+/// A framework runtime is usually most of the file, so it is handed back as is
+/// when there are no raw snippets to append, rather than copied.
+fn render_runtime(exporter: &Exporter, framework_runtime: Cow<'static, str>) -> Cow<'static, str> {
+    let mut raw = exporter.raw.iter().filter(|raw| !raw.is_empty()).peekable();
+    if raw.peek().is_none() {
+        return framework_runtime;
     }
 
-    for raw in exporter.raw.iter().filter(|raw| !raw.is_empty()) {
+    let mut runtime = framework_runtime.into_owned();
+    for raw in raw {
         if !runtime.is_empty() {
             runtime.push('\n');
         }
         runtime.push_str(raw);
     }
 
-    runtime
+    Cow::Owned(runtime)
 }
 
 /// Apply `format` to `dt`, descending into its children only where the format
