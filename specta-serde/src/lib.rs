@@ -286,25 +286,33 @@ impl specta::Format for PhasesFormat {
         // A declaration does not carry its identity, so pair each one with the
         // reference that identifies it.
         let originals = types.iter_references().collect::<Vec<_>>();
-        let mut dependencies = HashMap::<NamedReference, HashSet<NamedReference>>::new();
-        let mut reverse_dependencies = HashMap::<NamedReference, HashSet<NamedReference>>::new();
 
-        for (key, original) in &originals {
-            let mut deps = HashSet::new();
+        // The split spreads from a declaration to everything that references
+        // it, so only the reverse edges are kept. Positions stand in for the
+        // references in that graph: an edge, a queue entry and a flag are then
+        // indices, so building it hashes a reference once per edge rather than
+        // cloning it into two maps and hashing it again for every dependent.
+        let mut index = HashMap::<&NamedReference, usize>::with_capacity(originals.len());
+        for (position, (key, _)) in originals.iter().enumerate() {
+            index.insert(key, position);
+        }
+
+        let mut dependents = vec![Vec::new(); originals.len()];
+        let mut deps = HashSet::new();
+        for (position, (_, original)) in originals.iter().enumerate() {
+            deps.clear();
             if let Some(ty) = &original.ty {
                 collect_dependencies(ty, types, &mut deps)?;
             }
             for dep in &deps {
-                reverse_dependencies
-                    .entry(dep.clone())
-                    .or_default()
-                    .insert(key.clone());
+                if let Some(&target) = index.get(dep) {
+                    dependents[target].push(position);
+                }
             }
-            dependencies.insert(key.clone(), deps);
         }
 
-        let mut split_types = HashSet::new();
-        for (key, ndt) in &originals {
+        let mut split = vec![false; originals.len()];
+        for (position, (_, ndt)) in originals.iter().enumerate() {
             // An overridden type keeps its container attributes on the
             // declaration, so a per-phase container rename splits it even when
             // the replacement body is phase-symmetric.
@@ -313,28 +321,38 @@ impl specta::Format for PhasesFormat {
                 .as_ref()
                 .is_some_and(|ty| has_local_phase_difference(ty).unwrap_or(false));
             let (serialize_name, deserialize_name) = phase_container_names(ndt)?;
-            if body_differs || serialize_name != deserialize_name {
-                split_types.insert(key.clone());
-            }
+            split[position] = body_differs || serialize_name != deserialize_name;
         }
 
-        let mut queue = VecDeque::from_iter(split_types.iter().cloned());
-        while let Some(key) = queue.pop_front() {
-            if let Some(dependents) = reverse_dependencies.get(&key) {
-                for dependent in dependents {
-                    if split_types.insert(dependent.clone()) {
-                        queue.push_back(dependent.clone());
-                    }
+        let mut queue = VecDeque::from_iter(
+            split
+                .iter()
+                .enumerate()
+                .filter(|(_, split)| **split)
+                .map(|(position, _)| position),
+        );
+        while let Some(position) = queue.pop_front() {
+            for &dependent in &dependents[position] {
+                if !split[dependent] {
+                    split[dependent] = true;
+                    queue.push_back(dependent);
                 }
             }
         }
+
+        let split_types = originals
+            .iter()
+            .zip(&split)
+            .filter(|(_, split)| **split)
+            .map(|((key, _), _)| key.clone())
+            .collect::<HashSet<_>>();
 
         let mut out = types.clone();
         let mut generated = HashMap::<NamedReference, SplitGeneratedTypes>::new();
         let mut registered = HashMap::<NamedReference, SplitHandles>::new();
 
-        for (key, original) in &originals {
-            if split_types.contains(key) {
+        for (position, (key, original)) in originals.iter().enumerate() {
+            if split[position] {
                 let serialize_ndt = build_from_original(original, PhaseRewrite::Serialize)?;
 
                 let deserialize_ndt = build_from_original(original, PhaseRewrite::Deserialize)?;
@@ -449,8 +467,8 @@ impl specta::Format for PhasesFormat {
             }
         }
 
-        for (key, _) in &originals {
-            if split_types.contains(key) {
+        for (position, (key, _)) in originals.iter().enumerate() {
+            if split[position] {
                 continue;
             }
             let Some(ndt) = out.get_mut(key) else {
