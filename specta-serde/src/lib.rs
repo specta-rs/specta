@@ -1525,6 +1525,8 @@ fn lower_flattened_struct_inner(
                 // unconditionally into the intersection - see
                 // `flatten_intersection_with_optionals` for why.
                 let (ty, was_nullable) = strip_nullable(ty);
+                let optional_payload =
+                    was_nullable || flattened_payload_is_optional(&ty, original_types, mode)?;
                 let mut ty = flattened_payload_datatype_inner(
                     ty,
                     mode,
@@ -1538,7 +1540,7 @@ fn lower_flattened_struct_inner(
                 if field
                     .attributes
                     .contains_key("specta_serde:conditional_omission")
-                    || was_nullable
+                    || optional_payload
                 {
                     optional.push(ty);
                 } else {
@@ -1931,6 +1933,117 @@ fn strip_nullable(mut ty: DataType) -> (DataType, bool) {
         ty = *inner;
     }
     (ty, was_nullable)
+}
+
+/// The payload a newtype or `#[serde(transparent)]` struct delegates its
+/// serialization to, when it has exactly one live field.
+///
+/// serde's `FlatMapSerializer` forwards through both shapes, so they are
+/// invisible when a value is flattened.
+fn transparent_struct_payload(
+    strct: &Struct,
+    mode: PhaseRewrite,
+) -> Result<Option<&DataType>, Error> {
+    let transparent = SerdeContainerAttrs::from_attributes(&strct.attributes)?
+        .is_some_and(|attrs| attrs.transparent);
+    let newtype = matches!(&strct.fields, Fields::Unnamed(unnamed) if unnamed.fields.len() == 1);
+    if !transparent && !newtype {
+        return Ok(None);
+    }
+
+    let mut live = Vec::new();
+    match &strct.fields {
+        Fields::Unit => {}
+        Fields::Unnamed(unnamed) => {
+            for field in &unnamed.fields {
+                if should_skip_field_for_mode(field, mode)? {
+                    continue;
+                }
+                let Some(ty) = &field.ty else {
+                    return Ok(None);
+                };
+                live.push(ty);
+            }
+        }
+        Fields::Named(named) => {
+            for (_, field) in &named.fields {
+                if should_skip_field_for_mode(field, mode)? {
+                    continue;
+                }
+                let Some(ty) = &field.ty else {
+                    return Ok(None);
+                };
+                live.push(ty);
+            }
+        }
+    }
+
+    Ok(match live.as_slice() {
+        [ty] => Some(*ty),
+        _ => None,
+    })
+}
+
+/// Whether a flattened payload can contribute nothing to the surrounding
+/// object: an `Option` visible at the top of the value after delegating
+/// through newtype and `#[serde(transparent)]` wrappers.
+///
+/// Only a top-level [`DataType::Nullable`] is visible directly, but serde's
+/// `FlatMapSerializer` also forwards through those wrappers. A field like
+/// `Wrapper(Option<T>)` therefore behaves exactly like `Option<T>` when
+/// flattened (`None` adds no fields), and treating it as mandatory would reject
+/// serde's own `None` output.
+fn flattened_payload_is_optional(
+    ty: &DataType,
+    types: &Types,
+    mode: PhaseRewrite,
+) -> Result<bool, Error> {
+    fn inner(
+        ty: &DataType,
+        types: &Types,
+        mode: PhaseRewrite,
+        seen: &mut HashSet<Reference>,
+    ) -> Result<bool, Error> {
+        match ty {
+            DataType::Nullable(_) => Ok(true),
+            DataType::Struct(strct) => match transparent_struct_payload(strct, mode)? {
+                Some(payload) => inner(payload, types, mode, seen),
+                None => Ok(false),
+            },
+            DataType::Reference(Reference::Named(reference)) => {
+                let key = Reference::Named(reference.clone());
+                if !seen.insert(key.clone()) {
+                    return Ok(false);
+                }
+
+                let body = match &reference.inner {
+                    NamedReferenceType::Inline { dt, .. } => Some((**dt).clone()),
+                    NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => {
+                        types.get(reference).and_then(|ndt| ndt.ty.clone())
+                    }
+                };
+                let result = match body {
+                    Some(mut body) => {
+                        substitute_generics(&mut body, named_reference_generics(reference));
+                        inner(&body, types, mode, seen)
+                    }
+                    None => Ok(false),
+                };
+                seen.remove(&key);
+                result
+            }
+            DataType::Enum(_)
+            | DataType::Intersection(_)
+            | DataType::Tuple(_)
+            | DataType::Map(_)
+            | DataType::List(_)
+            | DataType::Primitive(_)
+            | DataType::Generic(_)
+            | DataType::Reference(Reference::Opaque(_)) => Ok(false),
+        }
+    }
+
+    inner(ty, types, mode, &mut HashSet::new())
 }
 
 /// Builds the `DataType` for a flattened intersection where some parts can be
@@ -3982,6 +4095,8 @@ fn transform_internal_variant(
                             // union branch rather than an unconditional
                             // intersection part.
                             let (ty, was_nullable) = strip_nullable(ty);
+                            let optional_payload = was_nullable
+                                || flattened_payload_is_optional(&ty, original_types, mode)?;
                             let ty = flattened_payload_datatype(
                                 ty,
                                 mode,
@@ -3991,7 +4106,7 @@ fn transform_internal_variant(
                             if field
                                 .attributes
                                 .contains_key("specta_serde:conditional_omission")
-                                || was_nullable
+                                || optional_payload
                             {
                                 optional_parts.push(ty);
                             } else {

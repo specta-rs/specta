@@ -2385,3 +2385,126 @@ fn flat_opt_phases_format_does_not_split() {
         "expected:\n{expected}\n\ngot:\n{rendered}"
     );
 }
+
+// --- A newtype or `#[serde(transparent)]` wrapper around `Option<T>` behaves
+// exactly like a bare `Option<T>` under `#[serde(flatten)]`: serde's
+// `FlatMapSerializer` forwards through the wrapper, so `None` contributes
+// nothing. Only a top-level `Nullable` used to be recognised, so these fields
+// were intersected as mandatory and the exported type rejected serde's own
+// `None` output (`{"a":1}`).
+
+#[derive(Debug, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct OptionWrapper(Option<Inner1>);
+
+#[derive(Debug, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct TransparentOptionWrapper {
+    inner: Option<Inner1>,
+}
+
+#[derive(Debug, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct FlatWrappedOption {
+    a: i32,
+    #[serde(flatten)]
+    wrapped: OptionWrapper,
+}
+
+#[derive(Debug, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct FlatTransparentOption {
+    a: i32,
+    #[serde(flatten)]
+    wrapped: TransparentOptionWrapper,
+}
+
+#[derive(Debug, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalWrappedOption {
+    A {
+        #[serde(flatten)]
+        wrapped: OptionWrapper,
+    },
+}
+
+#[test]
+fn wrapped_flat_option_serde_evidence() {
+    assert_eq!(
+        serde_json::to_string(&FlatWrappedOption {
+            a: 1,
+            wrapped: OptionWrapper(None),
+        })
+        .unwrap(),
+        r#"{"a":1}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&FlatWrappedOption {
+            a: 1,
+            wrapped: OptionWrapper(Some(Inner1 { x: 2 })),
+        })
+        .unwrap(),
+        r#"{"a":1,"x":2}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&FlatTransparentOption {
+            a: 1,
+            wrapped: TransparentOptionWrapper { inner: None },
+        })
+        .unwrap(),
+        r#"{"a":1}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&InternalWrappedOption::A {
+            wrapped: OptionWrapper(None),
+        })
+        .unwrap(),
+        r#"{"t":"A"}"#
+    );
+
+    assert!(
+        serde_json::from_str::<FlatWrappedOption>(r#"{"a":1}"#)
+            .unwrap()
+            .wrapped
+            .0
+            .is_none()
+    );
+}
+
+#[test]
+fn wrapped_flat_option_exports_the_absent_branch() {
+    let wrapped = Typescript::default()
+        .export(
+            &Types::default().register::<FlatWrappedOption>(),
+            specta_serde::Format,
+        )
+        .expect("typescript export should succeed");
+    assert!(
+        wrapped.contains("} & OptionWrapper | {\n\ta: number,\n}"),
+        "the absent wrapper branch must be exported:\n{wrapped}"
+    );
+
+    let transparent = Typescript::default()
+        .export(
+            &Types::default().register::<FlatTransparentOption>(),
+            specta_serde::Format,
+        )
+        .expect("typescript export should succeed");
+    assert!(
+        transparent.contains("} & TransparentOptionWrapper | {\n\ta: number,\n}"),
+        "the absent transparent-wrapper branch must be exported:\n{transparent}"
+    );
+
+    let internal = Typescript::default()
+        .export(
+            &Types::default().register::<InternalWrappedOption>(),
+            specta_serde::Format,
+        )
+        .expect("typescript export should succeed");
+    assert!(
+        internal.contains("} & OptionWrapper | {\n\tt: \"A\",\n}"),
+        "the tag must also be exported in the absent branch:\n{internal}"
+    );
+}
