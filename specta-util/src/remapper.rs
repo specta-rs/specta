@@ -147,8 +147,7 @@ impl Remapper {
 
     /// Applies the remap operation to a datatype, returning the remapped datatype.
     pub fn remap_dt(&self, mut dt: DataType) -> DataType {
-        let active_rules = vec![false; self.rules.len()];
-        self.remap_internal(&mut dt, &active_rules);
+        self.remap_in_place(&mut dt);
         dt
     }
 
@@ -156,23 +155,26 @@ impl Remapper {
     pub fn remap_types(&self, types: Types) -> Types {
         types
             .map_roots(|mut dt| {
-                let active_rules = vec![false; self.rules.len()];
-                self.remap_internal(&mut dt, &active_rules);
+                self.remap_in_place(&mut dt);
                 dt
             })
             .map(|mut ndt| {
-                ndt.generics.to_mut().iter_mut().for_each(|generic| {
-                    if let Some(dt) = &mut generic.default {
-                        let active_rules = vec![false; self.rules.len()];
-                        self.remap_internal(dt, &active_rules);
-                    }
-                });
+                ndt.generics
+                    .to_mut()
+                    .iter_mut()
+                    .filter_map(|generic| generic.default.as_mut())
+                    .for_each(|dt| self.remap_in_place(dt));
                 if let Some(dt) = &mut ndt.ty {
-                    let active_rules = vec![false; self.rules.len()];
-                    self.remap_internal(dt, &active_rules);
+                    self.remap_in_place(dt);
                 }
                 ndt
             })
+    }
+
+    /// Remaps `dt` in place with a fresh rule-activation state.
+    fn remap_in_place(&self, dt: &mut DataType) {
+        let active_rules = vec![false; self.rules.len()];
+        self.remap_internal(dt, &active_rules);
     }
 
     fn remap_internal(&self, dt: &mut DataType, active_rules: &[bool]) {
