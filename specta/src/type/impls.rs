@@ -1,10 +1,60 @@
-use std::marker::PhantomData;
+use std::{any::type_name, marker::PhantomData};
 
 use crate::{
     Type, Types,
     datatype::{self, DataType, List},
     r#type::macros::*,
 };
+
+/// A type argument of a built-in implementation: its `type_name` and
+/// `definition`, which is what [`Types::define`] resolves.
+type Arg = (&'static str, fn(&mut Types) -> DataType);
+
+// The generic implementations below hand their type arguments to these
+// non-generic helpers, so each instantiation (one per element type a crate
+// uses, like every `Vec<MyType>`) compiles one call instead of the datatype
+// construction, its cleanup path and a `Types::define::<T>` of its own. The
+// `type_name` and `definition` are separate parameters rather than an `Arg`
+// because a tuple argument is passed through memory, which costs each caller
+// more than the call it replaces.
+
+/// A list of the element. A fixed `length` is dropped while a declaration
+/// with const parameters is being built: see `Types::has_const_params`.
+fn list(
+    types: &mut Types,
+    name: &'static str,
+    f: fn(&mut Types) -> DataType,
+    unique: bool,
+    length: Option<usize>,
+) -> DataType {
+    let mut list = List::new(types.define_with(name, f));
+    list.unique = unique;
+    if !types.has_const_params {
+        list.length = length;
+    }
+    DataType::List(list)
+}
+
+fn map(
+    types: &mut Types,
+    key: &'static str,
+    key_f: fn(&mut Types) -> DataType,
+    value: &'static str,
+    value_f: fn(&mut Types) -> DataType,
+) -> DataType {
+    let key = types.define_with(key, key_f);
+    let value = types.define_with(value, value_f);
+    DataType::Map(datatype::Map::new(key, value))
+}
+
+fn tuple(types: &mut Types, elements: &[Arg]) -> DataType {
+    DataType::Tuple(datatype::Tuple {
+        elements: elements
+            .iter()
+            .map(|&(name, f)| types.define_with(name, f))
+            .collect(),
+    })
+}
 
 impl_primitives!(
     i8 i16 i32 i64 i128 isize
@@ -37,9 +87,7 @@ impl_tuple!(T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13);
 pub(crate) struct PrimitiveSet<T>(PhantomData<T>);
 impl<T: Type> Type for PrimitiveSet<T> {
     fn definition(types: &mut Types) -> DataType {
-        let mut l = List::new(types.define::<T>());
-        l.unique = true;
-        DataType::List(l)
+        list(types, type_name::<T>(), T::definition, true, None)
     }
 }
 
@@ -47,10 +95,13 @@ impl<T: Type> Type for PrimitiveSet<T> {
 pub(crate) struct PrimitiveMap<K, V>(PhantomData<K>, PhantomData<V>);
 impl<K: Type, V: Type> Type for PrimitiveMap<K, V> {
     fn definition(types: &mut Types) -> DataType {
-        DataType::Map(crate::datatype::Map::new(
-            types.define::<K>(),
-            types.define::<V>(),
-        ))
+        map(
+            types,
+            type_name::<K>(),
+            K::definition,
+            type_name::<V>(),
+            V::definition,
+        )
     }
 }
 
@@ -284,34 +335,31 @@ impl_ndt!(
 
 impl<T: Type + ?Sized> Type for &T {
     fn definition(types: &mut Types) -> DataType {
-        types.define::<T>()
+        types.define_with(type_name::<T>(), T::definition)
     }
 }
 
 impl<T: Type> Type for [T] {
     fn definition(types: &mut Types) -> DataType {
-        let mut l = List::new(types.define::<T>());
-        l.unique = false;
-        DataType::List(l)
+        list(types, type_name::<T>(), T::definition, false, None)
     }
 }
 
 impl<const N: usize, T: Type> Type for [T; N] {
     fn definition(types: &mut Types) -> DataType {
-        let mut l = List::new(types.define::<T>());
-
-        // Refer to the documentation for `Types::has_const_params` to understand this.
-        // If you wanna force this use `specta_utils::FixedArray<N, T>` instead.
-        if !types.has_const_params {
-            l.length = Some(N);
-        }
-
-        DataType::List(l)
+        // Refer to the documentation for `Types::has_const_params` to understand
+        // why `list` can drop the length. If you wanna force it use
+        // `specta_utils::FixedArray<N, T>` instead.
+        list(types, type_name::<T>(), T::definition, false, Some(N))
     }
 }
 
 impl<T: Type> Type for Option<T> {
     fn definition(types: &mut Types) -> DataType {
-        DataType::Nullable(Box::new(types.define::<T>()))
+        nullable(types, type_name::<T>(), T::definition)
     }
+}
+
+fn nullable(types: &mut Types, name: &'static str, f: fn(&mut Types) -> DataType) -> DataType {
+    DataType::Nullable(Box::new(types.define_with(name, f)))
 }

@@ -508,6 +508,19 @@ pub enum InstantiationParam {
     Skipped,
 }
 
+/// The constants of one built-in `impl_ndt!` implementation, passed to
+/// [`Types::define_builtin`].
+pub(crate) struct BuiltinDeclaration {
+    /// The diagnostic label of the declaration's identity.
+    pub(crate) label: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) module_path: &'static str,
+    pub(crate) generics: &'static [GenericDefinition],
+    pub(crate) has_const_param: bool,
+    pub(crate) inline: bool,
+    pub(crate) passthrough: bool,
+}
+
 /// Writes the declaration-level [`Attributes`] of a named datatype.
 ///
 /// Generated code passes a `fn` item, so a declaration records attributes of
@@ -559,13 +572,19 @@ impl Types {
     /// This consumes and returns `self`, making it convenient to chain multiple
     /// registrations.
     pub fn register<T: Type + ?Sized>(mut self) -> Self {
-        self.register_mut::<T>();
+        self.register_with(T::definition);
         self
     }
 
     /// Registers `T` and its named dependencies with the collection in-place.
     pub fn register_mut<T: Type + ?Sized>(&mut self) -> &mut Self {
-        let root = T::definition(self);
+        self.register_with(T::definition)
+    }
+
+    /// The non-generic body of [`Types::register`] and [`Types::register_mut`],
+    /// so each registered type only compiles a call with its `definition`.
+    fn register_with(&mut self, definition: fn(&mut Types) -> DataType) -> &mut Self {
+        let root = definition(self);
         self.roots.push(root);
         self
     }
@@ -625,7 +644,11 @@ impl Types {
     /// Keeping it out of the generic method means a crate with many
     /// instantiations compiles this logic once instead of once per `T`: each
     /// `define::<T>` call site is only `type_name` plus one indirect call.
-    fn define_with(&mut self, name: &'static str, f: fn(&mut Types) -> DataType) -> DataType {
+    pub(crate) fn define_with(
+        &mut self,
+        name: &'static str,
+        f: fn(&mut Types) -> DataType,
+    ) -> DataType {
         if let Some(generic) = self.take_substitution(name) {
             return DataType::Generic(generic);
         }
@@ -848,6 +871,43 @@ impl Types {
             has_const_param,
             inline,
             passthrough,
+            location,
+            build_ty,
+            build_reference_ty,
+        )
+    }
+
+    /// [`Types::define_instantiation_params`] for a built-in `impl_ndt!`
+    /// implementation.
+    ///
+    /// Every argument that does not depend on the concrete type arguments is in
+    /// `declaration`, which the macro keeps in a `static`. Each monomorphised
+    /// `definition` (one per element type a crate uses, like every
+    /// `Vec<MyType>`) then passes one reference instead of eleven arguments.
+    #[track_caller]
+    pub(crate) fn define_builtin(
+        &mut self,
+        marker: TypeId,
+        declaration: &'static BuiltinDeclaration,
+        params: &[InstantiationParam],
+        instantiation_generic_identities: &[&'static str],
+        build_ty: fn(&mut Types) -> DataType,
+        build_reference_ty: fn(&mut Types) -> DataType,
+    ) -> DataType {
+        let location = Location::caller().to_owned();
+        self.instantiate_params(
+            NamedId::declaration(marker, declaration.label, None),
+            declaration.name,
+            declaration.module_path,
+            Cow::Borrowed(declaration.generics),
+            "",
+            None,
+            None,
+            params,
+            instantiation_generic_identities,
+            declaration.has_const_param,
+            declaration.inline,
+            declaration.passthrough,
             location,
             build_ty,
             build_reference_ty,

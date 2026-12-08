@@ -12,10 +12,11 @@ macro_rules! _impl_tuple {
     ( impl $($i:ident),* ) => {
         #[allow(non_snake_case)]
         impl<$($i: Type),*> Type for ($($i,)*) {
-            fn definition(_types: &mut Types) -> DataType {
-                DataType::Tuple(datatype::Tuple {
-                    elements: vec![$(_types.define::<$i>()),*],
-                })
+            fn definition(types: &mut Types) -> DataType {
+                $crate::r#type::impls::tuple(
+                    types,
+                    &[$((::std::any::type_name::<$i>(), <$i as Type>::definition)),*],
+                )
             }
         }
     };
@@ -344,44 +345,40 @@ macro_rules! _impl_ndt {
         #[allow(dead_code, non_camel_case_types)]
         struct __SpectaMarker;
 
-        // Shared by every monomorphisation of this `definition`: a static inside
-        // a generic function is one item, so a `&'static [GenericDefinition]`
-        // costs the instantiation two loads instead of an array, a `Cow` and
-        // their drop glue.
-        static __SPECTA_GENERICS: &[$crate::datatype::GenericDefinition] = &[
-            $(
-                $crate::datatype::GenericDefinition::new(
-                    ::std::borrow::Cow::Borrowed(stringify!($generic)),
-                    None,
-                ),
-            )*
-        ];
+        // Everything that does not depend on the concrete arguments, shared by
+        // every monomorphisation of this `definition`: a static inside a generic
+        // function is one item. Each instantiation passes a reference to it
+        // instead of the eleven arguments it holds.
+        static __SPECTA_DECLARATION: $crate::types::BuiltinDeclaration =
+            $crate::types::BuiltinDeclaration {
+                label: $sentinel,
+                name: impl_ndt!(@type_name $($type_name)*),
+                module_path: $module_path,
+                generics: &[
+                    $(
+                        $crate::datatype::GenericDefinition::new(
+                            ::std::borrow::Cow::Borrowed(stringify!($generic)),
+                            None,
+                        ),
+                    )*
+                ],
+                has_const_param: $has_const_param,
+                inline: $inline,
+                passthrough: $container,
+            };
 
         let (__specta_build_ty, __specta_build_reference_ty) =
             impl_ndt!(@builders $inline, $container [$($generic),*] $as_ty);
 
         // Everything except the concrete `define` calls is shared by every
-        // instantiation, so it lives in `Types::define_instantiation_params`
-        // instead of being monomorphised once per concrete argument. The
-        // parameter table is `&'static` data plus one `fn` pointer per
-        // parameter, so a `Vec<X>` instantiation builds an array of words
-        // instead of a `(Generic, DataType)` array, a `Cow` and an
-        // `Option<Deprecated>` and the drop glue of all three.
-        $types.define_instantiation_params(
+        // instantiation, so it lives in `Types::define_builtin` instead of being
+        // monomorphised once per concrete argument. The parameter table is one
+        // `fn` pointer and two strings per parameter.
+        $types.define_builtin(
             ::core::any::TypeId::of::<__SpectaMarker>(),
-            $sentinel,
-            None,
-            impl_ndt!(@type_name $($type_name)*),
-            $module_path,
-            __SPECTA_GENERICS,
-            "",
-            ::core::option::Option::None,
-            ::core::option::Option::None,
+            &__SPECTA_DECLARATION,
             impl_ndt!(@params $typed_generics, $inline [$($generic),*]),
             &[$(::std::any::type_name::<$generic>()),*],
-            $has_const_param,
-            $inline,
-            $container,
             __specta_build_ty,
             __specta_build_reference_ty,
         )
