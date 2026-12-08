@@ -2114,6 +2114,11 @@ fn flattened_payload_is_optional(
     inner(ty, types, mode, &mut HashSet::new())
 }
 
+/// How many optional flattened parts may be expanded into explicit subset
+/// branches. Four parts already need sixteen branches and the count doubles
+/// from there, so past this point the factored form below is used instead.
+const MAX_EXPANDED_OPTIONAL_PARTS: usize = 4;
+
 /// Builds the `DataType` for a flattened intersection where some parts can be
 /// absent because they are `Option<T>` or use `skip_serializing_if`.
 ///
@@ -2130,11 +2135,15 @@ fn flattened_payload_is_optional(
 /// degrades to the plain intersection that existed before this function was
 /// introduced.
 ///
-/// We deliberately build the union as the *outermost* type (`(Base & Inner) |
-/// Base` rather than `Base & (Inner | {})`): TypeScript's `&` binds tighter
-/// than `|`, so an intersection nested inside a union never needs parens,
-/// whereas `specta-typescript`'s `RenderMode::Normal` intersection renderer
-/// joins parts with `" & "` without wrapping union members in parens.
+/// The union stays the *outermost* type (`(Base & Inner) | Base`):
+/// TypeScript's `&` binds tighter than `|`, so an intersection nested inside
+/// a union never needs parens. The factored form below is the mirror image,
+/// and relies on the TypeScript exporter parenthesising a union operand inside
+/// an intersection.
+///
+/// Past [`MAX_EXPANDED_OPTIONAL_PARTS`] the subset expansion is replaced by
+/// [`flatten_intersection_factored`], which describes the same set in output
+/// that grows linearly rather than with `2^n`.
 ///
 /// The branch without an optional part leans on TypeScript's structural
 /// typing when *deserializing*: a value carrying only a strict subset of a
@@ -2151,8 +2160,12 @@ fn flatten_intersection_with_optionals(
         return DataType::Intersection(mandatory);
     }
 
+    if optional.len() > MAX_EXPANDED_OPTIONAL_PARTS {
+        return flatten_intersection_factored(mandatory, optional);
+    }
+
     let branch_count = 1usize << optional.len();
-    let mut variants = Vec::with_capacity(branch_count);
+    let mut branches = Vec::with_capacity(branch_count);
     for mask in (0..branch_count).rev() {
         let mut parts = mandatory.clone();
         for (idx, part) in optional.iter().enumerate() {
@@ -2161,19 +2174,85 @@ fn flatten_intersection_with_optionals(
             }
         }
 
-        let branch_ty = match parts.len() {
-            0 => Struct::named().build(),
-            1 => parts.remove(0),
-            _ => DataType::Intersection(parts),
-        };
-        variants.push((
-            Cow::Borrowed(""),
-            Variant::unnamed().field(Field::new(branch_ty)).build(),
-        ));
+        branches.push(collapse_intersection(parts));
     }
 
+    optional_flatten_union(branches)
+}
+
+/// The same set of shapes as the subset expansion, written as a product.
+///
+/// `(Base & T1 | Base) & (Base & T2 | Base) & ...` distributes to exactly the
+/// branches above, in `n` factors instead of `2^n`. The absent branch has to
+/// be the mandatory part itself: an empty struct renders as
+/// `Record<string, never>`, which forbids *every* key, so
+/// `Base & (T1 | {})` would drop the branch where `T1` is absent.
+///
+/// Each factor keeps the "present" branch a complete object (mandatory plus
+/// the part) so that exporters which annotate a present/absent union - see
+/// `specta_serde:optional_flatten_union` - still see one key set per branch
+/// and can mark the absent part's keys as forbidden.
+///
+/// With no mandatory part there is nothing to reuse as the absent branch, and
+/// the data model has no top object type to stand in for one. The empty
+/// struct then only covers the all-absent case, so a value carrying exactly
+/// one part would fall outside the product; those values are listed
+/// explicitly alongside it.
+fn flatten_intersection_factored(mandatory: Vec<DataType>, optional: Vec<DataType>) -> DataType {
+    let absent = if mandatory.is_empty() {
+        Struct::named().build()
+    } else {
+        collapse_intersection(mandatory.clone())
+    };
+
+    let factors = optional
+        .iter()
+        .map(|part| {
+            let present = if mandatory.is_empty() {
+                part.clone()
+            } else {
+                let mut parts = mandatory.clone();
+                parts.push(part.clone());
+                DataType::Intersection(parts)
+            };
+            optional_flatten_union(vec![present, absent.clone()])
+        })
+        .collect::<Vec<_>>();
+
+    if !mandatory.is_empty() {
+        return DataType::Intersection(factors);
+    }
+
+    let mut branches = Vec::with_capacity(optional.len() + 2);
+    branches.push(absent);
+    branches.extend(optional);
+    branches.push(DataType::Intersection(factors));
+    optional_flatten_union(branches)
+}
+
+/// Collapses intersection parts into the narrowest node that renders the same:
+/// no parts is the empty object, a single part needs no intersection wrapper.
+fn collapse_intersection(mut parts: Vec<DataType>) -> DataType {
+    match parts.len() {
+        0 => Struct::named().build(),
+        1 => parts.remove(0),
+        _ => DataType::Intersection(parts),
+    }
+}
+
+/// Wraps branches in the synthetic present/absent union the exporters
+/// understand.
+fn optional_flatten_union(branches: Vec<DataType>) -> DataType {
     let mut union = Enum::default();
-    union.variants = variants;
+    union.variants = branches
+        .into_iter()
+        .map(|branch| {
+            (
+                Cow::Borrowed(""),
+                Variant::unnamed().field(Field::new(branch)).build(),
+            )
+        })
+        .collect();
     // This synthetic present/absent union is already in its final exported
     // shape; see `specta_serde:enum_repr_rewritten`. Without this, a later rewrite
     // pass (e.g. walking into this enum while it is nested inside another
