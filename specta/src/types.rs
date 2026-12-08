@@ -1255,6 +1255,11 @@ impl Types {
         // leaves alone, and only then move or clone the graph. An unchanged
         // declaration body is therefore never cloned, and a graph `map_types`
         // already produced is reused instead of cloned a second time.
+        //
+        // One path is reused for the whole walk: it only holds the root and the
+        // segment stack, and every use site resets it, so a graph does not
+        // allocate a path vector per declaration and per generic default.
+        let mut path = FormatPath::new(PathRoot::Index(0));
         let roots = source
             .roots
             .iter()
@@ -1262,13 +1267,12 @@ impl Types {
             .map(|(index, root)| {
                 // A root is often the reference produced by register, so name
                 // the declaration it targets instead of only its position.
-                let root_path = match root {
+                path.reset(match root {
                     DataType::Reference(Reference::Named(reference)) => source
                         .get(reference)
                         .map_or(PathRoot::Index(index), PathRoot::Named),
                     _ => PathRoot::Index(index),
-                };
-                let mut path = FormatPath::new(root_path);
+                });
                 format_datatype(root, source, format, &mut path)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1286,20 +1290,17 @@ impl Types {
                 let Some(default) = generic.default.as_ref() else {
                     continue;
                 };
-                let mut path =
-                    FormatPath::new(PathRoot::GenericDefault(ndt, generic.name.as_ref()));
+                path.reset(PathRoot::GenericDefault(ndt, generic.name.as_ref()));
                 if let Cow::Owned(default) = format_datatype(default, source, format, &mut path)? {
                     defaults.push((index, default));
                 }
             }
 
+            path.reset(PathRoot::Named(ndt));
             let ty = ndt
                 .ty
                 .as_ref()
-                .map(|ty| {
-                    let mut path = FormatPath::new(PathRoot::Named(ndt));
-                    format_datatype(ty, source, format, &mut path)
-                })
+                .map(|ty| format_datatype(ty, source, format, &mut path))
                 .transpose()?;
 
             // Only replace what formatting actually changed; most declarations
@@ -1861,6 +1862,16 @@ impl<'a> FormatPath<'a> {
             root,
             segments: Vec::new(),
         }
+    }
+
+    /// Points the path at a new root, keeping the segment stack allocated.
+    ///
+    /// The stack is empty between use sites because [`FormatPath::with`] pops
+    /// every segment it pushes, so the buffer a previous declaration grew is
+    /// reused instead of being allocated per declaration.
+    fn reset(&mut self, root: PathRoot<'a>) {
+        debug_assert!(self.segments.is_empty(), "a use site left segments behind");
+        self.root = root;
     }
 
     /// Runs `f` with `segment` appended to the path.
