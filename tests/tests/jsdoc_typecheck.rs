@@ -217,3 +217,72 @@ void defaulted;
         ),
     );
 }
+
+mod prefixed {
+    use super::*;
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    pub struct Nested {
+        pub value: String,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    pub struct Envelope<T> {
+        pub value: T,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    pub struct Wrapper {
+        pub nested: Nested,
+        pub envelope: Envelope<String>,
+    }
+}
+
+/// Mirrors `specta_typescript`'s `module_prefixed_type_name`, minus the `r#` stripping this module path never needs.
+fn module_prefixed_name(module_path: &str, name: &str) -> String {
+    let mut prefixed = module_path.split("::").collect::<Vec<_>>().join("_");
+    prefixed.push('_');
+    prefixed.push_str(name);
+    prefixed
+}
+
+/// `Layout::ModulePrefixedName` references types by their module-prefixed
+/// name, but declarations used the bare type name. The generated JSDoc then
+/// referenced names that were never declared (TS2304).
+#[test]
+fn module_prefixed_names_typecheck() {
+    let types = Types::default().register::<prefixed::Wrapper>();
+    let output = JSDoc::default()
+        .layout(specta_typescript::Layout::ModulePrefixedName)
+        .export(&types, specta_serde::Format)
+        .expect("JSDoc export should succeed");
+
+    let module_path = format!("{}::prefixed", module_path!());
+    let wrapper = module_prefixed_name(&module_path, "Wrapper");
+    let nested = module_prefixed_name(&module_path, "Nested");
+    let envelope = module_prefixed_name(&module_path, "Envelope");
+
+    for name in [&wrapper, &nested, &envelope] {
+        assert!(
+            output.contains(&format!("}} {name}")),
+            "the declaration for `{name}` must use its prefixed name:\n{output}"
+        );
+    }
+
+    typecheck(
+        "module-prefixed-names",
+        &format!(
+            r#"{output}
+/** @type {{{wrapper}}} */
+const wrapper = {{
+	nested: {{ value: "x" }},
+	envelope: {{ value: "x" }},
+}};
+void wrapper;
+"#
+        ),
+    );
+}
