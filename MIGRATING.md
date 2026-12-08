@@ -50,7 +50,10 @@ Some features also moved to a newer version of their crate, so upgrade that crat
 | `Types::into_sorted_iter`, `Types::into_unsorted_iter` | `Types::iter_sorted`, `Types::iter_unsorted` | after rc.28 |
 | `Attributes::get_named`, `Attributes::get_named_as` | `Attributes::get`, `Attributes::get_as` | after rc.28 |
 | `datatype::GenericReference` | `datatype::Generic` | after rc.28 |
-| `Format::map_types(&self, types: &Types) -> Cow<'_, Types>`, `Format::map_type(&self, types: &Types, dt: &DataType) -> Cow<'_, DataType>` | one lifetime across `self` and the input: `map_types<'a>(&'a self, types: &'a Types) -> Cow<'a, Types>`, `map_type<'a>(&'a self, types: &'a Types, dt: &'a DataType) -> Cow<'a, DataType>`, so a formatter can return its input borrowed. An implementation that returns owned values compiles unchanged; one that returns another formatter's result needs the new signature | after rc.28 |
+| `Format::map_types(&self, types: &Types) -> Result<Cow<'_, Types>, FormatError>`, `Format::map_type(&self, types: &Types, dt: &DataType) -> Result<Cow<'_, DataType>, FormatError>` | one lifetime across `self` and the input: `map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError>`, `map_type<'a>(&'a self, types: &'a Types, dt: &'a DataType) -> Result<Cow<'a, DataType>, FormatError>`, so a formatter can return its input borrowed. An implementation that returns owned values compiles unchanged; one that returns another formatter's result needs the new signature | after rc.28 |
+| `specta_serde::Format::map_type` and `PhasesFormat::map_type` formatting a whole subtree | they return a primitive, `List`, `Map`, `Nullable`, tuple, intersection or plain named reference unchanged and leave its children to the caller. Format with `Types::format`, which descends into any result equal to its input; a caller that formats one datatype itself must do the same | after rc.28 |
+| a custom `Format::map_type` seeing every node | `Types::format` stops at a node whose result differs from its input, so a formatter that rewrites a node owns that subtree and its replacement's children are not formatted again | after rc.28 |
+| exporters rendering a fragment unformatted when the format failed with "Unresolved generic reference" | the error is returned. Format errors are also wrapped as `while formatting <location>: <error>`, where the location names the declaration and the field path (for example `app::User.address`); the original error is its `source()` | after rc.28 |
 
 A custom exporter formats the graph with `Types::format` and then renders the result, passing `specta_serde::Format` for output.
 
@@ -59,6 +62,8 @@ A custom exporter formats the graph with `Types::format` and then renders the re
 Serde attributes describe the wire shape now, so the `#[specta(...)]` forms of `rename`, `rename_all`, `tag`, `content`, `untagged`, `flatten`, `skip_serializing`, `skip_deserializing`, and `skip_serializing_if` became errors in rc.23. Each error names its `#[serde(...)]` replacement.
 
 The same release stopped registering `serde` as a helper attribute of `Type`, so a `#[serde(...)]` attribute needs a serde derive on its type. Without one, the compiler reports "cannot find attribute `serde` in this scope".
+
+A type whose shape `#[specta(type = ..)]` replaces records its container attributes, such as `#[serde(rename = ..)]`, on `NamedDataType::attributes`, because the replacement is not a struct or enum that could carry them. A custom format that reads container attributes should fall back to `NamedDataType::attributes` when the body is not a struct or enum, after rc.28.
 
 `#[repr(transparent)]` no longer implies a transparent representation. Write `#[serde(transparent)]` for the serde representation, or `#[specta(transparent)]` to mark it for Specta alone, as before.
 
