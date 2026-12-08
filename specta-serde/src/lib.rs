@@ -535,28 +535,18 @@ impl specta::Format for PhasesFormat {
                 })
                 .collect::<Vec<_>>();
 
-            let mut serialize_variant = Variant::unnamed().build();
-            if let Fields::Unnamed(fields) = &mut serialize_variant.fields {
-                fields
-                    .fields
-                    .push(Field::new(serialize.reference(generic_args.clone()).into()));
-            }
-
-            let mut deserialize_variant = Variant::unnamed().build();
-            if let Fields::Unnamed(fields) = &mut deserialize_variant.fields {
-                fields
-                    .fields
-                    .push(Field::new(deserialize.reference(generic_args).into()));
-            }
+            let serialize_variant = unnamed_variant(vec![Field::new(
+                serialize.reference(generic_args.clone()).into(),
+            )]);
+            let deserialize_variant =
+                unnamed_variant(vec![Field::new(deserialize.reference(generic_args).into())]);
 
             let mut wrapper = Enum::default();
             wrapper.attributes.insert("specta:phase_wrapper", true);
-            wrapper
-                .variants
-                .push((Cow::Borrowed("Serialize"), serialize_variant));
-            wrapper
-                .variants
-                .push((Cow::Borrowed("Deserialize"), deserialize_variant));
+            wrapper.variants = vec![
+                (Cow::Borrowed("Serialize"), serialize_variant),
+                (Cow::Borrowed("Deserialize"), deserialize_variant),
+            ];
 
             ndt.ty = Some(DataType::Enum(wrapper));
             if let Some(rename) = wrapper_rename {
@@ -1343,7 +1333,7 @@ fn rewrite_datatype_for_phase_inner(
                 };
 
                 if let Some(lowered) = lowered {
-                    variant.fields = Variant::unnamed().field(Field::new(lowered)).build().fields;
+                    variant.fields = unnamed_variant(vec![Field::new(lowered)]).fields;
                 }
             }
 
@@ -2259,12 +2249,7 @@ fn optional_flatten_union(branches: Vec<DataType>) -> DataType {
     let mut union = Enum::default();
     union.variants = branches
         .into_iter()
-        .map(|branch| {
-            (
-                Cow::Borrowed(""),
-                Variant::unnamed().field(Field::new(branch)).build(),
-            )
-        })
+        .map(|branch| (Cow::Borrowed(""), unnamed_variant(vec![Field::new(branch)])))
         .collect();
     // This synthetic present/absent union is already in its final exported
     // shape; see `specta_serde:enum_repr_rewritten`. Without this, a later rewrite
@@ -2669,10 +2654,7 @@ fn push_optional_flatten_branch(branches: &mut Vec<(Cow<'static, str>, Variant)>
         .iter()
         .any(|(_, variant)| variant_union_payload(variant).is_some_and(|existing| *existing == ty));
     if !duplicate {
-        branches.push((
-            Cow::Borrowed(""),
-            Variant::unnamed().field(Field::new(ty)).build(),
-        ));
+        branches.push((Cow::Borrowed(""), unnamed_variant(vec![Field::new(ty)])));
     }
 }
 
@@ -4170,11 +4152,7 @@ pub(crate) fn enum_variant_field_rename_rule(
 }
 
 fn identifier_union_variant(ty: DataType) -> Variant {
-    let mut variant = Variant::unnamed().build();
-    if let Fields::Unnamed(fields) = &mut variant.fields {
-        fields.fields.push(Field::new(ty));
-    }
-    variant
+    unnamed_variant(vec![Field::new(ty)])
 }
 
 fn transform_untagged_variant(variant: &Variant) -> Result<Variant, Error> {
@@ -4523,14 +4501,16 @@ fn transform_adjacent_variant(
     deny_unknown_fields: bool,
     mode: PhaseRewrite,
 ) -> Result<Variant, Error> {
-    let mut fields: Vec<(Cow<'static, str>, Field)> = vec![(
+    // The tag and, for every variant with a payload, the content.
+    let mut fields: Vec<(Cow<'static, str>, Field)> = Vec::with_capacity(2);
+    fields.push((
         Cow::Owned(tag.to_string()),
         Field::new(if widen_tag {
             DataType::Primitive(Primitive::str)
         } else {
             string_literal_datatype(serialized_name.clone())
         }),
-    )];
+    ));
 
     // Every non-unit variant kind carries a `content` key, even when the
     // payload itself is empty: `Foo {}` -> `content: {}`, `Foo()` -> `content:
@@ -5077,12 +5057,10 @@ fn widen_map_value_for_tag(value: DataType, tag_ty: DataType) -> DataType {
     }
 
     let mut union = Enum::default();
-    for ty in [value, tag_ty] {
-        union.variants.push((
-            Cow::Borrowed(""),
-            Variant::unnamed().field(Field::new(ty)).build(),
-        ));
-    }
+    union.variants = [value, tag_ty]
+        .into_iter()
+        .map(|ty| (Cow::Borrowed(""), unnamed_variant(vec![Field::new(ty)])))
+        .collect();
     // This synthetic union is already in its final exported shape; see
     // `specta_serde:enum_repr_rewritten`.
     union
@@ -5094,20 +5072,54 @@ fn widen_map_value_for_tag(value: DataType, tag_ty: DataType) -> DataType {
     DataType::Enum(union)
 }
 
+/// A struct with exactly `fields`.
+///
+/// Building through `Struct::named` pushes one field at a time, and a vector
+/// grown that way reserves room for at least four fields. The lowering builds
+/// many one- and two-field structs, so taking the vector as it is avoids paying
+/// for that slack on each.
 fn named_fields_datatype(fields: Vec<(Cow<'static, str>, Field)>) -> DataType {
-    let mut builder = Struct::named();
-    for (name, field) in fields {
-        builder = builder.field(name, field);
+    let mut dt = Struct::named().build();
+    if let DataType::Struct(strct) = &mut dt
+        && let Fields::Named(named) = &mut strct.fields
+    {
+        named.fields = fields;
     }
+    dt
+}
 
-    builder.build()
+/// A tuple struct with exactly `fields`; see [`named_fields_datatype`].
+fn unnamed_fields_datatype(fields: Vec<Field>) -> DataType {
+    let mut dt = Struct::unnamed().build();
+    if let DataType::Struct(strct) = &mut dt
+        && let Fields::Unnamed(unnamed) = &mut strct.fields
+    {
+        unnamed.fields = fields;
+    }
+    dt
+}
+
+/// A struct variant with exactly `fields`; see [`named_fields_datatype`].
+fn named_variant(fields: Vec<(Cow<'static, str>, Field)>) -> Variant {
+    let mut variant = Variant::named().build();
+    if let Fields::Named(named) = &mut variant.fields {
+        named.fields = fields;
+    }
+    variant
+}
+
+/// A tuple variant with exactly `fields`; see [`named_fields_datatype`].
+fn unnamed_variant(fields: Vec<Field>) -> Variant {
+    let mut variant = Variant::unnamed().build();
+    if let Fields::Unnamed(unnamed) = &mut variant.fields {
+        unnamed.fields = fields;
+    }
+    variant
 }
 
 fn string_literal_datatype(value: String) -> DataType {
     let mut value_enum = Enum::default();
-    value_enum
-        .variants
-        .push((Cow::Owned(value), Variant::unit()));
+    value_enum.variants = vec![(Cow::Owned(value), Variant::unit())];
     // This synthetic single-variant literal (e.g. a tag field's type) is
     // already in its final exported shape; see `specta_serde:enum_repr_rewritten`.
     value_enum
@@ -5251,13 +5263,7 @@ fn empty_array_datatype() -> DataType {
 fn variant_payload_field(variant: &Variant) -> Option<Field> {
     match &variant.fields {
         Fields::Unit => Some(Field::new(DataType::Tuple(Tuple::new(vec![])))),
-        Fields::Named(named) => {
-            let mut out = Struct::named();
-            for (name, field) in named.fields.iter().cloned() {
-                out.field_mut(name, field);
-            }
-            Some(Field::new(out.build()))
-        }
+        Fields::Named(named) => Some(Field::new(named_fields_datatype(named.fields.clone()))),
         Fields::Unnamed(unnamed) => {
             let original_unnamed_len = unnamed.fields.len();
 
@@ -5281,11 +5287,7 @@ fn variant_payload_field(variant: &Variant) -> Option<Field> {
                 // renders as a sequence (`[number?]`) rather than
                 // collapsing to a bare newtype.
                 _ if non_skipped.iter().any(|field| field.optional) => {
-                    let mut out = Struct::unnamed();
-                    for field in &unnamed.fields {
-                        out.field_mut(field.clone());
-                    }
-                    let mut built = out.build();
+                    let mut built = unnamed_fields_datatype(unnamed.fields.clone());
                     if let DataType::Struct(strct) = &mut built {
                         strct
                             .attributes
@@ -5308,12 +5310,7 @@ fn clone_variant_with_named_fields(
     original: &Variant,
     fields: Vec<(Cow<'static, str>, Field)>,
 ) -> Variant {
-    let mut builder = Variant::named();
-    for (name, field) in fields {
-        builder = builder.field(name, field);
-    }
-
-    let mut transformed = builder.build();
+    let mut transformed = named_variant(fields);
     transformed.skip = original.skip;
     transformed.docs = original.docs.clone();
     transformed.deprecated = original.deprecated.clone();
@@ -5322,12 +5319,7 @@ fn clone_variant_with_named_fields(
 }
 
 fn clone_variant_with_unnamed_fields(original: &Variant, fields: Vec<Field>) -> Variant {
-    let mut builder = Variant::unnamed();
-    for field in fields {
-        builder = builder.field(field);
-    }
-
-    let mut transformed = builder.build();
+    let mut transformed = unnamed_variant(fields);
     transformed.skip = original.skip;
     transformed.docs = original.docs.clone();
     transformed.deprecated = original.deprecated.clone();
