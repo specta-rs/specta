@@ -2,7 +2,10 @@ use std::{
     any::{Any, TypeId},
     borrow::Cow,
     fmt, hash,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use crate::{
@@ -421,7 +424,7 @@ impl From<Reference> for DataType {
 ///
 /// A keyed declaration opts into a shared identity: every implementation with
 /// the same key is one declaration, regardless of where it was written.
-/// Dynamic types use an Arc pointer.
+/// Dynamic types are numbered from a process-wide counter.
 #[derive(Clone)]
 pub(crate) enum NamedId {
     /// One id per `impl Type` block.
@@ -431,7 +434,7 @@ pub(crate) enum NamedId {
     /// Opt-in shared identity. Every impl with this key is one declaration.
     Key(&'static str),
     /// [`Types::declare`](crate::Types::declare).
-    Dynamic(Arc<()>),
+    Dynamic(u64),
 }
 
 impl PartialEq for NamedId {
@@ -439,7 +442,7 @@ impl PartialEq for NamedId {
         match (self, other) {
             (NamedId::Impl { marker: a, .. }, NamedId::Impl { marker: b, .. }) => a == b,
             (NamedId::Key(a), NamedId::Key(b)) => a == b,
-            (NamedId::Dynamic(a), NamedId::Dynamic(b)) => Arc::ptr_eq(a, b),
+            (NamedId::Dynamic(a), NamedId::Dynamic(b)) => a == b,
             _ => false,
         }
     }
@@ -447,6 +450,17 @@ impl PartialEq for NamedId {
 impl Eq for NamedId {}
 
 impl NamedId {
+    /// A fresh identity for a declaration created by
+    /// [`Types::declare`](crate::Types::declare).
+    ///
+    /// The number only has to be unique within the process, which a counter
+    /// gives without the heap allocation every `Arc<()>` identity needed.
+    pub(crate) fn dynamic() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        Self::Dynamic(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
     /// The id and version of a declaration registered through the hidden
     /// entry points.
     ///
@@ -471,7 +485,7 @@ impl NamedId {
         match self {
             NamedId::Impl { label, .. } => Cow::Borrowed(label),
             NamedId::Key(key) => Cow::Borrowed(key),
-            NamedId::Dynamic(p) => Cow::Owned(format!("d{:p}", Arc::as_ptr(p))),
+            NamedId::Dynamic(id) => Cow::Owned(format!("d{id}")),
         }
     }
 }
@@ -481,7 +495,7 @@ impl hash::Hash for NamedId {
         match self {
             NamedId::Impl { marker, .. } => marker.hash(state),
             NamedId::Key(key) => key.hash(state),
-            NamedId::Dynamic(p) => std::ptr::hash(Arc::as_ptr(p), state),
+            NamedId::Dynamic(id) => id.hash(state),
         }
     }
 }
@@ -491,7 +505,7 @@ impl fmt::Debug for NamedId {
         match self {
             NamedId::Impl { label, .. } => write!(f, "i:{label}"),
             NamedId::Key(key) => write!(f, "k:{key}"),
-            NamedId::Dynamic(p) => write!(f, "d{:p}", Arc::as_ptr(p)),
+            NamedId::Dynamic(id) => write!(f, "d{id}"),
         }
     }
 }

@@ -1347,7 +1347,7 @@ impl Types {
     /// [`NamedDataType::new`].
     pub fn declare(&mut self, ndt: NamedDataType) -> NamedReference {
         let reference = NamedReference {
-            id: NamedId::Dynamic(std::sync::Arc::new(())),
+            id: NamedId::dynamic(),
             inner: NamedReferenceType::Reference {
                 generics: Vec::new(),
             },
