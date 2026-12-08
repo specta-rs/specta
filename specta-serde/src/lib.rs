@@ -245,6 +245,7 @@ impl specta::Format for Format {
                 &HashMap::new(),
                 None,
             )?;
+            specialise_optional_flattened_reference(&mut dt, types, &mut HashSet::new());
             Ok(dt)
         })?;
 
@@ -617,6 +618,7 @@ impl specta::Format for PhasesFormat {
                 &HashMap::new(),
                 None,
             )?;
+            specialise_optional_flattened_reference(&mut selected, types, &mut HashSet::new());
             Ok(selected)
         };
 
@@ -689,7 +691,8 @@ fn prefer_registered_definition(
 ///   its variant reference, which the generic walk cannot do;
 /// - a recursive reference can also resolve to a split twin;
 /// - a reference with generic arguments owns those arguments (children) and is
-///   itself the node the split rewrite replaces.
+///   itself the node the split rewrite replaces, or the site where a nullable
+///   flattened generic argument is specialised.
 pub(crate) fn unchanged_by_map_type(dt: &DataType, types: &Types) -> bool {
     match dt {
         DataType::Primitive(_)
@@ -2267,6 +2270,239 @@ fn optional_flatten_union(branches: Vec<DataType>) -> DataType {
         .attributes
         .insert("specta_serde:optional_flatten_union", true);
     DataType::Enum(union)
+}
+
+/// Replaces a reference to a declaration whose flattened generic parameter is
+/// instantiated with an optional type with the declaration body specialised for
+/// that instantiation.
+///
+/// The declaration keeps `Base & T`, which is correct for every non-optional
+/// `T`, so references with a concrete non-optional argument stay named. When
+/// `T` is an `Option`, however, substituting it into the intersection gives
+/// `Base & (X | null)`. Serde contributes nothing for a flattened `None`, so
+/// the correct shape is `(Base & X) | Base`; intersecting the nullable lets
+/// TypeScript's precedence rules produce `(Base & X) | null`, which rejects
+/// serde's own `None` output. This inlines the body only for that instantiation,
+/// leaving non-optional uses (and the declaration itself) untouched.
+fn specialise_optional_flattened_reference(
+    ty: &mut DataType,
+    types: &Types,
+    expanding: &mut HashSet<Reference>,
+) -> bool {
+    let DataType::Reference(Reference::Named(reference)) = ty else {
+        return false;
+    };
+    let NamedReferenceType::Reference { generics, .. } = &reference.inner else {
+        return false;
+    };
+    // Only an `Option` argument can make a flattened payload disappear. Every
+    // other argument keeps the declaration's `Base & T` correct, so an
+    // expression this crate already formats is not expanded for nothing.
+    if !generics
+        .iter()
+        .any(|(_, argument)| matches!(argument, DataType::Nullable(_)))
+    {
+        return false;
+    }
+    let Some(body) = types.get(reference).and_then(|ndt| ndt.ty.clone()) else {
+        return false;
+    };
+    let key = Reference::Named(reference.clone());
+    if !expanding.insert(key.clone()) {
+        return false;
+    }
+    let mut specialised = body;
+    substitute_generics(&mut specialised, generics);
+    let changed = normalise_optional_flatten_payloads(&mut specialised, types, expanding);
+    expanding.remove(&key);
+    if changed {
+        *ty = specialised;
+    }
+    changed
+}
+
+/// Moves a `Nullable` that a generic substitution dropped into a flattened
+/// intersection into the present/absent union the declaration would have
+/// produced for an `Option` field.
+///
+/// This runs on an already resolved declaration body, so it only rewrites
+/// shapes this crate itself generates: an intersection carrying a nullable part
+/// can only come from substituting a generic parameter into a flattened
+/// payload. The absent branch reuses
+/// [`flatten_intersection_with_optionals`] so the specialised reference renders
+/// exactly like a declaration whose field was declared `Option<T>`.
+fn normalise_optional_flatten_payloads(
+    ty: &mut DataType,
+    types: &Types,
+    expanding: &mut HashSet<Reference>,
+) -> bool {
+    match ty {
+        DataType::Struct(strct) => {
+            normalise_optional_flatten_payloads_in_fields(&mut strct.fields, types, expanding)
+        }
+        DataType::Enum(enm) => {
+            let optional_union = enm
+                .attributes
+                .contains_key("specta_serde:optional_flatten_union");
+            let mut changed = false;
+            for (_, variant) in &mut enm.variants {
+                changed |= normalise_optional_flatten_payloads_in_fields(
+                    &mut variant.fields,
+                    types,
+                    expanding,
+                );
+            }
+            if optional_union {
+                changed |= absorb_optional_flatten_branches(enm);
+            }
+            changed
+        }
+        DataType::Tuple(tuple) => {
+            let mut changed = false;
+            for element in &mut tuple.elements {
+                changed |= normalise_optional_flatten_payloads(element, types, expanding);
+            }
+            changed
+        }
+        DataType::List(list) => normalise_optional_flatten_payloads(&mut list.ty, types, expanding),
+        DataType::Map(map) => {
+            let key = normalise_optional_flatten_payloads(map.key_ty_mut(), types, expanding);
+            let value = normalise_optional_flatten_payloads(map.value_ty_mut(), types, expanding);
+            key || value
+        }
+        DataType::Nullable(inner) => normalise_optional_flatten_payloads(inner, types, expanding),
+        DataType::Intersection(parts) => {
+            let mut changed = false;
+            for part in parts.iter_mut() {
+                changed |= normalise_optional_flatten_payloads(part, types, expanding);
+            }
+
+            // A nullable part is a generic argument that this substitution
+            // made optional; declaration lowering never emits one otherwise.
+            let mut mandatory = Vec::with_capacity(parts.len());
+            let mut optional = Vec::new();
+            for part in std::mem::take(parts) {
+                let (part, was_nullable) = strip_nullable(part);
+                if was_nullable {
+                    optional.push(part);
+                } else {
+                    mandatory.push(part);
+                }
+            }
+
+            if optional.is_empty() {
+                *parts = mandatory;
+                changed
+            } else {
+                *ty = flatten_intersection_with_optionals(mandatory, optional);
+                true
+            }
+        }
+        DataType::Reference(Reference::Named(reference)) => {
+            let mut changed = false;
+            match &mut reference.inner {
+                NamedReferenceType::Inline { dt, .. } => {
+                    changed |= normalise_optional_flatten_payloads(dt, types, expanding);
+                }
+                NamedReferenceType::Reference { generics, .. } => {
+                    for (_, argument) in generics {
+                        changed |= normalise_optional_flatten_payloads(argument, types, expanding);
+                    }
+                }
+                NamedReferenceType::Recursive(_) => {}
+            }
+            changed | specialise_optional_flattened_reference(ty, types, expanding)
+        }
+        DataType::Reference(Reference::Opaque(_))
+        | DataType::Generic(_)
+        | DataType::Primitive(_) => false,
+    }
+}
+
+fn normalise_optional_flatten_payloads_in_fields(
+    fields: &mut Fields,
+    types: &Types,
+    expanding: &mut HashSet<Reference>,
+) -> bool {
+    let mut changed = false;
+    let mut walk = |ty: &mut Option<DataType>| {
+        if let Some(ty) = ty {
+            changed |= normalise_optional_flatten_payloads(ty, types, expanding);
+        }
+    };
+    match fields {
+        Fields::Unit => {}
+        Fields::Unnamed(unnamed) => {
+            for field in &mut unnamed.fields {
+                walk(&mut field.ty);
+            }
+        }
+        Fields::Named(named) => {
+            for (_, field) in &mut named.fields {
+                walk(&mut field.ty);
+            }
+        }
+    }
+    changed
+}
+
+fn variant_union_payload(variant: &Variant) -> Option<&DataType> {
+    match &variant.fields {
+        Fields::Unnamed(fields) if fields.fields.len() == 1 => fields.fields[0].ty.as_ref(),
+        Fields::Unit | Fields::Unnamed(_) | Fields::Named(_) => None,
+    }
+}
+
+/// Collapses an optional flattened generic argument into the surrounding
+/// present/absent union.
+///
+/// A declaration with an `Option<T>` flattened field already lowers to a union
+/// of branches. Substituting a nullable argument makes the present branch
+/// nullable too (`T | null`), but a flattened value never serialises as bare
+/// `null`: the `None` case is the branch without it. The nullable layer is
+/// therefore stripped, and a nested present/absent union produced by a
+/// specialised generic argument is spliced into this one so the result stays a
+/// flat union instead of a union of unions.
+fn absorb_optional_flatten_branches(enm: &mut Enum) -> bool {
+    let mut changed = false;
+    let mut branches = Vec::with_capacity(enm.variants.len());
+    for (name, variant) in std::mem::take(&mut enm.variants) {
+        let Some(payload) = variant_union_payload(&variant).cloned() else {
+            branches.push((name, variant));
+            continue;
+        };
+        let (payload, was_nullable) = strip_nullable(payload);
+        changed |= was_nullable;
+        match payload {
+            DataType::Enum(inner)
+                if inner
+                    .attributes
+                    .contains_key("specta_serde:optional_flatten_union") =>
+            {
+                changed = true;
+                for (_, inner_variant) in inner.variants {
+                    if let Some(payload) = variant_union_payload(&inner_variant).cloned() {
+                        push_optional_flatten_branch(&mut branches, payload);
+                    }
+                }
+            }
+            payload => push_optional_flatten_branch(&mut branches, payload),
+        }
+    }
+    enm.variants = branches;
+    changed
+}
+
+fn push_optional_flatten_branch(branches: &mut Vec<(Cow<'static, str>, Variant)>, ty: DataType) {
+    let duplicate = branches
+        .iter()
+        .any(|(_, variant)| variant_union_payload(variant).is_some_and(|existing| *existing == ty));
+    if !duplicate {
+        branches.push((
+            Cow::Borrowed(""),
+            Variant::unnamed().field(Field::new(ty)).build(),
+        ));
+    }
 }
 
 fn lower_field_aliases_for_phase(

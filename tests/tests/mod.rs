@@ -55,6 +55,7 @@ mod serde_enum_rewrite;
 mod serde_enum_variant_flatten;
 mod serde_flatten_chain;
 mod serde_flatten_external_enum;
+mod serde_flatten_generic;
 mod serde_flatten_option;
 mod serde_format_fragments;
 mod serde_identifiers;
