@@ -1394,6 +1394,49 @@ fn reserved_names() {
     }
 }
 
+#[test]
+fn typescript_keywords_and_helper_globals_are_reserved_names() {
+    // TypeScript rejects a type alias named with one of its type keywords
+    // (TS2457), and a type alias shadowing a helper global the renderer emits
+    // bare (`Record<string, never>`, `Exclude<string, ...>`) breaks the
+    // declarations that use it. Both used to export silently.
+    macro_rules! assert_forbidden {
+        ($($name:literal),* $(,)?) => {
+            $({
+                #[derive(Type, serde::Serialize)]
+                #[specta(collect = false)]
+                #[serde(rename = $name)]
+                struct Renamed {
+                    value: String,
+                }
+
+                let types = Types::default().register::<Renamed>();
+                let error = Typescript::default()
+                    .export(&types, specta_serde::Format)
+                    .expect_err(concat!("name ", $name, " must be rejected"))
+                    .to_string();
+                assert!(
+                    error.contains("conflicting with a reserved keyword")
+                        && error.contains(&format!("{:?}", $name)),
+                    "unexpected error for {:?}: {error}",
+                    $name
+                );
+            })*
+        };
+    }
+
+    assert_forbidden!(
+        "await",
+        "bigint",
+        "never",
+        "object",
+        "undefined",
+        "unknown",
+        "Exclude",
+        "Record",
+    );
+}
+
 // #[test]
 // fn duplicate_ty_name() {
 //     mod one {
