@@ -63,7 +63,7 @@ enum ApiResponse<T> {
     Success {
         data: T,
         status: u16,
-        headers: Vec<(String, String)>,
+        headers: Vec<String>,
     },
 
     // Error with details

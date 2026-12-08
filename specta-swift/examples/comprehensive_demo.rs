@@ -211,7 +211,7 @@ struct TaskMetadata {
     created_by: u32,
     last_modified_by: u32,
     version: u32,
-    custom_fields: Vec<(String, String)>,
+    custom_fields: Vec<String>,
     attachments: Vec<Attachment>,
     watchers: Vec<u32>,
     dependencies: Vec<u32>,

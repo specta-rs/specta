@@ -15,7 +15,7 @@ enum ApiResult<T, E> {
     Ok {
         data: T,
         status: u16,
-        headers: Option<Vec<(String, String)>>,
+        headers: Option<Vec<String>>,
         timestamp: String,
     },
     /// Error with detailed information
@@ -93,7 +93,7 @@ enum Container<T> {
     Empty,
     Single(T),
     Multiple(Vec<T>),
-    KeyValue(Vec<(String, T)>),
+    KeyValue(Vec<String>),
 }
 
 /// Enum with recursive references
@@ -133,7 +133,7 @@ enum MixedEnum {
     WithFields {
         id: u32,
         name: String,
-        metadata: Option<Vec<(String, String)>>,
+        metadata: Option<Vec<String>>,
     },
     /// Another simple variant
     Empty,

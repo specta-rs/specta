@@ -37,7 +37,7 @@ struct EventLog {
     /// Event duration
     duration: Duration,
     /// Additional metadata
-    metadata: Option<Vec<(String, String)>>,
+    metadata: Option<Vec<String>>,
 }
 
 /// Configuration struct with timing information

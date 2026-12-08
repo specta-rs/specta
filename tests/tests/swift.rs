@@ -2846,6 +2846,74 @@ fn swift_keyed_tuple_and_unit_fields_report_errors() {
     assert!(unit.to_string().contains("cannot encode"), "{unit}");
 }
 
+/// A tuple or unit nested inside a container is still a Swift tuple (or `Void`)
+/// in the generated property type, and neither conforms to `Codable`. The
+/// unsupported-shape check has to look through the container instead of only
+/// inspecting the field's outermost datatype.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftKeyedOptionalTupleField {
+    pair: Option<(u8, u8)>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftKeyedTupleCollectionField {
+    pairs: Vec<(u8, u8)>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftKeyedTupleMapField {
+    pairs: std::collections::HashMap<String, (u8, u8)>,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SwiftKeyedOptionalUnitField {
+    unit: Option<()>,
+}
+
+#[test]
+fn swift_nested_tuple_and_unit_fields_report_errors() {
+    for (label, rendered) in [
+        (
+            "optional tuple",
+            Swift::default().export(
+                &Types::default().register::<SwiftKeyedOptionalTupleField>(),
+                specta_serde::Format,
+            ),
+        ),
+        (
+            "tuple collection",
+            Swift::default().export(
+                &Types::default().register::<SwiftKeyedTupleCollectionField>(),
+                specta_serde::Format,
+            ),
+        ),
+        (
+            "tuple map",
+            Swift::default().export(
+                &Types::default().register::<SwiftKeyedTupleMapField>(),
+                specta_serde::Format,
+            ),
+        ),
+        (
+            "optional unit",
+            Swift::default().export(
+                &Types::default().register::<SwiftKeyedOptionalUnitField>(),
+                specta_serde::Format,
+            ),
+        ),
+    ] {
+        let error = rendered.expect_err("a nested unsupported shape cannot be expressed in Swift");
+        assert!(
+            error.to_string().contains("cannot encode"),
+            "{label}: {error}"
+        );
+    }
+}
+
 /// A user struct is only `std::time::Duration` if its fields *are* Duration's:
 /// field names alone are not enough because rendering a struct with, say,
 /// `String` fields as `RustDuration` silently changes their types.

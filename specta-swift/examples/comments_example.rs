@@ -26,7 +26,7 @@ enum ApiResponse<T> {
         /// HTTP status code (200, 201, 204, etc.)
         status: u16,
         /// Optional response headers
-        headers: Option<Vec<(String, String)>>,
+        headers: Option<Vec<String>>,
     },
 
     /// Error response indicating a failure

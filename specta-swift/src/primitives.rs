@@ -465,7 +465,11 @@ fn payload_renders_empty(ty: &DataType) -> bool {
 /// element), or an empty payload.
 ///
 /// An inlined reference (`#[specta(inline)]`) splices its target's body into a
-/// type position, so it is checked as the type it renders as.
+/// type position, so it is checked as the type it renders as. Containers are
+/// checked through, because a tuple one level down - inside an `Option`, a
+/// `Vec`, a map value, or a generic argument - still becomes a Swift tuple in
+/// the generated property type, and Swift tuples conform to neither `Codable`
+/// protocol.
 fn unsupported_payload(ty: &DataType) -> bool {
     match ty {
         DataType::Tuple(_) => true,
@@ -474,6 +478,11 @@ fn unsupported_payload(ty: &DataType) -> bool {
             Fields::Unnamed(_) => true,
             Fields::Named(fields) => fields.fields.iter().all(|(_, field)| field.ty.is_none()),
         },
+        DataType::Nullable(inner) => unsupported_payload(inner),
+        DataType::List(list) => unsupported_payload(&list.ty),
+        DataType::Map(map) => {
+            unsupported_payload(map.key_ty()) || unsupported_payload(map.value_ty())
+        }
         // `reference_to_swift` only splices an inline reference when it is not
         // an enum and not recursive; mirror that so a recursive inline
         // reference (rendered as the named type) is not rejected.
@@ -484,7 +493,14 @@ fn unsupported_payload(ty: &DataType) -> bool {
             {
                 unsupported_payload(dt)
             }
-            _ => false,
+            NamedReferenceType::Reference { generics, .. } => {
+                generics.iter().any(|(_, ty)| unsupported_payload(ty))
+            }
+            NamedReferenceType::Recursive(recursive) => recursive
+                .generics()
+                .iter()
+                .any(|(_, ty)| unsupported_payload(ty)),
+            NamedReferenceType::Inline { .. } => false,
         },
         _ => false,
     }
