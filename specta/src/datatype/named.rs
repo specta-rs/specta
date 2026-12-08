@@ -386,7 +386,7 @@ impl NamedDataType {
             types.push_inline_frame(
                 id.clone(),
                 instantiation_generic_identities,
-                &instantiation_generics,
+                instantiation_generics,
             );
             let result = panic::catch_unwind(AssertUnwindSafe(|| build_ty(types)));
             if let Some(prev_inline) = prev_inline {

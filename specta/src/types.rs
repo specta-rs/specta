@@ -202,9 +202,6 @@ pub struct Types {
     /// allocation of its own. Each frame records the range that belongs to it.
     stack_identities: Vec<&'static str>,
 
-    /// Generic arguments of the frames in [`Self::stack`], shared the same way.
-    stack_generics: Vec<(Generic, DataType)>,
-
     /// Whether named types discovered in the current context should be inlined.
     ///
     /// This is set while resolving fields annotated with `#[specta(inline)]` and
@@ -385,12 +382,14 @@ pub(crate) struct InlineResolutionFrame {
     /// own allocation: frames are pushed and popped for every inline use site
     /// and the arguments are tiny.
     identities: Range<usize>,
-    /// Range of this frame's generic arguments in [`Types::stack_generics`].
+    /// The concrete generic arguments of this use site.
     ///
-    /// Needed because an inlined generic type records its arguments as
+    /// Owned because an inlined generic type records its arguments as
     /// placeholders, so two different instantiations can carry identical
-    /// [`DataType`] arguments.
-    generics: Range<usize>,
+    /// [`DataType`] arguments and both have to be compared. The caller
+    /// already owns this vector when it enters the frame, so moving it in
+    /// avoids cloning the (potentially deep) datatypes.
+    generics: Vec<(Generic, DataType)>,
 }
 
 impl InlineResolutionFrame {
@@ -410,16 +409,12 @@ impl InlineResolutionFrame {
         // Cheapest comparisons first; the datatypes are the expensive part.
         self.id == *id
             && types.stack_identities[self.identities.clone()] == *generic_identities
-            && types.stack_generics[self.generics.clone()] == *generics
+            && self.generics == *generics
     }
 
     /// Renders this frame's description for a reported cycle.
     pub(crate) fn describe(&self, types: &Types) -> RecursiveInlineFrame {
-        RecursiveInlineFrame::describe(
-            types,
-            &self.id,
-            &types.stack_generics[self.generics.clone()],
-        )
+        RecursiveInlineFrame::describe(types, &self.id, &self.generics)
     }
 }
 
@@ -1187,17 +1182,15 @@ impl Types {
         &mut self,
         id: NamedId,
         generic_identities: &[&'static str],
-        generics: &[(Generic, DataType)],
+        generics: Vec<(Generic, DataType)>,
     ) {
         let identities = self.stack_identities.len();
         self.stack_identities.extend_from_slice(generic_identities);
-        let arguments = self.stack_generics.len();
-        self.stack_generics.extend_from_slice(generics);
 
         self.stack.push(InlineResolutionFrame {
             id,
             identities: identities..self.stack_identities.len(),
-            generics: arguments..self.stack_generics.len(),
+            generics,
         });
     }
 
@@ -1208,7 +1201,6 @@ impl Types {
         };
 
         self.stack_identities.truncate(frame.identities.start);
-        self.stack_generics.truncate(frame.generics.start);
     }
 
     /// Returns the oldest frame that is the same use site as `id` with
@@ -2024,7 +2016,7 @@ mod tests {
             DataType::Primitive(Primitive::u32),
         )];
 
-        types.push_inline_frame(outer.clone(), &["u32"], &arguments);
+        types.push_inline_frame(outer.clone(), &["u32"], arguments.to_vec());
 
         // A use site is identified by its identity and its concrete arguments,
         // so a different instantiation of the same type is not a cycle.
@@ -2037,7 +2029,7 @@ mod tests {
             None
         );
 
-        types.push_inline_frame(inner.clone(), &["u32"], &arguments);
+        types.push_inline_frame(inner.clone(), &["u32"], arguments.to_vec());
         assert_eq!(
             types.inline_cycle_start(&inner, &["u32"], &arguments),
             Some(1)
@@ -2046,10 +2038,9 @@ mod tests {
         types.pop_inline_frame();
         types.pop_inline_frame();
 
-        // The shared storage is released with the frames that own it.
+        // The frames, and the identities they own, are released LIFO.
         assert!(types.stack.is_empty());
         assert!(types.stack_identities.is_empty());
-        assert!(types.stack_generics.is_empty());
         assert_eq!(types.inline_cycle_start(&outer, &["u32"], &arguments), None);
     }
 
