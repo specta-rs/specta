@@ -22,6 +22,9 @@ test("generated schemas validate representative wire values", () => {
   expect(GenericSchema().safeParse({ first: "one", second: "two" }).success).toBe(true);
   expect(WireTypesSchema.safeParse({
     character: "😀",
+    optional_text: null,
+    string_keys: { a: "value" },
+    char_keys: { a: "value" },
     integer_keys: { "-2": "value" },
     boolean_keys: { true: "value" },
     newtype_keys: { "42": "value" },
@@ -62,6 +65,8 @@ test("generated schemas validate representative wire values", () => {
 test("generated schemas reject invalid primitive wire values", () => {
   expect(WireTypesSchema.safeParse({
     character: "too long",
+    string_keys: {},
+    char_keys: {},
     integer_keys: { invalid: "value" },
     boolean_keys: {},
     newtype_keys: {},
@@ -74,6 +79,8 @@ test("generated schemas reject invalid primitive wire values", () => {
 
   expect(WireTypesSchema.safeParse({
     character: "x",
+    string_keys: {},
+    char_keys: {},
     integer_keys: { "2147483648": "out of range" },
     boolean_keys: {},
     newtype_keys: {},
@@ -83,4 +90,33 @@ test("generated schemas reject invalid primitive wire values", () => {
     nested_generic_finite_keys: {},
     remote_keys: {},
   }).success).toBe(false);
+});
+
+test("generated string schemas reject lone UTF-16 surrogates", () => {
+  // A Rust `String`/`char` is valid UTF-8, so it can never hold a lone
+  // surrogate; a JavaScript string can, so the schema must reject one.
+  const parse = (overrides: Record<string, unknown>) =>
+    WireTypesSchema.safeParse({
+      character: "😀",
+      optional_text: null,
+      string_keys: { a: "value" },
+      char_keys: { a: "value" },
+      integer_keys: {},
+      boolean_keys: {},
+      newtype_keys: {},
+      boolean_newtype_keys: {},
+      enum_keys: {},
+      generic_finite_keys: {},
+      nested_generic_finite_keys: {},
+      remote_keys: {},
+      ...overrides,
+    }).success;
+
+  expect(parse({ character: "\uD800" })).toBe(false);
+  expect(parse({ optional_text: "\uD800" })).toBe(false);
+  expect(parse({ string_keys: { a: "\uD800" } })).toBe(false);
+  expect(parse({ string_keys: { ["\uD800"]: "value" } })).toBe(false);
+  expect(parse({ char_keys: { a: "\uD800" } })).toBe(false);
+  expect(parse({ char_keys: { ["\uD800"]: "value" } })).toBe(false);
+  expect(parse({ optional_text: undefined })).toBe(true);
 });

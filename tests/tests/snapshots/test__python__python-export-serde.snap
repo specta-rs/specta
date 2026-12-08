@@ -428,7 +428,7 @@ _specta_typed_dict_test__types__Innerintersection0 = _specta_typing.TypedDict("_
 
 type Inner = _specta_typed_dict_test__types__Innerintersection0
 
-type InternallyTaggedD = _specta_builtins.dict[_specta_builtins.str, _specta_builtins.str]
+type InternallyTaggedD = _specta_builtins.dict[_specta_builtins.str, _specta_builtins.str | _specta_typing.Literal["A"]]
 
 _specta_typed_dict_test__types__InternallyTaggedEA = _specta_typing.TypedDict("_specta_typed_dict_test__types__InternallyTaggedEA", {"type": "_specta_typing.Literal[\"A\"]"})
 
@@ -589,7 +589,7 @@ type Ninth = _specta_typed_dict_test__types__NinthA | _specta_typed_dict_test__t
 
 type NonOptional = None | _specta_builtins.str
 
-_specta_typed_dict_test__types__OptionalInEnumA = _specta_typing.TypedDict("_specta_typed_dict_test__types__OptionalInEnumA", {"A": _specta_typing.NotRequired["None | _specta_builtins.str"]})
+_specta_typed_dict_test__types__OptionalInEnumA = _specta_typing.TypedDict("_specta_typed_dict_test__types__OptionalInEnumA", {"A": "None | _specta_builtins.str"})
 
 _specta_typed_dict_test__types__OptionalInEnumB = _specta_typing.TypedDict("_specta_typed_dict_test__types__OptionalInEnumB", {"B": "_specta_typed_dict_test__types__OptionalInEnumBB"})
 

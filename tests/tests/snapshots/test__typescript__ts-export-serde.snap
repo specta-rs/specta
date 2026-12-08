@@ -453,7 +453,7 @@ export type Inner = {
 
 export type InternallyTaggedD = {
 	type: "A",
-} & { [key in string]: string };
+} & { [key in string]: string | "A" };
 
 export type InternallyTaggedE = { type: "A" };
 
@@ -560,7 +560,7 @@ export type Ninth = { t: "A"; c: string } | { t: "B" } | { t: "C"; c: {
 
 export type NonOptional = string | null;
 
-export type OptionalInEnum = ({ A?: string | null }) & { B?: never; C?: never } | ({ B: {
+export type OptionalInEnum = ({ A: string | null }) & { B?: never; C?: never } | ({ B: {
 	a?: string | null,
 } }) & { A?: never; C?: never } | ({ C: {
 	a?: string | null,

@@ -40,7 +40,7 @@ struct Primitives {
 
     // Nested collections
     matrix: Vec<Vec<f64>>,
-    string_pairs: Vec<(String, String)>,
+    string_pairs: Vec<String>,
 }
 
 /// Enum with different variant types
@@ -65,7 +65,7 @@ struct ApiResponse<T, E> {
     data: Option<T>,
     error: Option<E>,
     status_code: u16,
-    headers: Vec<(String, String)>,
+    headers: Vec<String>,
 }
 
 /// Nested struct demonstrating complex relationships

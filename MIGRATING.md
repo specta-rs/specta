@@ -50,6 +50,7 @@ Some features also moved to a newer version of their crate, so upgrade that crat
 | `Types::into_sorted_iter`, `Types::into_unsorted_iter` | `Types::iter_sorted`, `Types::iter_unsorted` | after rc.28 |
 | `Attributes::get_named`, `Attributes::get_named_as` | `Attributes::get`, `Attributes::get_as` | after rc.28 |
 | `datatype::GenericReference` | `datatype::Generic` | after rc.28 |
+| `Generic::reference` | removed; `Generic` is already the reference, so clone it or compare it directly. `GenericDefinition::reference` still builds one | after rc.28 |
 | `Format::map_types(&self, types: &Types) -> Result<Cow<'_, Types>, FormatError>`, `Format::map_type(&self, types: &Types, dt: &DataType) -> Result<Cow<'_, DataType>, FormatError>` | one lifetime across `self` and the input: `map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError>`, `map_type<'a>(&'a self, types: &'a Types, dt: &'a DataType) -> Result<Cow<'a, DataType>, FormatError>`, so a formatter can return its input borrowed. An implementation that returns owned values compiles unchanged; one that returns another formatter's result needs the new signature | after rc.28 |
 | `specta_serde::Format::map_type` and `PhasesFormat::map_type` formatting a whole subtree | they return a primitive, `List`, `Map`, `Nullable`, tuple, intersection or plain named reference unchanged and leave its children to the caller. Format with `Types::format`, which descends into any result equal to its input; a caller that formats one datatype itself must do the same | after rc.28 |
 | a custom `Format::map_type` seeing every node | `Types::format` stops at a node whose result differs from its input, so a formatter that rewrites a node owns that subtree and its replacement's children are not formatted again | after rc.28 |
@@ -86,6 +87,7 @@ Regenerate and commit bindings in the same change as the upgrade, because the ou
 - Under the unified `specta_serde::Format`, an `Option` field is optional: `x: T | null` becomes `x?: T | null` and drops out of a JSON Schema's `required`. When every field must be required, such as in LLM structured outputs, export with `specta_serde::PhasesFormat` and use the `_Serialize` definition, after rc.28.
 - `specta_typescript::branded!` types are inline declarations: TypeScript output is unchanged, and other exporters render their payload instead of rejecting the type, after rc.28.
 - An overridden type (`#[specta(type = ..)]`) with a per-phase container rename now splits under `PhasesFormat` like a plain struct, after rc.28.
+- A declaration created with `NamedDataType::new` from a crate-root file records the module path `crate` instead of `crate::lib` (or `crate::main`), so a multi-file layout places it at the root, after rc.28.
 
 ## Tauri apps
 

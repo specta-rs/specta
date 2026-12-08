@@ -12,7 +12,7 @@ use specta::{
 
 use crate::error::Error;
 use crate::recursion::Recursion;
-use crate::swift::{GenericStyle, Swift};
+use crate::swift::{GenericStyle, Swift, escape_swift_keyword};
 
 fn string_literal_raw_value(dt: &DataType) -> Option<&str> {
     let DataType::Enum(literal_enum) = dt else {
@@ -295,7 +295,7 @@ pub(crate) fn variant_wrapper_names(
 ///
 /// Returns `None` when the variant is not represented by a wrapper struct (its
 /// case carries the payload type directly, or it is a unit case).
-fn wrapper_fields<'a>(
+pub(crate) fn wrapper_fields<'a>(
     e: &Enum,
     variant_name: &str,
     variant: &'a Variant,
@@ -465,7 +465,11 @@ fn payload_renders_empty(ty: &DataType) -> bool {
 /// element), or an empty payload.
 ///
 /// An inlined reference (`#[specta(inline)]`) splices its target's body into a
-/// type position, so it is checked as the type it renders as.
+/// type position, so it is checked as the type it renders as. Containers are
+/// checked through, because a tuple one level down - inside an `Option`, a
+/// `Vec`, a map value, or a generic argument - still becomes a Swift tuple in
+/// the generated property type, and Swift tuples conform to neither `Codable`
+/// protocol.
 fn unsupported_payload(ty: &DataType) -> bool {
     match ty {
         DataType::Tuple(_) => true,
@@ -474,6 +478,11 @@ fn unsupported_payload(ty: &DataType) -> bool {
             Fields::Unnamed(_) => true,
             Fields::Named(fields) => fields.fields.iter().all(|(_, field)| field.ty.is_none()),
         },
+        DataType::Nullable(inner) => unsupported_payload(inner),
+        DataType::List(list) => unsupported_payload(&list.ty),
+        DataType::Map(map) => {
+            unsupported_payload(map.key_ty()) || unsupported_payload(map.value_ty())
+        }
         // `reference_to_swift` only splices an inline reference when it is not
         // an enum and not recursive; mirror that so a recursive inline
         // reference (rendered as the named type) is not rejected.
@@ -484,7 +493,14 @@ fn unsupported_payload(ty: &DataType) -> bool {
             {
                 unsupported_payload(dt)
             }
-            _ => false,
+            NamedReferenceType::Reference { generics, .. } => {
+                generics.iter().any(|(_, ty)| unsupported_payload(ty))
+            }
+            NamedReferenceType::Recursive(recursive) => recursive
+                .generics()
+                .iter()
+                .any(|(_, ty)| unsupported_payload(ty)),
+            NamedReferenceType::Inline { .. } => false,
         },
         _ => false,
     }
@@ -954,7 +970,7 @@ pub(crate) fn export_type(
             protocols.extend(sendable);
             result.push_str(&format!(
                 "public struct {}{}: {}{} {{\n",
-                name,
+                escape_swift_keyword(&name),
                 generics,
                 swift.conformance_list(&protocols),
                 generic_where
@@ -979,7 +995,7 @@ pub(crate) fn export_type(
                 protocols.extend(sendable);
                 result.push_str(&format!(
                     "public enum {}{}{}{} {{\n",
-                    name,
+                    escape_swift_keyword(&name),
                     generics,
                     if protocols.is_empty() {
                         String::new()
@@ -1035,7 +1051,10 @@ pub(crate) fn export_type(
 
             result.push_str(&format!(
                 "public enum {}{}{}{} {{\n",
-                name, generics, protocol_part, generic_where
+                escape_swift_keyword(&name),
+                generics,
+                protocol_part,
+                generic_where
             ));
             let mut enum_body = enum_to_swift(swift, types, e, generic_scope.clone(), Some(owner))?;
             // The catch-all only makes sense where a custom `Codable` reads the
@@ -1114,6 +1133,7 @@ struct CodecAttributes<'a> {
 
 /// The opening of an enum's generated `Codable` extension.
 fn codable_extension_header(enum_name: &str, attributes: CodecAttributes<'_>) -> String {
+    let enum_name = escape_swift_keyword(enum_name);
     format!(
         "\n// MARK: - {enum_name} Codable Implementation\n{}extension {enum_name}: Codable {{\n",
         attributes.deprecation
@@ -1210,6 +1230,7 @@ fn sendable_conditional_conformance(
         .collect::<Vec<_>>()
         .join(", ");
 
+    let name = escape_swift_keyword(name);
     format!("\n\n{deprecation}extension {name}: Sendable where {constraints} {{}}")
 }
 
@@ -1284,19 +1305,25 @@ fn fields_contain_recursive_reference(fields: &Fields) -> bool {
     fields_iter(fields).any(|field| field.ty.as_ref().is_some_and(contains_recursive_reference))
 }
 
-/// Check if a struct is a Duration by examining its fields
+/// Check if a struct is a Duration by examining its fields.
+///
+/// The shape has to match exactly: any user struct which merely happens to have
+/// a field named `secs` and one named `nanos` is a different type, and
+/// rendering it as `RustDuration` would silently change its field types.
 pub fn is_duration_struct(s: &specta::datatype::Struct) -> bool {
     match &s.fields {
         specta::datatype::Fields::Named(fields) => {
-            let field_names: Vec<String> = fields
-                .fields
-                .iter()
-                .map(|(name, _)| name.to_string())
-                .collect();
-            // Duration has exactly two fields: "secs" (u64) and "nanos" (u32)
-            field_names.len() == 2
-                && field_names.contains(&"secs".to_string())
-                && field_names.contains(&"nanos".to_string())
+            // Duration has exactly two fields: "secs" (u64) and "nanos" (u32).
+            // Field order is irrelevant on the wire, so both orders match.
+            fields.fields.len() == 2
+                && fields.fields.iter().all(|(name, field)| {
+                    let primitive = match name.as_ref() {
+                        "secs" => Primitive::u64,
+                        "nanos" => Primitive::u32,
+                        _ => return false,
+                    };
+                    field.ty.as_ref() == Some(&DataType::Primitive(primitive))
+                })
         }
         _ => false,
     }
@@ -1854,6 +1881,7 @@ fn unit_struct_body(struct_name: &str) -> String {
 /// parameters: the conformance holds whatever they are, since the type has no
 /// values to encode.
 fn uninhabited_enum_codable(type_name: &str, deprecation: &str) -> String {
+    let type_name = escape_swift_keyword(type_name);
     let mut extension = String::new();
     extension.push_str(&format!(
         "\n{deprecation}extension {type_name}: Codable {{\n"
@@ -2429,7 +2457,9 @@ fn reference_to_swift(
                     && !is_duration_struct(strct)
                 {
                     return match &ndt.ty {
-                        Some(_) if ndt.generics.is_empty() => Ok(swift.naming.convert(&ndt.name)),
+                        Some(_) if ndt.generics.is_empty() => {
+                            Ok(escape_swift_keyword(&swift.naming.convert(&ndt.name)))
+                        }
                         _ => Err(Error::UnsupportedType(format!(
                             "`#[specta(inline)]` struct `{}` has no Swift declaration to \
                              inline, as Swift has no anonymous struct types",
@@ -2445,7 +2475,7 @@ fn reference_to_swift(
                 NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => &[],
             };
 
-            let name = swift.naming.convert(&ndt.name);
+            let name = escape_swift_keyword(&swift.naming.convert(&ndt.name));
 
             if ndt.name.as_ref() == "String" {
                 return Ok("String".to_string());
@@ -2482,7 +2512,7 @@ fn generic_to_swift(
 ) -> Result<String, Error> {
     generic_scope
         .iter()
-        .find_map(|generic| (generic.reference() == *g).then(|| generic.name().to_string()))
+        .find_map(|generic| (generic == g).then(|| generic.name().to_string()))
         .ok_or_else(|| Error::GenericConstraint(format!("Unresolved generic reference: {g:?}")))
 }
 

@@ -8,9 +8,9 @@ use syn::{Data, DeriveInput, GenericParam, Token, parse2, punctuated::Punctuated
 use crate::derive::attr::parse::{AttrExtract, invisible, parse_attrs, unraw_raw_ident};
 
 use self::generics::{
-    BuildKind, TypeScan, add_type_to_where_clause, all_type_param_idents, build_where_clause,
-    generics_with_ident_and_bounds_only, generics_with_ident_only,
-    generics_with_ident_only_no_lifetimes, placeholder_ident, resolve_ty_expr,
+    BuildKind, TypeScan, add_type_to_where_clause, all_type_param_idents, build_generics,
+    build_lifetime_params, build_where_clause, generics_with_ident_and_bounds_only,
+    generics_with_ident_only, placeholder_ident, resolve_ty_expr, retain_build_lifetime_predicates,
     shares_field_isolation, type_with_inferred_lifetimes, used_type_params,
 };
 use self::serde::AttributeTarget;
@@ -165,7 +165,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     let raw_attrs = attrs; // Preserve raw attrs before parse_attrs shadows the variable
     let allow_deprecated = allows_deprecated(&parsed).then(|| quote!(#[allow(deprecated)]));
     let (attrs, container_attrs) = {
-        let mut attrs = parse_attrs(attrs)?;
+        // The skip list is a container attribute itself, but it has to be known
+        // before the container attributes are decoded: a skipped attribute may
+        // use syntax the shared metadata parser cannot represent.
+        let skip_attrs = skip_attr_names(attrs)?;
+        let mut attrs = parse_attrs_with_filter(attrs, &skip_attrs)?;
         let container_attrs = ContainerAttr::from_attrs(&mut attrs)?;
         (attrs, container_attrs)
     };
@@ -203,21 +207,25 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // instantiations and each macro expansion has its own.
     //
     // The identity is passed as the leading `marker, label, key` arguments of
-    // the registration entry points.
+    // the registration entry points. `_SpectaMarker` is UpperCamelCase to rustc,
+    // so the item only needs the `dead_code` allowance.
     let identity_item = quote! {
-        #[allow(dead_code, non_camel_case_types)]
-        struct __SpectaMarker;
+        #[allow(dead_code)]
+        struct _SpectaMarker;
     };
     let key = match &container_attrs.identity {
         Some(identity) => {
             let key = &identity.key;
             let version = identity.version;
-            quote!(::core::option::Option::Some((#key, #version)))
+            quote!(Some((#key, #version)))
         }
-        None => quote!(::core::option::Option::None),
+        // The generated body already writes the prelude's `None`/`Some`
+        // elsewhere, so the qualified spelling only made every registration
+        // longer.
+        None => quote!(None),
     };
     let identity = quote! {
-        ::core::any::TypeId::of::<__SpectaMarker>(),
+        ::core::any::TypeId::of::<_SpectaMarker>(),
         concat!(module_path!(), "::", stringify!(#raw_ident)),
         #key
     };
@@ -236,8 +244,19 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // does, so the context has to exist first.
     let items = { decode_items(&names, &container_attrs, data)? };
 
-    let used_type_params =
-        { used_type_params(generics, data, container_attrs.r#type.as_ref(), &items)? };
+    let used_type_params = {
+        // Parsed before the scan because a conversion type resolves through the
+        // same generic context a field type does.
+        let conversions =
+            serde::conversion_types(retained_attrs(raw_attrs, &container_attrs.skip_attrs))?;
+        used_type_params(
+            generics,
+            data,
+            container_attrs.r#type.as_ref(),
+            &items,
+            &conversions,
+        )?
+    };
     let used_generic_types = &used_type_params.idents;
 
     let (bounded, has_const_param) = {
@@ -252,6 +271,31 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             .any(|param| matches!(param, GenericParam::Const(_)));
         (bounded, has_const_param)
     };
+
+    // The bounds `build` carries, and the container lifetimes they name. The
+    // build fns declare those lifetimes so a bound like `T: Trait<'a>` can be
+    // kept; a field type's arguments keep the same lifetimes rather than
+    // inferring them, which cannot satisfy their outlives relations.
+    //
+    // `build` resolves field types with the *concrete* generic arguments (so any
+    // bounds a field's own type declaration requires are satisfied) and the
+    // declaration then rewrites those arguments back to `Generic` placeholders.
+    // It therefore needs the declared inline bounds on the parameter list plus
+    // the container's `where` clause, the `#[specta(bound = "...")]` override
+    // and the automatic `Type` predicates.
+    let mut build_ty_where_bound = build_where_clause(
+        &crate_ref,
+        generics,
+        container_attrs.bound.as_deref(),
+        used_generic_types,
+    );
+    let build_lifetimes = build_ty_where_bound
+        .as_ref()
+        .map(|clause| build_lifetime_params(generics, &clause.predicates))
+        .unwrap_or_default();
+    if let Some(clause) = &mut build_ty_where_bound {
+        retain_build_lifetime_predicates(clause, &build_lifetimes);
+    }
 
     // Where the container-level runtime attributes are written. Without a
     // container type override the shape of the built datatype is known from the
@@ -340,6 +384,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             Ok((container_attrs_apply, enum_attrs_apply))
         };
 
+    // Both builds lower the same attributes, and callers need the declaration's
+    // copy for several decisions before the body is built. Lower each once.
+    let concrete_container_attrs = container_applies(BuildKind::Concrete)?;
+    let declaration_container_attrs = container_applies(BuildKind::Declaration)?;
+
     // `#[specta(type = ..)]` replaces the struct/enum node the container
     // attributes are normally written to, so they are written to the declaration
     // instead, with the same lowering. Which of them still apply to the replaced
@@ -354,12 +403,23 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         None
     };
 
-    // Whether the container attributes resolve a user type at all. The
-    // placeholder fast path cannot be used then, because it resolves every user
-    // type at the placeholder parameters.
-    let container_resolves_user_type = {
-        let (container, enum_) = container_applies(BuildKind::Declaration)?;
-        container.is_some() || enum_.is_some()
+    // Whether a container attribute resolves a user type naming one of the
+    // parameters. Only a serde `from`/`try_from`/`into` conversion can: it
+    // records the resolved type as a `DataType`, so a build at the placeholder
+    // parameters would record the placeholder instead of the argument. Every
+    // other attribute is a string or a flag, so both builds record the same
+    // value and the declaration can be built from the concrete one.
+    let container_names_param = {
+        let names_param = |(container, enum_): &(Option<TokenStream>, Option<TokenStream>)| {
+            container
+                .as_ref()
+                .is_some_and(|apply| names_type_param(apply, generics))
+                || enum_
+                    .as_ref()
+                    .is_some_and(|apply| names_type_param(apply, generics))
+        };
+
+        names_param(&concrete_container_attrs) || names_param(&declaration_container_attrs)
     };
 
     // `#[specta(bound = "")]` erases the parameters from the exported
@@ -402,7 +462,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         && container_attrs.bound.is_none()
         && generics.where_clause.is_none()
         && !has_const_param
-        && !container_resolves_user_type
+        && !container_names_param
         && generics
             .params
             .iter()
@@ -412,9 +472,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // The result is wrapped in an invisible group: `wrap_body`, `build_fns` and
     // the final `quote!` each interpolate it again, and each interpolation would
     // otherwise clone every identifier in the datatype.
-    let build_body = |build: BuildKind| -> syn::Result<(TokenStream, bool)> {
+    let build_body = |build: BuildKind,
+                      enum_attrs_apply: &Option<TokenStream>|
+     -> syn::Result<(TokenStream, bool)> {
         let (body, uses_params) = if let Some(container_ty) = &container_attrs.r#type {
-            let container_ty = type_with_inferred_lifetimes(container_ty);
+            let container_ty = type_with_inferred_lifetimes(container_ty, &build_lifetimes);
             let resolved =
                 resolve_ty_expr(&names, &container_ty, used_generic_types, &bounded, build);
             let resolve = resolved.tokens;
@@ -431,21 +493,20 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     items,
                     used_generic_types,
                     &bounded,
+                    &build_lifetimes,
                     build,
                 ),
-                (Data::Enum(data), ContainerItems::Enum(items)) => {
-                    let (_, enum_attrs_apply) = container_applies(build)?;
-                    parse_enum(
-                        &names,
-                        &container_attrs,
-                        data,
-                        items,
-                        used_generic_types,
-                        &bounded,
-                        enum_attrs_apply.as_ref(),
-                        build,
-                    )
-                }
+                (Data::Enum(data), ContainerItems::Enum(items)) => parse_enum(
+                    &names,
+                    &container_attrs,
+                    data,
+                    items,
+                    used_generic_types,
+                    &bounded,
+                    &build_lifetimes,
+                    enum_attrs_apply.as_ref(),
+                    build,
+                ),
                 (Data::Union(data), _) => Err(syn::Error::new_spanned(
                     data.union_token,
                     "specta: Union types are not supported by Specta yet!",
@@ -470,56 +531,51 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // what makes the cursor bookkeeping in `definition` dead for such a
     // container: nothing `build` runs can consume a slot of the enclosing scope,
     // so the cursor it observes is the one it leaves behind.
-    let wrap_body = |dt_expr: TokenStream, build: BuildKind| -> syn::Result<TokenStream> {
-        let (container_attrs_apply, _) = container_applies(build)?;
-        let dt_expr = if let Some(apply) = &container_attrs_apply {
-            quote! {{
-                let mut e = #dt_expr;
-                #apply
-                e
-            }}
-        } else {
-            dt_expr
-        };
+    let wrap_body =
+        |dt_expr: TokenStream, container_attrs_apply: &Option<TokenStream>| -> TokenStream {
+            let dt_expr = if let Some(apply) = container_attrs_apply {
+                quote! {{
+                    let mut e = #dt_expr;
+                    #apply
+                    e
+                }}
+            } else {
+                dt_expr
+            };
 
-        // Interpolated again below and by `build_fns`; the group makes those
-        // copies free.
-        let dt_expr = invisible(dt_expr);
+            // Interpolated again below and by `build_fns`; the group makes those
+            // copies free.
+            let dt_expr = invisible(dt_expr);
 
-        Ok(
             if shares_field_isolation(used_generic_types) && !uses_define_named {
                 // The body is an expression, so the closure needs no block of its own.
                 quote!(types.with_generic_substitution_fn(&[], |types| #dt_expr))
             } else {
                 dt_expr
-            },
-        )
-    };
+            }
+        };
 
-    let concrete_dt_expr = wrap_body(build_body(BuildKind::Concrete)?.0, BuildKind::Concrete)?;
+    let concrete_dt_expr = {
+        let (dt_expr, _) = build_body(BuildKind::Concrete, &concrete_container_attrs.1)?;
+        wrap_body(dt_expr, &concrete_container_attrs.0)
+    };
     let (declaration_dt_expr, declaration_uses_params) =
         if needs_declaration && !declaration_from_placeholders {
-            let (dt_expr, uses_params) = build_body(BuildKind::Declaration)?;
+            let (dt_expr, uses_params) =
+                build_body(BuildKind::Declaration, &declaration_container_attrs.1)?;
             // The container's runtime attributes resolve their own `from`/`into`
             // types, which may name a parameter; the declaration build would
             // then name one too.
-            let (container, enum_) = container_applies(BuildKind::Declaration)?;
-            let uses_params = uses_params
-                || container
-                    .as_ref()
-                    .is_some_and(|apply| names_type_param(apply, generics))
-                || enum_
-                    .as_ref()
-                    .is_some_and(|apply| names_type_param(apply, generics));
+            let uses_params = uses_params || container_names_param;
             (
-                Some(wrap_body(dt_expr, BuildKind::Declaration)?),
+                Some(wrap_body(dt_expr, &declaration_container_attrs.0)),
                 uses_params,
             )
         } else {
             (None, false)
         };
 
-    let (bounds, type_args, where_bound, build_ty_where_bound, build_ty_bounds) = {
+    let (bounds, type_args, where_bound, build_ty_bounds) = {
         let bounds = { generics_with_ident_and_bounds_only(generics) };
         let type_args = { generics_with_ident_only(generics) };
         let where_bound = add_type_to_where_clause(
@@ -528,32 +584,12 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             container_attrs.bound.as_deref(),
             used_generic_types,
         );
-        // `build` resolves field types with the *concrete* generic arguments (so any
-        // bounds a field's own type declaration requires are satisfied) and the
-        // declaration then rewrites those arguments back to `Generic` placeholders.
-        // It therefore needs the declared inline bounds on the parameter list plus
-        // the container's `where` clause, the `#[specta(bound = "...")]` override
-        // and the automatic `Type` predicates.
-        let build_ty_where_bound = {
-            build_where_clause(
-                &crate_ref,
-                generics,
-                container_attrs.bound.as_deref(),
-                used_generic_types,
-            )
-        };
         let build_ty_bounds = {
             // Quoted once per build fn and interpolated again as an argument;
             // a group makes every use after the first a reference-count bump.
-            generics_with_ident_only_no_lifetimes(generics).map(invisible)
+            build_generics(generics, build_ty_where_bound.as_ref()).map(invisible)
         };
-        (
-            bounds,
-            type_args,
-            where_bound,
-            build_ty_where_bound,
-            build_ty_bounds,
-        )
+        (bounds, type_args, where_bound, build_ty_bounds)
     };
 
     // `build_ty_where_bound` is quoted into both build fns; quote it once.
@@ -581,16 +617,15 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         // The declaration attributes are written by a `fn` item, which the
         // registration call takes as a `fn` pointer like the builds. Its values
         // never name a parameter, so it is compiled once per container.
-        let (attributes_fn, attributes_arg, attributes_stmt) = match &declaration_attributes {
-            None => (None, quote!(::core::option::Option::None), None),
+        let (attributes_fn, attributes_arg) = match &declaration_attributes {
+            None => (None, quote!(None)),
             Some(body) => (
                 Some(quote! {
                     fn __attributes(_: &mut #types, attributes: &mut #dt::Attributes) {
                         #body
                     }
                 }),
-                quote!(::core::option::Option::Some(__attributes)),
-                Some(quote!(__attributes(types, &mut ndt.attributes);)),
+                quote!(Some(__attributes)),
             ),
         };
 
@@ -742,7 +777,6 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         // A parameter default can name another parameter (`U = T`), so its
         // declarations are resolved at runtime and cannot live in the `static` spec
         // the other instantiations use.
-        let uses_instantiation = !instantiation_params.is_empty();
         let docs_arg = &container_attrs.common.doc;
         let instantiation_generic_identities = if erase_generics {
             Vec::new()
@@ -762,6 +796,20 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             deprecated
                 .map(|deprecated| deprecated_as_tokens(dt, deprecated))
                 .unwrap_or_else(|| quote!(None))
+        };
+        // The entry points that take a borrow point at a `static`, so no
+        // monomorphised `definition` needs a drop flag or a cleanup path for an
+        // owned `Option<Deprecated>`. `Into::into` is not callable in a const
+        // context, hence the separate const form.
+        let (deprecated_static, deprecated_borrowed_arg) = match deprecated {
+            Some(deprecated) => {
+                let tokens = deprecated_as_const_tokens(dt, deprecated);
+                (
+                    invisible(quote!(static __SPECTA_DEPRECATED: #dt::Deprecated = #tokens;)),
+                    invisible(quote!(Some(&__SPECTA_DEPRECATED))),
+                )
+            }
+            None => (TokenStream::new(), quote!(None)),
         };
 
         // The nested functions that build the datatype. A container with used type
@@ -884,52 +932,34 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     )
                 }
             } else if instantiation_params.is_empty() {
-                let docs = (!container_attrs.common.doc.is_empty()).then(|| {
-                    let docs = &container_attrs.common.doc;
-                    quote! {
-                        ndt.docs = #docs.into();
-                    }
-                });
-                let generics = (!generics_for_ndt.is_empty()).then(|| {
-                    if has_generic_default {
-                        quote! {
-                            ndt.generics = ::std::vec::Vec::from([#(#generics_for_ndt),*]).into();
-                        }
-                    } else {
-                        quote! {
-                            static GENERICS: &[#dt::GenericDefinition] = &[#(#generics_for_ndt),*];
-                            ndt.generics = GENERICS.into();
-                        }
-                    }
-                });
-                let deprecated_stmt = deprecated.map(|deprecated| {
-                    let tokens = deprecated_as_tokens(dt, deprecated);
-                    quote!(ndt.deprecated = #tokens;)
-                });
-                let ndt_ty =
-                    (!container_attrs.inline).then(|| quote!(ndt.ty = Some(#build_fn(types));));
-
+                // A const parameter or `#[specta(inline)]` keeps the container off
+                // `define_named`, but it declares no type parameters: an unused
+                // parameter would have pushed a `Skipped` entry above, so the
+                // generic list and the parameter table are both empty here. The
+                // metadata builder, the parameter resolution and the inline
+                // wrapping then live in `specta` instead of being assembled here.
+                let inline = container_attrs.inline;
                 quote! {
-                    #dt::NamedDataType::init_with_sentinel(
-                        #identity,
-                        &[],
-                        &[],
-                        #has_const_param,
-                        false,
-                        types.generic_substitution_cursor(),
-                        types,
-                        |types, ndt| {
-                            ndt.name = #name.into();
-                            ndt.module_path = module_path!().into();
-                            #generics
-                            #docs
-                            #deprecated_stmt
-                            #attributes_stmt
+                    {
+                        #deprecated_static
 
-                            #ndt_ty
-                        },
-                        #build_ty_arg
-                    ).into()
+                        types.define_instantiation_params(
+                            #identity,
+                            #name,
+                            module_path!(),
+                            &[] as &[#dt::GenericDefinition],
+                            #docs_arg,
+                            #deprecated_borrowed_arg,
+                            #attributes_arg,
+                            &[],
+                            &[],
+                            #has_const_param,
+                            #inline,
+                            false,
+                            #build_ty_arg,
+                            #build_reference_arg,
+                        )
+                    }
                 }
             } else {
                 let inline = container_attrs.inline;
@@ -985,24 +1015,6 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                             __SPECTA_GENERICS
                         })
                     });
-                    // The same value in a `static`, which this path points at: an
-                    // owned `Option<Deprecated>` argument is a temporary that every
-                    // monomorphised `definition` would need a drop flag and cleanup
-                    // path for. `Into::into` is not callable in a const context,
-                    // hence the separate const form.
-                    let (deprecated_static, deprecated_borrowed_arg) = match deprecated {
-                        Some(deprecated) => {
-                            let tokens = deprecated_as_const_tokens(dt, deprecated);
-                            (
-                                invisible(
-                                    quote!(static __SPECTA_DEPRECATED: #dt::Deprecated = #tokens;),
-                                ),
-                                invisible(quote!(Some(&__SPECTA_DEPRECATED))),
-                            )
-                        }
-                        None => (TokenStream::new(), quote!(None)),
-                    };
-
                     quote! {
                         {
                             #deprecated_static
@@ -1029,11 +1041,9 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             }
         };
 
-        let definition = invisible(if container_attrs.inline && !uses_instantiation {
-            quote!(#dt::inline(types, |types| #definition))
-        } else {
-            definition
-        });
+        // Every non-`define_named` entry point above takes the inline flag and
+        // enters the wrapper itself, so the definition is the expression as built.
+        let definition = invisible(definition);
 
         (
             definition,
@@ -1209,4 +1219,43 @@ fn bounded_params<'a>(
             inline || where_clause || custom
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quote::quote;
+
+    /// A skipped attribute is filtered before the full list is decoded, so its
+    /// syntax only has to be valid for whatever registered it.
+    #[test]
+    fn container_skip_attr_filters_before_parsing() {
+        let input = quote! {
+            #[specta(skip_attr = "custom")]
+            #[custom(flag = %value)]
+            struct Skipped {
+                a: String,
+            }
+        };
+
+        expand_tokens(input).expect("a skipped container attribute should not be parsed");
+    }
+
+    /// The impl appends the input's parameters to the remote path, so a path
+    /// with its own arguments used to emit `Remote<T><T>`.
+    #[test]
+    fn remote_rejects_generic_arguments() {
+        let input = quote! {
+            #[specta(remote = some::Remote<T>)]
+            struct Local<T> {
+                a: T,
+            }
+        };
+
+        let err = expand_tokens(input).expect_err("remote arguments should be rejected");
+        assert!(
+            err.to_string().contains("without generic arguments"),
+            "{err}"
+        );
+    }
 }

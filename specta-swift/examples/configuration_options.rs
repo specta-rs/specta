@@ -28,7 +28,7 @@ enum ApiResponse<T> {
 struct GenericContainer<T, U> {
     primary: T,
     secondary: U,
-    metadata: Option<Vec<(String, String)>>,
+    metadata: Option<Vec<String>>,
 }
 
 fn main() {

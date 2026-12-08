@@ -380,6 +380,13 @@ fn render_struct(
                 let Some(ty) = &field.ty else { continue };
                 render_docs(out, &field.docs, depth + 1);
                 render_deprecated(out, field.deprecated.as_ref(), depth + 1);
+                render_serde_member(
+                    out,
+                    exporter,
+                    &field.attributes,
+                    SerdeMember::Field,
+                    depth + 1,
+                );
                 let ident = identifier(field_name, &format!("{}.{}", rust_path(ndt), field_name))?;
                 let ty = render_field_type(
                     exporter,
@@ -414,6 +421,13 @@ fn render_enum(
         let variant_name = identifier(variant_name, &variant_path)?;
         render_docs(out, &variant.docs, depth + 1);
         render_deprecated(out, variant.deprecated.as_ref(), depth + 1);
+        render_serde_member(
+            out,
+            exporter,
+            &variant.attributes,
+            SerdeMember::Variant,
+            depth + 1,
+        );
         match &variant.fields {
             Fields::Unit => line(out, depth + 1, &format!("{variant_name},")),
             Fields::Unnamed(fields)
@@ -449,6 +463,13 @@ fn render_enum(
                     render_docs(out, &field.docs, depth + 2);
                     render_deprecated(out, field.deprecated.as_ref(), depth + 2);
                     let path = format!("{variant_path}.{field_name}");
+                    render_serde_member(
+                        out,
+                        exporter,
+                        &field.attributes,
+                        SerdeMember::Field,
+                        depth + 2,
+                    );
                     let field_name = identifier(field_name, &path)?;
                     let ty = render_field_type(exporter, format, types, field, ty, &path)?;
                     line(out, depth + 2, &format!("{field_name}: {ty},"));
@@ -1015,6 +1036,50 @@ fn render_serde_container(
         line(out, depth, &format!("#[serde({})]", args.join(", ")));
     }
     Ok(())
+}
+
+/// Which declaration a serde attribute is being rendered for.
+#[derive(Clone, Copy)]
+enum SerdeMember {
+    Field,
+    Variant,
+}
+
+/// Emit the serde rename a field or variant needs to keep the wire name it was
+/// declared with.
+///
+/// The Rust exporter renders the graph's Rust names as identifiers, but a
+/// field-level rename (or a variant rename) overrides the container rule and is
+/// not otherwise represented in the generated source. Without it the generated
+/// type serialises the identifier instead of the renamed key, which is a
+/// different wire contract.
+fn render_serde_member(
+    out: &mut String,
+    exporter: &Rust,
+    attributes: &Attributes,
+    member: SerdeMember,
+    depth: usize,
+) {
+    if !has_serde_derive(exporter) {
+        return;
+    }
+
+    let mut args = Vec::new();
+    let (serialize, deserialize) = match member {
+        SerdeMember::Field => (
+            "serde:field:rename_serialize",
+            "serde:field:rename_deserialize",
+        ),
+        SerdeMember::Variant => (
+            "serde:variant:rename_serialize",
+            "serde:variant:rename_deserialize",
+        ),
+    };
+    push_serde_rename(&mut args, attributes, "rename", serialize, deserialize);
+
+    if !args.is_empty() {
+        line(out, depth, &format!("#[serde({})]", args.join(", ")));
+    }
 }
 
 /// Render a container rename, collapsing the serialize/deserialize pair back

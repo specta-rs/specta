@@ -102,7 +102,12 @@ fn rust_type_path(ndt: &NamedDataType) -> Cow<'static, str> {
 }
 
 fn module_prefixed_type_name(ndt: &NamedDataType) -> String {
-    let mut name = ndt.module_path.split("::").collect::<Vec<_>>().join("_");
+    let mut name = ndt
+        .module_path
+        .split("::")
+        .map(|segment| segment.strip_prefix("r#").unwrap_or(segment))
+        .collect::<Vec<_>>()
+        .join("_");
     if !name.is_empty() {
         name.push('_');
     }
@@ -113,7 +118,9 @@ fn module_prefixed_type_name(ndt: &NamedDataType) -> String {
 fn exported_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<'a, str> {
     match exporter.layout {
         Layout::ModulePrefixedName => Cow::Owned(module_prefixed_type_name(ndt)),
-        _ => ndt.name.clone(),
+        // Borrow the name: it lives as long as the graph, so cloning it here
+        // copies a `String` that the caller only reads.
+        _ => Cow::Borrowed(ndt.name.as_ref()),
     }
 }
 
@@ -122,13 +129,13 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
         Layout::ModulePrefixedName => Cow::Owned(module_prefixed_type_name(ndt)),
         Layout::Namespaces => {
             if ndt.module_path.is_empty() {
-                ndt.name.clone()
+                Cow::Borrowed(ndt.name.as_ref())
             } else {
                 let mut path =
                     ndt.module_path
                         .split("::")
                         .fold("$s$.".to_string(), |mut s, segment| {
-                            s.push_str(segment);
+                            s.push_str(&crate::exporter::namespace_segment(segment));
                             s.push('.');
                             s
                         });
@@ -140,7 +147,7 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
             let current_module_path = crate::references::current_module_path().unwrap_or_default();
 
             if ndt.module_path == current_module_path {
-                ndt.name.clone()
+                Cow::Borrowed(ndt.name.as_ref())
             } else {
                 let mut path = crate::exporter::module_alias(&ndt.module_path);
                 path.push('.');
@@ -148,17 +155,25 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
                 Cow::Owned(path)
             }
         }
-        _ => ndt.name.clone(),
+        _ => Cow::Borrowed(ndt.name.as_ref()),
     }
 }
 
 fn inner_comments(
+    exporter: &Exporter,
     deprecated: Option<&Deprecated>,
     docs: &str,
     other: String,
     start_with_newline: bool,
     prefix: &str,
 ) -> String {
+    // JSDoc renders the whole file inside a single block comment, so a comment
+    // here would close it early. The same docs reach the output through the
+    // `@property` description anyway.
+    if exporter.jsdoc {
+        return other;
+    }
+
     let mut comments = String::new();
     js_doc(&mut comments, docs, deprecated);
     if comments.is_empty() {
@@ -186,12 +201,15 @@ fn inner_comments(
 /// combined text first.
 fn push_comments(
     s: &mut String,
+    exporter: &Exporter,
     deprecated: Option<&Deprecated>,
     docs: &str,
     start_with_newline: bool,
     prefix: &str,
 ) {
-    if docs.is_empty() && deprecated.is_none() {
+    // See `inner_comments`: a nested block comment would terminate the JSDoc
+    // typedef comment that contains every declaration.
+    if exporter.jsdoc || (docs.is_empty() && deprecated.is_none()) {
         return;
     }
 
@@ -729,8 +747,13 @@ fn append_typedef_body(
     indent: &str,
     alias_cycles: &mut AliasCycles,
 ) -> Result<(), Error> {
-    let name = &dt.name;
-    let mut type_name = String::from(name.as_ref());
+    // JSDoc declarations share the TypeScript exporter's name rules: reject
+    // keywords and invalid characters, and apply the layout's exported name so
+    // `ModulePrefixedName` declarations match the references they are used in.
+    let raw_name = exported_type_name(exporter, dt);
+    let name =
+        sanitise_type_name(dt, raw_name.as_ref()).map_err(|err| err.with_named_datatype(dt))?;
+    let mut type_name = String::from(name);
     write_generic_parameters(
         &mut type_name,
         exporter,
@@ -1955,6 +1978,7 @@ fn unnamed_fields_datatype(
                 force_inline,
             )?;
             s.push_str(&inner_comments(
+                exporter,
                 field.deprecated.as_ref(),
                 &field.docs,
                 v,
@@ -1992,6 +2016,7 @@ fn unnamed_fields_datatype(
                     v.push('?');
                 }
                 s.push_str(&inner_comments(
+                    exporter,
                     field.deprecated.as_ref(),
                     &field.docs,
                     v,
@@ -2104,6 +2129,7 @@ fn struct_dt(
                 s.push('\n');
                 push_comments(
                     s,
+                    exporter,
                     field.deprecated.as_ref(),
                     &field.docs,
                     false,
@@ -2433,6 +2459,7 @@ fn enum_variant_datatype(
                 )?;
 
                 regular_fields.push(inner_comments(
+                    exporter,
                     field.deprecated.as_ref(),
                     &field.docs,
                     other,
@@ -3549,6 +3576,7 @@ fn enum_dt(
         .zip(rendered_variants)
         .map(|((_, variant), rendered)| {
             inner_comments(
+                exporter,
                 variant.deprecated.as_ref(),
                 &variant.docs,
                 rendered.value,

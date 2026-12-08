@@ -2,12 +2,15 @@ use std::{
     any::{Any, TypeId},
     borrow::Cow,
     fmt, hash,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use crate::{
     Types,
-    datatype::{Generic, Map, NamedDataType, Primitive},
+    datatype::{Generic, Map, Primitive, named_type_path},
 };
 
 use super::DataType;
@@ -133,40 +136,18 @@ impl fmt::Debug for RecursiveInlineType {
 }
 
 impl RecursiveInlineFrame {
-    pub(crate) fn new(
-        types: &Types,
-        ndt: &NamedDataType,
-        generics: &[(Generic, DataType)],
-    ) -> Self {
-        Self::new_inner(types, named_type_path(ndt), generics)
-    }
-
-    pub(crate) fn from_type_path(
-        types: &Types,
-        type_name: Cow<'static, str>,
-        generics: &[(Generic, DataType)],
-    ) -> Self {
-        Self::new_inner(types, type_name, generics)
-    }
-
     /// Describes the `id` use site with `generics`.
     ///
     /// This is only called when a cycle is actually reported, so the (allocating)
     /// path rendering and generic formatting stay off the common resolution path.
     pub(crate) fn describe(types: &Types, id: &NamedId, generics: &[(Generic, DataType)]) -> Self {
-        match types.types.get(id).and_then(|slot| slot.ndt()) {
-            Some(ndt) => Self::new(types, ndt, generics),
+        let type_name = match types.types.get(id).and_then(|slot| slot.ndt()) {
+            Some(ndt) => named_type_path(ndt),
             // The entry can only disappear if the definition is being rebuilt
             // after a panic; fall back to the identity itself.
-            None => Self::from_type_path(types, id.display(), generics),
-        }
-    }
+            None => id.display(),
+        };
 
-    fn new_inner(
-        types: &Types,
-        type_name: Cow<'static, str>,
-        generics: &[(Generic, DataType)],
-    ) -> Self {
         Self {
             type_name,
             generics: generics
@@ -192,14 +173,6 @@ impl fmt::Debug for RecursiveInlineFrame {
             f.write_str(generic)?;
         }
         f.write_str(">")
-    }
-}
-
-fn named_type_path(ndt: &NamedDataType) -> Cow<'static, str> {
-    if ndt.module_path.is_empty() {
-        ndt.name.clone()
-    } else {
-        Cow::Owned(format!("{}::{}", ndt.module_path, ndt.name))
     }
 }
 
@@ -421,7 +394,7 @@ impl From<Reference> for DataType {
 ///
 /// A keyed declaration opts into a shared identity: every implementation with
 /// the same key is one declaration, regardless of where it was written.
-/// Dynamic types use an Arc pointer.
+/// Dynamic types are numbered from a process-wide counter.
 #[derive(Clone)]
 pub(crate) enum NamedId {
     /// One id per `impl Type` block.
@@ -431,7 +404,7 @@ pub(crate) enum NamedId {
     /// Opt-in shared identity. Every impl with this key is one declaration.
     Key(&'static str),
     /// [`Types::declare`](crate::Types::declare).
-    Dynamic(Arc<()>),
+    Dynamic(u64),
 }
 
 impl PartialEq for NamedId {
@@ -439,7 +412,7 @@ impl PartialEq for NamedId {
         match (self, other) {
             (NamedId::Impl { marker: a, .. }, NamedId::Impl { marker: b, .. }) => a == b,
             (NamedId::Key(a), NamedId::Key(b)) => a == b,
-            (NamedId::Dynamic(a), NamedId::Dynamic(b)) => Arc::ptr_eq(a, b),
+            (NamedId::Dynamic(a), NamedId::Dynamic(b)) => a == b,
             _ => false,
         }
     }
@@ -447,6 +420,17 @@ impl PartialEq for NamedId {
 impl Eq for NamedId {}
 
 impl NamedId {
+    /// A fresh identity for a declaration created by
+    /// [`Types::declare`](crate::Types::declare).
+    ///
+    /// The number only has to be unique within the process, which a counter
+    /// gives without the heap allocation every `Arc<()>` identity needed.
+    pub(crate) fn dynamic() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
+        Self::Dynamic(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
     /// The id and version of a declaration registered through the hidden
     /// entry points.
     ///
@@ -471,7 +455,7 @@ impl NamedId {
         match self {
             NamedId::Impl { label, .. } => Cow::Borrowed(label),
             NamedId::Key(key) => Cow::Borrowed(key),
-            NamedId::Dynamic(p) => Cow::Owned(format!("d{:p}", Arc::as_ptr(p))),
+            NamedId::Dynamic(id) => Cow::Owned(format!("d{id}")),
         }
     }
 }
@@ -481,7 +465,7 @@ impl hash::Hash for NamedId {
         match self {
             NamedId::Impl { marker, .. } => marker.hash(state),
             NamedId::Key(key) => key.hash(state),
-            NamedId::Dynamic(p) => std::ptr::hash(Arc::as_ptr(p), state),
+            NamedId::Dynamic(id) => id.hash(state),
         }
     }
 }
@@ -491,7 +475,7 @@ impl fmt::Debug for NamedId {
         match self {
             NamedId::Impl { label, .. } => write!(f, "i:{label}"),
             NamedId::Key(key) => write!(f, "k:{key}"),
-            NamedId::Dynamic(p) => write!(f, "d{:p}", Arc::as_ptr(p)),
+            NamedId::Dynamic(id) => write!(f, "d{id}"),
         }
     }
 }

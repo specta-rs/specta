@@ -2385,3 +2385,327 @@ fn flat_opt_phases_format_does_not_split() {
         "expected:\n{expected}\n\ngot:\n{rendered}"
     );
 }
+
+// --- A newtype or `#[serde(transparent)]` wrapper around `Option<T>` behaves
+// exactly like a bare `Option<T>` under `#[serde(flatten)]`: serde's
+// `FlatMapSerializer` forwards through the wrapper, so `None` contributes
+// nothing. Only a top-level `Nullable` used to be recognised, so these fields
+// were intersected as mandatory and the exported type rejected serde's own
+// `None` output (`{"a":1}`).
+
+#[derive(Debug, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct OptionWrapper(Option<Inner1>);
+
+#[derive(Debug, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct TransparentOptionWrapper {
+    inner: Option<Inner1>,
+}
+
+#[derive(Debug, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct FlatWrappedOption {
+    a: i32,
+    #[serde(flatten)]
+    wrapped: OptionWrapper,
+}
+
+#[derive(Debug, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct FlatTransparentOption {
+    a: i32,
+    #[serde(flatten)]
+    wrapped: TransparentOptionWrapper,
+}
+
+#[derive(Debug, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalWrappedOption {
+    A {
+        #[serde(flatten)]
+        wrapped: OptionWrapper,
+    },
+}
+
+#[test]
+fn wrapped_flat_option_serde_evidence() {
+    assert_eq!(
+        serde_json::to_string(&FlatWrappedOption {
+            a: 1,
+            wrapped: OptionWrapper(None),
+        })
+        .unwrap(),
+        r#"{"a":1}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&FlatWrappedOption {
+            a: 1,
+            wrapped: OptionWrapper(Some(Inner1 { x: 2 })),
+        })
+        .unwrap(),
+        r#"{"a":1,"x":2}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&FlatTransparentOption {
+            a: 1,
+            wrapped: TransparentOptionWrapper { inner: None },
+        })
+        .unwrap(),
+        r#"{"a":1}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&InternalWrappedOption::A {
+            wrapped: OptionWrapper(None),
+        })
+        .unwrap(),
+        r#"{"t":"A"}"#
+    );
+
+    assert!(
+        serde_json::from_str::<FlatWrappedOption>(r#"{"a":1}"#)
+            .unwrap()
+            .wrapped
+            .0
+            .is_none()
+    );
+}
+
+#[test]
+fn wrapped_flat_option_exports_the_absent_branch() {
+    let wrapped = Typescript::default()
+        .export(
+            &Types::default().register::<FlatWrappedOption>(),
+            specta_serde::Format,
+        )
+        .expect("typescript export should succeed");
+    assert!(
+        wrapped.contains("} & OptionWrapper | {\n\ta: number,\n}"),
+        "the absent wrapper branch must be exported:\n{wrapped}"
+    );
+
+    let transparent = Typescript::default()
+        .export(
+            &Types::default().register::<FlatTransparentOption>(),
+            specta_serde::Format,
+        )
+        .expect("typescript export should succeed");
+    assert!(
+        transparent.contains("} & TransparentOptionWrapper | {\n\ta: number,\n}"),
+        "the absent transparent-wrapper branch must be exported:\n{transparent}"
+    );
+
+    let internal = Typescript::default()
+        .export(
+            &Types::default().register::<InternalWrappedOption>(),
+            specta_serde::Format,
+        )
+        .expect("typescript export should succeed");
+    assert!(
+        internal.contains("} & OptionWrapper | {\n\tt: \"A\",\n}"),
+        "the tag must also be exported in the absent branch:\n{internal}"
+    );
+}
+
+// --- Too many optional parts to enumerate every combination. ---
+//
+// The subset expansion needs `2^n` branches: 6 optional parts are already 64
+// branches and 70 would be `1 << 70`, which overflows a `usize` and panicked.
+// Past `MAX_EXPANDED_OPTIONAL_PARTS` the same set is written as a product
+// instead, so these must export without panicking and in output that grows
+// linearly with the number of parts.
+
+macro_rules! flattened_option_parts {
+    ($with_base:ident, $without_base:ident; $($field:ident => $inner:ident),* $(,)?) => {
+        $(
+            #[derive(Debug, Type, Serialize, Deserialize)]
+            #[specta(collect = false)]
+            struct $inner {
+                $field: String,
+            }
+        )*
+
+        #[derive(Debug, Type, Serialize, Deserialize)]
+        #[specta(collect = false)]
+        struct $with_base {
+            base: i32,
+            $(#[serde(flatten)] $field: Option<$inner>,)*
+        }
+
+        #[derive(Debug, Type, Serialize, Deserialize)]
+        #[specta(collect = false)]
+        struct $without_base {
+            $(#[serde(flatten)] $field: Option<$inner>,)*
+        }
+    };
+}
+
+flattened_option_parts!(FlatSixOpt, FlatSixOptWithoutBase; f0 => I0, f1 => I1, f2 => I2, f3 => I3, f4 => I4, f5 => I5);
+
+flattened_option_parts!(FlatSeventyOpt, FlatSeventyOptWithoutBase;
+    p0 => P0, p1 => P1, p2 => P2, p3 => P3, p4 => P4,
+    p5 => P5, p6 => P6, p7 => P7, p8 => P8, p9 => P9,
+    p10 => P10, p11 => P11, p12 => P12, p13 => P13, p14 => P14,
+    p15 => P15, p16 => P16, p17 => P17, p18 => P18, p19 => P19,
+    p20 => P20, p21 => P21, p22 => P22, p23 => P23, p24 => P24,
+    p25 => P25, p26 => P26, p27 => P27, p28 => P28, p29 => P29,
+    p30 => P30, p31 => P31, p32 => P32, p33 => P33, p34 => P34,
+    p35 => P35, p36 => P36, p37 => P37, p38 => P38, p39 => P39,
+    p40 => P40, p41 => P41, p42 => P42, p43 => P43, p44 => P44,
+    p45 => P45, p46 => P46, p47 => P47, p48 => P48, p49 => P49,
+    p50 => P50, p51 => P51, p52 => P52, p53 => P53, p54 => P54,
+    p55 => P55, p56 => P56, p57 => P57, p58 => P58, p59 => P59,
+    p60 => P60, p61 => P61, p62 => P62, p63 => P63, p64 => P64,
+    p65 => P65, p66 => P66, p67 => P67, p68 => P68, p69 => P69,
+);
+
+#[test]
+fn flat_six_opt_exports_factored_product() {
+    let rendered = Typescript::default()
+        .export(
+            &Types::default().register::<FlatSixOpt>(),
+            specta_serde::Format,
+        )
+        .expect("export should succeed");
+
+    // `Base & (Base & I0 | Base) & ... & (Base & I5 | Base)`: one factor per
+    // optional part instead of the 64 subset branches.
+    assert!(
+        rendered.contains(
+            "export type FlatSixOpt = ({\n\tbase: number,\n} & I0 | {\n\tbase: number,\n}) & ({\n\tbase: number,\n} & I1 | {\n\tbase: number,\n})"
+        ) && rendered.contains("} & I5 | {\n\tbase: number,\n});"),
+        "the optional parts must be factored into one present/absent union each:\n{rendered}"
+    );
+    assert!(
+        rendered.matches(" & I0 ").count() == 1,
+        "a factored part appears once, not once per subset:\n{rendered}"
+    );
+    assert!(
+        rendered.matches("| {\n\tbase: number,\n})").count() == 6,
+        "one absent branch per part, not 2^6:\n{rendered}"
+    );
+    assert!(
+        rendered.len() < 4_000,
+        "6 optional parts must stay bounded, got {} bytes:\n{rendered}",
+        rendered.len()
+    );
+}
+
+#[test]
+fn flat_seventy_opt_does_not_panic_and_stays_bounded() {
+    // The subset expansion computed `1usize << 70` here, which panics on
+    // overflow, and would have emitted 2^70 branches if it had not.
+    let rendered = Typescript::default()
+        .export(
+            &Types::default().register::<FlatSeventyOpt>(),
+            specta_serde::Format,
+        )
+        .expect("export should succeed");
+
+    let declaration = rendered
+        .split_once("export type FlatSeventyOpt = ")
+        .expect("the flattened struct should be exported")
+        .1
+        .split_once(";\n")
+        .expect("the declaration should terminate")
+        .0;
+
+    for part in ["P0", "P1", "P34", "P68", "P69"] {
+        assert!(
+            declaration.contains(&format!("}} & {part} |")),
+            "part {part} must still have its present branch:\n{declaration}"
+        );
+    }
+    assert!(
+        declaration.matches("} & P").count() == 70,
+        "one present branch per part, got {}:\n{declaration}",
+        declaration.matches("} & P").count()
+    );
+    assert!(
+        rendered.len() < 40_000,
+        "70 optional parts must stay linear, got {} bytes",
+        rendered.len()
+    );
+}
+
+#[test]
+fn flat_many_opt_without_base_stays_exportable() {
+    // No mandatory part: the empty object cannot stand in for "this part is
+    // absent" (it forbids every key), so the empty object, each part on its
+    // own and the product are listed side by side.
+    let rendered = Typescript::default()
+        .export(
+            &Types::default().register::<FlatSixOptWithoutBase>(),
+            specta_serde::Format,
+        )
+        .expect("export should succeed");
+    let declaration = rendered
+        .split_once("export type FlatSixOptWithoutBase = ")
+        .expect("the flattened struct should be exported")
+        .1
+        .split_once(";\n")
+        .expect("the declaration should terminate")
+        .0;
+
+    let expected = "Record<string, never> | I0 | I1 | I2 | I3 | I4 | I5 \
+        | (I0 | Record<string, never>) & (I1 | Record<string, never>) \
+        & (I2 | Record<string, never>) & (I3 | Record<string, never>) \
+        & (I4 | Record<string, never>) & (I5 | Record<string, never>)";
+    assert_eq!(
+        declaration, expected,
+        "a base-less flattened struct keeps every single-part shape:"
+    );
+
+    let seventy = Typescript::default()
+        .export(
+            &Types::default().register::<FlatSeventyOptWithoutBase>(),
+            specta_serde::Format,
+        )
+        .expect("export should succeed");
+    assert!(
+        seventy.len() < 40_000,
+        "a base-less flattened struct must stay bounded, got {} bytes",
+        seventy.len()
+    );
+}
+
+#[test]
+fn flat_many_opt_serde_evidence() {
+    // What the factored output has to describe: every combination of present
+    // and absent parts is valid, including exactly one present.
+    let none = FlatSixOpt {
+        base: 1,
+        f0: None,
+        f1: None,
+        f2: None,
+        f3: None,
+        f4: None,
+        f5: None,
+    };
+    assert_eq!(serde_json::to_string(&none).unwrap(), r#"{"base":1}"#);
+
+    let one = FlatSixOpt {
+        f0: Some(I0 { f0: "a".into() }),
+        ..none
+    };
+    assert_eq!(
+        serde_json::to_string(&one).unwrap(),
+        r#"{"base":1,"f0":"a"}"#
+    );
+
+    let all = FlatSixOpt {
+        base: 1,
+        f0: Some(I0 { f0: "a".into() }),
+        f1: Some(I1 { f1: "b".into() }),
+        f2: Some(I2 { f2: "c".into() }),
+        f3: Some(I3 { f3: "d".into() }),
+        f4: Some(I4 { f4: "e".into() }),
+        f5: Some(I5 { f5: "f".into() }),
+    };
+    assert_eq!(
+        serde_json::to_string(&all).unwrap(),
+        r#"{"base":1,"f0":"a","f1":"b","f2":"c","f3":"d","f4":"e","f5":"f"}"#
+    );
+}

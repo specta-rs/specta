@@ -254,7 +254,7 @@ OptionalOnNamedField: string | null
 OptionalOnTransparentNamedField: {
 	b: string | null,
 }
-OptionalInEnum: ({ A?: string | null }) & { B?: never; C?: never } | ({ B: {
+OptionalInEnum: ({ A: string | null }) & { B?: never; C?: never } | ({ B: {
 	a: string | null,
 } }) & { A?: never; C?: never } | ({ C: {
 	a?: string | null,
@@ -288,75 +288,19 @@ DeprecatedTypeWithMsg2: {
 }
 DeprecatedFields: {
 	a: number,
-	/**
-	 * @deprecated
-	 */
 	b: string,
-	/**
-	 * @deprecated This field is cringe!
-	 */
 	c: string,
-	/**
-	 * @deprecated This field is cringe!
-	 */
 	d: string,
 }
-DeprecatedTupleVariant: [
-/**
- * @deprecated
- */
-string, 
-/**
- * @deprecated Nope
- */
-string, 
-/**
- * @deprecated Nope
- */
-number]
-DeprecatedEnumVariants: 
-/**
- * @deprecated
- */
-"A" | 
-/**
- * @deprecated Nope
- */
-"B" | 
-/**
- * @deprecated Nope
- */
-"C"
+DeprecatedTupleVariant: [string, string, number]
+DeprecatedEnumVariants: "A" | "B" | "C"
 CommentedStruct: {
-	/**
-	 *  Some triple-slash comment
-	 *  Some more triple-slash comment
-	 */
 	a: number,
 }
-CommentedEnum: 
-/**
- *  Some triple-slash comment
- *  Some more triple-slash comment
- */
-({ A: number }) & { B?: never } | 
-/**
- *  Some triple-slash comment
- *  Some more triple-slash comment
- */
-({ B: {
-	/**
-	 *  Some triple-slash comment
-	 *  Some more triple-slash comment
-	 */
+CommentedEnum: ({ A: number }) & { B?: never } | ({ B: {
 	a: number,
 } }) & { A?: never }
-SingleLineComment: 
-/**  Some single-line comment */
-({ A: number }) & { B?: never } | 
-/**  Some single-line comment */
-({ B: {
-	/**  Some single-line comment */
+SingleLineComment: ({ A: number }) & { B?: never } | ({ B: {
 	a: number,
 } }) & { A?: never }
 NonGeneric: {
@@ -484,7 +428,7 @@ Issue221External: ({ A: {
 } }) & { A?: never }
 InternallyTaggedD: {
 	type: "A",
-} & { [key in string]: string }
+} & { [key in string]: string | "A" }
 InternallyTaggedE: { type: "A" }
 InternallyTaggedF: { type: "A" }
 InternallyTaggedH: { type: "A" }

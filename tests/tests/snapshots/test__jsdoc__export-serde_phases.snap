@@ -666,17 +666,8 @@ DeprecatedTypeWithMsg2: /**
 DeprecatedFields: /**
 	* @typedef {{
 	*		a: number,
-	*		/**
-	*		 * @deprecated
-	*		 */
 	*		b: string,
-	*		/**
-	*		 * @deprecated This field is cringe!
-	*		 */
 	*		c: string,
-	*		/**
-	*		 * @deprecated This field is cringe!
-	*		 */
 	*		d: string,
 	*	}} DeprecatedFields
 	* @property {number} a
@@ -686,53 +677,17 @@ DeprecatedFields: /**
 	*/
 
 DeprecatedTupleVariant: /**
-	* @typedef {[
-	*	/**
-	*	 * @deprecated
-	*	 */
-	* string, 
-	*	/**
-	*	 * @deprecated Nope
-	*	 */
-	* string, 
-	*	/**
-	*	 * @deprecated Nope
-	*	 */
-	* number]} DeprecatedTupleVariant
+	* @typedef {[string, string, number]} DeprecatedTupleVariant
 	* @property {string} "0" - @deprecated
 	* @property {string} "1" - @deprecated Nope
 	* @property {number} "2" - @deprecated Nope
 	*/
 
 DeprecatedEnumVariants: /**
-	* @typedef {
-	*	/**
-	*	 * @deprecated
-	*	 */
-	* "A" | 
-	*	/**
-	*	 * @deprecated Nope
-	*	 */
-	* "B" | 
-	*	/**
-	*	 * @deprecated Nope
-	*	 */
-	* "C"} DeprecatedEnumVariants
-	* @property {
-	* /**
-	*  * @deprecated
-	*  */
-	* "A"} A - @deprecated
-	* @property {
-	* /**
-	*  * @deprecated Nope
-	*  */
-	* "B"} B - @deprecated Nope
-	* @property {
-	* /**
-	*  * @deprecated Nope
-	*  */
-	* "C"} C - @deprecated Nope
+	* @typedef {"A" | "B" | "C"} DeprecatedEnumVariants
+	* @property {"A"} A - @deprecated
+	* @property {"B"} B - @deprecated Nope
+	* @property {"C"} C - @deprecated Nope
 	*/
 
 CommentedStruct: /**
@@ -740,10 +695,6 @@ CommentedStruct: /**
 	*  Some more triple-slash comment
 	*
 	* @typedef {{
-	*		/**
-	*		 *  Some triple-slash comment
-	*		 *  Some more triple-slash comment
-	*		 */
 	*		a: number,
 	*	}} CommentedStruct
 	* @property {number} a - Some triple-slash comment Some more triple-slash comment
@@ -753,39 +704,11 @@ CommentedEnum: /**
 	*  Some triple-slash comment
 	*  Some more triple-slash comment
 	*
-	* @typedef {
-	*	/**
-	*	 *  Some triple-slash comment
-	*	 *  Some more triple-slash comment
-	*	 */
-	* ({ A: number }) & { B?: never } | 
-	*	/**
-	*	 *  Some triple-slash comment
-	*	 *  Some more triple-slash comment
-	*	 */
-	* ({ B: {
-	* 	/**
-	* 	 *  Some triple-slash comment
-	* 	 *  Some more triple-slash comment
-	* 	 */
+	* @typedef {({ A: number }) & { B?: never } | ({ B: {
 	* 	a: number,
 	* } }) & { A?: never }} CommentedEnum
-	* @property {
-	* /**
-	*  *  Some triple-slash comment
-	*  *  Some more triple-slash comment
-	*  */
-	* { A: number }} A - Some triple-slash comment Some more triple-slash comment
-	* @property {
-	* /**
-	*  *  Some triple-slash comment
-	*  *  Some more triple-slash comment
-	*  */
-	* { B: {
-	* 	/**
-	* 	 *  Some triple-slash comment
-	* 	 *  Some more triple-slash comment
-	* 	 */
+	* @property {{ A: number }} A - Some triple-slash comment Some more triple-slash comment
+	* @property {{ B: {
 	* 	a: number,
 	* } }} B - Some triple-slash comment Some more triple-slash comment
 	*/
@@ -793,21 +716,11 @@ CommentedEnum: /**
 SingleLineComment: /**
 	*  Some single-line comment
 	*
-	* @typedef {
-	*	/**  Some single-line comment */
-	* ({ A: number }) & { B?: never } | 
-	*	/**  Some single-line comment */
-	* ({ B: {
-	* 	/**  Some single-line comment */
+	* @typedef {({ A: number }) & { B?: never } | ({ B: {
 	* 	a: number,
 	* } }) & { A?: never }} SingleLineComment
-	* @property {
-	* /**  Some single-line comment */
-	* { A: number }} A - Some single-line comment
-	* @property {
-	* /**  Some single-line comment */
-	* { B: {
-	* 	/**  Some single-line comment */
+	* @property {{ A: number }} A - Some single-line comment
+	* @property {{ B: {
 	* 	a: number,
 	* } }} B - Some single-line comment
 	*/
@@ -1122,10 +1035,10 @@ Issue221External: /**
 InternallyTaggedD: /**
 	* @typedef {{
 	* 	type: "A",
-	* } & { [key in string]: string }} InternallyTaggedD
+	* } & { [key in string]: string | "A" }} InternallyTaggedD
 	* @property {{
 	* 	type: "A",
-	* } & { [key in string]: string }} A
+	* } & { [key in string]: string | "A" }} A
 	*/
 
 InternallyTaggedE: /**

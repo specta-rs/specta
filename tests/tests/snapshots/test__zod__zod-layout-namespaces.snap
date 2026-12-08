@@ -14,7 +14,7 @@ namespace $s$ {
 				bruh: string,
 			};
 			export const AnotherSchema: z.ZodType<Another> = z.object({
-				bruh: z.string(),
+				bruh: z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 			});
 
 			export type Testing = {
@@ -38,7 +38,7 @@ namespace $s$ {
 						c: string,
 					};
 					export const TestingSchema: z.ZodType<Testing> = z.object({
-						c: z.string(),
+						c: z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 					});
 				}
 			}

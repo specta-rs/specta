@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use syn::{
     ConstParam, Data, GenericParam, Generics, LifetimeParam, Path, Type, TypeParam, WhereClause,
     visit::{self, Visit},
-    visit_mut::VisitMut,
+    visit_mut::{self, VisitMut},
 };
 
 use crate::derive::attr::parse::invisible;
@@ -44,70 +44,100 @@ pub(crate) fn generics_with_ident_and_bounds_only(generics: &Generics) -> Option
         .map(|gs| quote!(<#(#gs),*>))
 }
 
-/// Visitor that records whether the node it is handed mentions a lifetime.
-struct LifetimeFinder {
-    found: bool,
+/// A collector for the lifetimes a node mentions, in first-seen order.
+struct LifetimeCollector<'ast> {
+    lifetimes: Vec<&'ast syn::Lifetime>,
 }
 
-impl<'ast> Visit<'ast> for LifetimeFinder {
-    fn visit_lifetime(&mut self, _: &'ast syn::Lifetime) {
-        self.found = true;
+impl<'ast> Visit<'ast> for LifetimeCollector<'ast> {
+    fn visit_lifetime(&mut self, lifetime: &'ast syn::Lifetime) {
+        if !self
+            .lifetimes
+            .iter()
+            .any(|seen| seen.ident == lifetime.ident)
+        {
+            self.lifetimes.push(lifetime);
+        }
     }
 }
 
-/// Whether `visit` finds a lifetime in the node it is handed.
-fn mentions_lifetime(visit: impl FnOnce(&mut LifetimeFinder)) -> bool {
-    let mut finder = LifetimeFinder { found: false };
-    visit(&mut finder);
-    finder.found
-}
-
-/// Whether a bound mentions any lifetime.
-fn bound_uses_lifetime(bound: &syn::TypeParamBound) -> bool {
-    mentions_lifetime(|finder| finder.visit_type_param_bound(bound))
-}
-
-/// Whether a `where` predicate mentions any lifetime.
-pub(crate) fn predicate_uses_lifetime(predicate: &syn::WherePredicate) -> bool {
-    mentions_lifetime(|finder| finder.visit_where_predicate(predicate))
-}
-
-/// Reduce a `where` predicate to the bounds [`build_where_clause`] can keep.
+/// The container's lifetime parameters that a `build` fn must declare itself.
 ///
-/// `build` is a nested fn and so cannot mention the container's lifetime
-/// parameters, but a predicate may bundle a lifetime bound with bounds that
-/// `build`'s body still needs (`T: 'a + Trait`). Only the lifetime bounds are
-/// dropped; `None` comes back when nothing usable remains.
-fn strip_lifetime_bounds(predicate: &syn::WherePredicate) -> Option<syn::WherePredicate> {
-    let syn::WherePredicate::Type(bounded) = predicate else {
-        return (!predicate_uses_lifetime(predicate)).then(|| predicate.clone());
+/// Only parameters of the container can be declared, so `'static` and the
+/// binder of a higher-ranked `for<'a>` bound are skipped. A parameter named
+/// only by another included parameter's outlives bounds is included too, so
+/// `<'a: 'b, 'b>` keeps both.
+pub(crate) fn build_lifetime_params<'g, 'p>(
+    generics: &'g Generics,
+    predicates: impl IntoIterator<Item = &'p syn::WherePredicate>,
+) -> Vec<&'g LifetimeParam> {
+    let mut collector = LifetimeCollector {
+        lifetimes: Vec::new(),
     };
-
-    // A lifetime inside the bounded type itself (`&'a T: Trait`) cannot be
-    // rewritten, so the whole predicate goes.
-    if mentions_lifetime(|finder| finder.visit_type(&bounded.bounded_ty)) {
-        return None;
+    for predicate in predicates {
+        // A predicate that only relates lifetimes (`'a: 'static`) cannot make a
+        // field type need one: field lifetimes live in references, whose own
+        // lifetime is inferred, or in type arguments, which are only kept when a
+        // type bound names them. Ignoring these also keeps a lifetime that only
+        // satisfies an outlives bound from being declared and then leaving the
+        // field types that name it without the bounds they imply.
+        if matches!(predicate, syn::WherePredicate::Lifetime(_)) {
+            continue;
+        }
+        collector.visit_where_predicate(predicate);
     }
 
-    let bounds = bounded
-        .bounds
+    let params = generics
+        .params
         .iter()
-        .filter(|bound| !bound_uses_lifetime(bound))
-        .cloned()
-        .collect::<syn::punctuated::Punctuated<_, syn::Token![+]>>();
-
-    (!bounds.is_empty()).then(|| {
-        syn::WherePredicate::Type(syn::PredicateType {
-            lifetimes: bounded.lifetimes.clone(),
-            bounded_ty: bounded.bounded_ty.clone(),
-            colon_token: bounded.colon_token,
-            bounds,
+        .filter_map(|param| match param {
+            GenericParam::Lifetime(param) => Some(param),
+            _ => None,
         })
-    })
+        .collect::<Vec<_>>();
+
+    let mut included = params
+        .iter()
+        .map(|param| {
+            collector
+                .lifetimes
+                .iter()
+                .any(|lifetime| lifetime.ident == param.lifetime.ident)
+        })
+        .collect::<Vec<_>>();
+
+    // An included parameter's own bounds may name another one.
+    loop {
+        let mut changed = false;
+        for (index, param) in params.iter().enumerate() {
+            if !included[index] {
+                continue;
+            }
+            for bound in &param.bounds {
+                if let Some(other) = params
+                    .iter()
+                    .position(|param| param.lifetime.ident == bound.ident)
+                    && !included[other]
+                {
+                    included[other] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    params
+        .into_iter()
+        .zip(included)
+        .filter_map(|(param, included)| included.then_some(param))
+        .collect()
 }
 
 /// `crate_ref::Type`, the bound [`build_where_clause`] adds and
-/// [`generics_with_ident_only_no_lifetimes`] drops.
+/// [`build_generics`] omits from the parameter list.
 fn type_bound_path(crate_ref: &Path) -> Path {
     let mut path = crate_ref.clone();
     path.segments.push(syn::PathSegment::from(syn::Ident::new(
@@ -155,33 +185,94 @@ fn is_type_bound(bound: &syn::TypeParamBound, crate_ref: &Path) -> bool {
 
 /// The `build` fn parameter list.
 ///
-/// `build` is a nested fn, so it cannot name the container's lifetime
-/// parameters; lifetime parameters are dropped and every bound is carried by the
-/// `where` clause from [`build_where_clause`]. Declaring them in both places
-/// would trip `clippy::multiple_bound_locations` in every crate that derives a
-/// bounded generic type, and the copied bound tokens carry the user's spans, so
-/// the warning would point at their struct.
-pub(crate) fn generics_with_ident_only_no_lifetimes(generics: &Generics) -> Option<TokenStream> {
-    generics
-        .params
-        .iter()
-        .any(|param| matches!(param, GenericParam::Type(_) | GenericParam::Const(_)))
-        .then(|| {
-            use GenericParam::*;
+/// Type and const parameters are named without their bounds; every bound is
+/// carried by the `where` clause from [`build_where_clause`]. Declaring them in
+/// both places would trip `clippy::multiple_bound_locations` in every crate that
+/// derives a bounded generic type, and the copied bound tokens carry the user's
+/// spans, so the warning would point at their struct.
+///
+/// `build` is an item, so it can declare its own lifetime parameters even
+/// though they shadow the container's. Only the lifetimes a kept type bound
+/// mentions are declared, because a lifetime nothing names would trip
+/// `clippy::extra_unused_lifetimes` in the deriving crate. Their outlives bounds
+/// are copied along, but only the ones whose lifetimes are declared too; a bound
+/// naming a lifetime `build` cannot name would not compile. Callers let
+/// inference supply the lifetimes.
+pub(crate) fn build_generics(
+    generics: &Generics,
+    build_where_clause: Option<&WhereClause>,
+) -> Option<TokenStream> {
+    let lifetimes = build_where_clause
+        .map(|clause| build_lifetime_params(generics, &clause.predicates))
+        .unwrap_or_default();
 
-            generics.params.iter().filter_map(|param| match param {
-                Type(TypeParam { ident, .. }) => Some(quote!(#ident)),
-                Lifetime(_) => None,
-                Const(ConstParam {
-                    const_token,
-                    ident,
-                    colon_token,
-                    ty,
-                    ..
-                }) => Some(quote!(#const_token #ident #colon_token #ty)),
-            })
+    let declared = |lifetime: &syn::Lifetime| {
+        lifetime.ident == "static"
+            || lifetimes
+                .iter()
+                .any(|param| param.lifetime.ident == lifetime.ident)
+    };
+    let lifetime_params = lifetimes.iter().map(|param| {
+        let bounds = param
+            .bounds
+            .iter()
+            .filter(|bound| declared(bound))
+            .collect::<syn::punctuated::Punctuated<_, syn::Token![+]>>();
+        let lifetime = &param.lifetime;
+        if bounds.is_empty() {
+            quote!(#lifetime)
+        } else {
+            let colon_token = param.colon_token;
+            quote!(#lifetime #colon_token #bounds)
+        }
+    });
+
+    let params = lifetime_params
+        .chain(generics.params.iter().filter_map(|param| match param {
+            GenericParam::Type(TypeParam { ident, .. }) => Some(quote!(#ident)),
+            GenericParam::Const(ConstParam {
+                const_token,
+                ident,
+                colon_token,
+                ty,
+                ..
+            }) => Some(quote!(#const_token #ident #colon_token #ty)),
+            GenericParam::Lifetime(_) => None,
+        }))
+        .collect::<Vec<_>>();
+
+    (!params.is_empty()).then(|| quote!(<#(#params),*>))
+}
+
+/// Drops `where` predicates that only relate lifetimes `build` does not
+/// declare.
+///
+/// A lifetime predicate (`'a: 'b`) is kept when every lifetime it names is one
+/// of the declared parameters (or `'static`). A predicate over a lifetime the
+/// fn cannot name would fail to compile, and `build` does not need it: it only
+/// resolves field types, whose reference lifetimes are inferred.
+pub(crate) fn retain_build_lifetime_predicates(
+    clause: &mut WhereClause,
+    lifetimes: &[&LifetimeParam],
+) {
+    let declared = |lifetime: &syn::Lifetime| {
+        lifetime.ident == "static"
+            || lifetimes
+                .iter()
+                .any(|param| param.lifetime.ident == lifetime.ident)
+    };
+
+    clause.predicates = clause
+        .predicates
+        .iter()
+        .filter(|predicate| match predicate {
+            syn::WherePredicate::Lifetime(predicate) => {
+                declared(&predicate.lifetime) && predicate.bounds.iter().all(declared)
+            }
+            _ => true,
         })
-        .map(|gs| quote!(<#(#gs),*>))
+        .cloned()
+        .collect();
 }
 
 /// A `where` clause from the given predicates.
@@ -231,9 +322,11 @@ fn type_bound(crate_ref: &Path) -> syn::TypeParamBound {
 /// each bound has exactly one location, which keeps the generated code clean
 /// under `clippy::multiple_bound_locations`.
 ///
-/// Lifetime bounds are dropped: `build` cannot name the container's lifetime
-/// parameters, and field types use inferred `'_' lifetimes so they are never
-/// required.
+/// A bound that mentions a lifetime is kept verbatim: [`build_generics`]
+/// declares the container lifetimes it names, so `T: Trait<'a>` is as usable as
+/// any other bound. Dropping it used to lose a bound a field type required,
+/// which failed to compile (`Inner<'a, T: Trait<'a>>` as a field of
+/// `Outer<'a, T: Trait<'a>>`).
 pub(crate) fn build_where_clause(
     crate_ref: &Path,
     generics: &Generics,
@@ -255,7 +348,7 @@ pub(crate) fn build_where_clause(
         let bounds = param
             .bounds
             .iter()
-            .filter(|bound| !bound_uses_lifetime(bound) && !is_type_bound(bound, crate_ref))
+            .filter(|bound| !is_type_bound(bound, crate_ref))
             .cloned()
             .collect::<Vec<_>>();
         if !bounds.is_empty() {
@@ -264,15 +357,10 @@ pub(crate) fn build_where_clause(
     }
 
     if let Some(where_clause) = &generics.where_clause {
-        predicates.extend(
-            where_clause
-                .predicates
-                .iter()
-                .filter_map(strip_lifetime_bounds),
-        );
+        predicates.extend(where_clause.predicates.iter().cloned());
     }
     if let Some(custom_bounds) = custom_bounds {
-        predicates.extend(custom_bounds.iter().filter_map(strip_lifetime_bounds));
+        predicates.extend(custom_bounds.iter().cloned());
     }
 
     let mut seen = HashSet::new();
@@ -314,25 +402,100 @@ pub(crate) fn generics_with_ident_only(generics: &Generics) -> Option<TokenStrea
         .map(|gs| quote!(<#(#gs),*>))
 }
 
-/// The type with each lifetime replaced by an inferred `'_`.
+/// The type with each lifetime replaced by an inferred `'_`, except the ones
+/// `build` declares itself.
 ///
-/// The AST is only cloned when it names a lifetime at all: walking it is much
-/// cheaper than cloning every node only to find nothing to rewrite.
-pub(crate) fn type_with_inferred_lifetimes(ty: &Type) -> Cow<'_, Type> {
-    if !mentions_lifetime(|finder| finder.visit_type(ty)) {
+/// A `build` fn now declares the container lifetimes its bounds mention, so a
+/// field type may name those directly. It has to: inferring several `'_`
+/// lifetimes that carry an outlives relation between them picks the wrong
+/// regions and fails to compile (`RelatedOutlives<'_, '_, T>` where the type
+/// declares `'a: 'b`). Every other lifetime becomes `'_`, so a field type never
+/// names a lifetime the fn does not declare.
+///
+/// The AST is only cloned when it names a lifetime that has to be rewritten:
+/// walking it is much cheaper than cloning every node only to find nothing to
+/// do.
+pub(crate) fn type_with_inferred_lifetimes<'a>(
+    ty: &'a Type,
+    kept: &[&syn::LifetimeParam],
+) -> Cow<'a, Type> {
+    let mut finder = InferredLifetimeFinder { kept, found: false };
+    finder.visit_type(ty);
+    if !finder.found {
         return Cow::Borrowed(ty);
     }
 
     let mut ty = ty.clone();
-    InferredLifetimeVisitor.visit_type_mut(&mut ty);
+    InferredLifetimeVisitor { kept }.visit_type_mut(&mut ty);
     Cow::Owned(ty)
 }
 
-struct InferredLifetimeVisitor;
+/// Whether a type names a lifetime [`type_with_inferred_lifetimes`] has to
+/// rewrite.
+struct InferredLifetimeFinder<'a> {
+    kept: &'a [&'a syn::LifetimeParam],
+    found: bool,
+}
 
-impl VisitMut for InferredLifetimeVisitor {
+impl InferredLifetimeFinder<'_> {
+    fn keeps(&self, lifetime: &syn::Lifetime) -> bool {
+        lifetime.ident == "_"
+            || self
+                .kept
+                .iter()
+                .any(|param| param.lifetime.ident == lifetime.ident)
+    }
+}
+
+impl<'ast> Visit<'ast> for InferredLifetimeFinder<'_> {
+    fn visit_lifetime(&mut self, lifetime: &'ast syn::Lifetime) {
+        if !self.keeps(lifetime) {
+            self.found = true;
+        }
+    }
+
+    fn visit_type_reference(&mut self, reference: &'ast syn::TypeReference) {
+        // A reference's own lifetime is always inferred, so naming it would
+        // copy an implied `T: 'a` from the field onto `build`.
+        if reference
+            .lifetime
+            .as_ref()
+            .is_some_and(|lifetime| lifetime.ident != "_")
+        {
+            self.found = true;
+        }
+        visit::visit_type_reference(self, reference);
+    }
+}
+
+struct InferredLifetimeVisitor<'a> {
+    kept: &'a [&'a syn::LifetimeParam],
+}
+
+impl InferredLifetimeVisitor<'_> {
+    fn keeps(&self, lifetime: &syn::Lifetime) -> bool {
+        lifetime.ident == "_"
+            || self
+                .kept
+                .iter()
+                .any(|param| param.lifetime.ident == lifetime.ident)
+    }
+}
+
+impl VisitMut for InferredLifetimeVisitor<'_> {
+    fn visit_type_reference_mut(&mut self, reference: &mut syn::TypeReference) {
+        if let Some(lifetime) = &mut reference.lifetime
+            && lifetime.ident != "_"
+        {
+            *lifetime = syn::Lifetime::new("'_", lifetime.apostrophe);
+        }
+        visit_mut::visit_type_reference_mut(self, reference);
+    }
+
     fn visit_lifetime_mut(&mut self, lifetime: &mut syn::Lifetime) {
-        *lifetime = syn::Lifetime::new("'_", lifetime.apostrophe);
+        if !self.keeps(lifetime) {
+            *lifetime = syn::Lifetime::new("'_", lifetime.apostrophe);
+        }
     }
 }
 
@@ -364,6 +527,7 @@ pub(crate) fn used_type_params<'a>(
     data: &Data,
     container_type: Option<&Type>,
     items: &ContainerItems,
+    conversions: &[Type],
 ) -> syn::Result<UsedTypeParams<'a>> {
     let all_generic_type_idents = all_type_param_idents(generics);
 
@@ -401,6 +565,13 @@ pub(crate) fn used_type_params<'a>(
                 }
             }
             _ => {}
+        }
+
+        // A `serde(from)`/`try_from`/`into` conversion is resolved like a field
+        // type, so the parameters it names are used even when no exported field
+        // mentions them.
+        for conversion in conversions {
+            visitor.visit_type(conversion);
         }
     }
 

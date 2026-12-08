@@ -143,8 +143,8 @@ pub(crate) fn deprecated_as_const_tokens(
 ) -> TokenStream {
     let since = since
         .as_deref()
-        .map(|v| quote!(::core::option::Option::Some(::std::borrow::Cow::Borrowed(#v))))
-        .unwrap_or(quote!(::core::option::Option::None));
+        .map(|v| quote!(Some(::std::borrow::Cow::Borrowed(#v))))
+        .unwrap_or(quote!(None));
 
     let empty = "";
     let note = note

@@ -50,6 +50,7 @@ pub(crate) fn construct_field(
     field_ty: &Type,
     used_generic_types: &[&syn::Ident],
     bounded_params: &[&syn::Ident],
+    build_lifetimes: &[&syn::LifetimeParam],
     build: BuildKind,
 ) -> syn::Result<FieldTokens> {
     construct_field_with_variant_skip(
@@ -58,6 +59,7 @@ pub(crate) fn construct_field(
         field_ty,
         used_generic_types,
         bounded_params,
+        build_lifetimes,
         false,
         build,
     )
@@ -70,6 +72,7 @@ pub(crate) fn construct_field_with_variant_skip(
     field_ty: &Type,
     used_generic_types: &[&syn::Ident],
     bounded_params: &[&syn::Ident],
+    build_lifetimes: &[&syn::LifetimeParam],
     variant_skip: bool,
     build: BuildKind,
 ) -> syn::Result<FieldTokens> {
@@ -80,7 +83,8 @@ pub(crate) fn construct_field_with_variant_skip(
     // override must not influence serde-behavioral markers.
     let declared_ty_is_option = is_option_type(field_ty);
 
-    let field_ty = type_with_inferred_lifetimes(attrs.r#type.as_ref().unwrap_or(field_ty));
+    let field_ty =
+        type_with_inferred_lifetimes(attrs.r#type.as_ref().unwrap_or(field_ty), build_lifetimes);
 
     let runtime_attrs = field.runtime_attrs.as_ref();
 

@@ -149,6 +149,104 @@ where
     a: &'a Wrapper<T>,
 }
 
+// --- a lifetime-carrying trait bound that a field type requires ---
+//
+// `build` is a nested fn, so it used to drop every bound naming a lifetime
+// because it could not name the container's lifetime parameters. A field whose
+// own type declaration requires that bound then failed to compile: `Borrowed`
+// below declares `T: Borrow<'a>`, so `Borrowed<'a, T>` is only well-formed when
+// the enclosing `build` keeps `T: Borrow<'a>`. `build` now declares the
+// container's lifetimes itself and keeps the bound verbatim.
+pub trait Borrow<'a> {}
+
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct Borrowed<'a, T: Borrow<'a>> {
+    value: T,
+    marker: &'a (),
+}
+
+impl<'a> Borrow<'a> for Impl {}
+
+// A reference to a parameter keeps an inferred lifetime: writing `&'a T` would
+// copy the field's implied `T: 'a` onto `build`, which its `where` clause does
+// not declare.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct ReferenceWithLifetimeBound<'a, T: Borrow<'a>> {
+    value: &'a T,
+}
+
+// Inline bound form.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct InlineBorrow<'a, T: Borrow<'a>> {
+    inner: Borrowed<'a, T>,
+}
+
+// `#[specta(bound = "...")]` form.
+#[derive(Type)]
+#[specta(bound = "T: Borrow<'a> + Type", collect = false)]
+pub struct CustomBorrow<'a, T: Borrow<'a>> {
+    inner: Borrowed<'a, T>,
+}
+
+// `where` clause form.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct WhereBorrow<'a, T>
+where
+    T: Borrow<'a>,
+{
+    inner: Borrowed<'a, T>,
+}
+
+// Multiple lifetimes in one bound.
+pub trait Relate<'a, 'b> {}
+
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct Related<'a, 'b, T: Relate<'a, 'b>> {
+    value: T,
+    marker: (&'a (), &'b ()),
+}
+
+impl<'a, 'b> Relate<'a, 'b> for Impl {}
+
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct MultiLifetime<'a, 'b, T: Relate<'a, 'b>> {
+    inner: Related<'a, 'b, T>,
+}
+
+// `RelatedOutlives` declares `'a: 'b`, so the outlives bound has to survive
+// onto `build` for its field type to be well-formed.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct RelatedOutlives<'a: 'b, 'b, T: Relate<'a, 'b>> {
+    value: T,
+    first: &'a (),
+    second: &'b (),
+}
+
+// An inline outlives bound between the container's lifetimes.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct InlineOutlives<'a: 'b, 'b, T: Relate<'a, 'b>> {
+    inner: RelatedOutlives<'a, 'b, T>,
+}
+
+// The same outlives bound in a `where` clause.
+#[derive(Type)]
+#[specta(collect = false)]
+pub struct WhereOutlives<'a, 'b, T>
+where
+    'a: 'b,
+    T: Relate<'a, 'b>,
+{
+    inner: RelatedOutlives<'a, 'b, T>,
+}
+
 // --- `#[specta(bound = "...")]` combined with a field requiring that bound ---
 #[derive(Type)]
 #[specta(collect = false)]
@@ -469,6 +567,38 @@ fn mixed_where_predicate_keeps_non_lifetime_bounds() {
     let mut types = specta::Types::default();
     let _ = MixedWhere::<'_, Impl>::definition(&mut types);
     let _ = MixedWhereTwo::<'_, Impl>::definition(&mut types);
+}
+
+#[test]
+fn lifetime_trait_bound_on_a_required_field_type_compiles() {
+    let mut types = specta::Types::default();
+    let _ = InlineBorrow::<'static, Impl>::definition(&mut types);
+    let _ = WhereBorrow::<'static, Impl>::definition(&mut types);
+}
+
+#[test]
+fn custom_bound_with_a_lifetime_compiles() {
+    let mut types = specta::Types::default();
+    let _ = CustomBorrow::<'static, Impl>::definition(&mut types);
+}
+
+#[test]
+fn reference_to_a_lifetime_bound_parameter_compiles() {
+    let mut types = specta::Types::default();
+    let _ = ReferenceWithLifetimeBound::<'static, Impl>::definition(&mut types);
+}
+
+#[test]
+fn multiple_lifetimes_in_a_required_bound_compile() {
+    let mut types = specta::Types::default();
+    let _ = MultiLifetime::<'static, 'static, Impl>::definition(&mut types);
+}
+
+#[test]
+fn outlives_bounds_with_a_required_lifetime_bound_compile() {
+    let mut types = specta::Types::default();
+    let _ = InlineOutlives::<'static, 'static, Impl>::definition(&mut types);
+    let _ = WhereOutlives::<'static, 'static, Impl>::definition(&mut types);
 }
 
 #[test]

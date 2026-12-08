@@ -1060,6 +1060,18 @@ fn datatype(
     Ok(())
 }
 
+/// A Rust `String` is always valid UTF-8, so it can never contain a lone
+/// UTF-16 surrogate. JavaScript strings can, so both string schemas reject
+/// them. With the `u` flag the character class only matches unpaired
+/// surrogates, not the halves of a surrogate pair.
+const STR_SCHEMA: &str = r"z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))";
+
+/// A Rust `char` is one Unicode scalar value, so it is never a lone surrogate
+/// and never an empty string. `[...value].length` counts code points, so it
+/// alone accepts a single lone surrogate; the extra check rejects it.
+const CHAR_SCHEMA: &str =
+    r"z.string().refine((value) => [...value].length === 1 && !/[\uD800-\uDFFF]/u.test(value))";
+
 fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'static str, Error> {
     use Primitive::*;
 
@@ -1076,8 +1088,8 @@ fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'sta
             return Err(Error::bigint_forbidden(location.join(".")));
         }
         Primitive::bool => "z.boolean()",
-        str => "z.string()",
-        char => "z.string().refine((value) => [...value].length === 1)",
+        str => STR_SCHEMA,
+        char => CHAR_SCHEMA,
     })
 }
 
@@ -1223,10 +1235,8 @@ fn map_key_datatype(
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     match dt {
-        DataType::Primitive(Primitive::str) => s.push_str("z.string()"),
-        DataType::Primitive(Primitive::char) => {
-            s.push_str("z.string().refine((value) => [...value].length === 1)")
-        }
+        DataType::Primitive(Primitive::str) => s.push_str(STR_SCHEMA),
+        DataType::Primitive(Primitive::char) => s.push_str(CHAR_SCHEMA),
         DataType::Primitive(Primitive::bool) => s.push_str(r#"z.enum(["true", "false"])"#),
         DataType::Primitive(Primitive::i8) => s.push_str(
             r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -128 && Number(value) <= 127)",
@@ -1357,7 +1367,13 @@ fn map_key_datatype(
             }
         }
         DataType::Reference(Reference::Named(reference)) => {
-            crate::references::track_nr(reference);
+            // Inline references (e.g. `std::string::String`) have no declaration
+            // to import; their definition is rendered in place below. Tracking one
+            // here would emit a dangling `import * as std$string from "./std/string"`
+            // in `Layout::Files`. `reference_named_dt` guards the same way.
+            if !matches!(reference.inner, NamedReferenceType::Inline { .. }) {
+                crate::references::track_nr(reference);
+            }
             let ty = named_reference_ty(types, reference)?;
             let reference_generics = resolved_reference_generics(reference, generics)?;
             map_key_datatype(
@@ -2117,7 +2133,14 @@ pub(crate) fn exported_type_name(exporter: &Zod, ndt: &NamedDataType) -> Cow<'st
     match exporter.layout {
         Layout::Namespaces | Layout::FlatFile | Layout::Files => ndt.name.clone(),
         Layout::ModulePrefixedName => {
-            let mut s = ndt.module_path.split("::").collect::<Vec<_>>().join("_");
+            // `module_path!()` keeps the `r#` prefix of a raw identifier, which
+            // is not a valid TypeScript identifier.
+            let mut s = ndt
+                .module_path
+                .split("::")
+                .map(|segment| segment.strip_prefix("r#").unwrap_or(segment))
+                .collect::<Vec<_>>()
+                .join("_");
             if !s.is_empty() {
                 s.push('_');
             }

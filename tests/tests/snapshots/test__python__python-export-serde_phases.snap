@@ -487,7 +487,7 @@ _specta_typed_dict_test__types__Innerintersection0 = _specta_typing.TypedDict("_
 
 type Inner = _specta_typed_dict_test__types__Innerintersection0
 
-type InternallyTaggedD = _specta_builtins.dict[_specta_builtins.str, _specta_builtins.str]
+type InternallyTaggedD = _specta_builtins.dict[_specta_builtins.str, _specta_builtins.str | _specta_typing.Literal["A"]]
 
 _specta_typed_dict_test__types__InternallyTaggedEA = _specta_typing.TypedDict("_specta_typed_dict_test__types__InternallyTaggedEA", {"type": "_specta_typing.Literal[\"A\"]"})
 
@@ -690,7 +690,7 @@ type Optional = Optional_Deserialize | Optional_Serialize
 
 type OptionalInEnum = OptionalInEnum_Deserialize | OptionalInEnum_Serialize
 
-_specta_typed_dict_test__types__OptionalInEnum_DeserializeA = _specta_typing.TypedDict("_specta_typed_dict_test__types__OptionalInEnum_DeserializeA", {"A": _specta_typing.NotRequired["None | _specta_builtins.str"]})
+_specta_typed_dict_test__types__OptionalInEnum_DeserializeA = _specta_typing.TypedDict("_specta_typed_dict_test__types__OptionalInEnum_DeserializeA", {"A": "None | _specta_builtins.str"})
 
 _specta_typed_dict_test__types__OptionalInEnum_DeserializeB = _specta_typing.TypedDict("_specta_typed_dict_test__types__OptionalInEnum_DeserializeB", {"B": "_specta_typed_dict_test__types__OptionalInEnum_DeserializeBB"})
 
@@ -702,7 +702,7 @@ _specta_typed_dict_test__types__OptionalInEnum_DeserializeCC = _specta_typing.Ty
 
 type OptionalInEnum_Deserialize = _specta_typed_dict_test__types__OptionalInEnum_DeserializeA | _specta_typed_dict_test__types__OptionalInEnum_DeserializeB | _specta_typed_dict_test__types__OptionalInEnum_DeserializeC
 
-_specta_typed_dict_test__types__OptionalInEnum_SerializeA = _specta_typing.TypedDict("_specta_typed_dict_test__types__OptionalInEnum_SerializeA", {"A": _specta_typing.NotRequired["None | _specta_builtins.str"]})
+_specta_typed_dict_test__types__OptionalInEnum_SerializeA = _specta_typing.TypedDict("_specta_typed_dict_test__types__OptionalInEnum_SerializeA", {"A": "None | _specta_builtins.str"})
 
 _specta_typed_dict_test__types__OptionalInEnum_SerializeB = _specta_typing.TypedDict("_specta_typed_dict_test__types__OptionalInEnum_SerializeB", {"B": "_specta_typed_dict_test__types__OptionalInEnum_SerializeBB"})
 

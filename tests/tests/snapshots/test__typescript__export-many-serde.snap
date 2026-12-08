@@ -236,7 +236,7 @@ export type OptionalOnTransparentNamedField = {
 	b: string | null,
 };
 
-export type OptionalInEnum = ({ A?: string | null }) & { B?: never; C?: never } | ({ B: {
+export type OptionalInEnum = ({ A: string | null }) & { B?: never; C?: never } | ({ B: {
 	a?: string | null,
 } }) & { A?: never; C?: never } | ({ C: {
 	a?: string | null,
@@ -523,7 +523,7 @@ export type Issue221External = ({ A: {
 
 export type InternallyTaggedD = {
 	type: "A",
-} & { [key in string]: string };
+} & { [key in string]: string | "A" };
 
 export type InternallyTaggedE = { type: "A" };
 

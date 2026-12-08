@@ -179,7 +179,6 @@ impl specta::Format for Format {
 
         let mut out = types.clone();
         let registered = HashMap::<NamedReference, SplitHandles>::new();
-        let split_types = HashSet::<NamedReference>::new();
         let mut rewrite_err = None;
 
         out.for_each_named_mut(|ndt| {
@@ -202,7 +201,6 @@ impl specta::Format for Format {
                     PhaseRewrite::Unified,
                     types,
                     &registered,
-                    &split_types,
                     Some(ndt_name.as_str()),
                 )
             {
@@ -245,9 +243,9 @@ impl specta::Format for Format {
                 PhaseRewrite::Unified,
                 types,
                 &HashMap::new(),
-                &HashSet::new(),
                 None,
             )?;
+            specialise_optional_flattened_reference(&mut dt, types, &mut HashSet::new());
             Ok(dt)
         })?;
 
@@ -286,25 +284,13 @@ impl specta::Format for PhasesFormat {
         // A declaration does not carry its identity, so pair each one with the
         // reference that identifies it.
         let originals = types.iter_references().collect::<Vec<_>>();
-        let mut dependencies = HashMap::<NamedReference, HashSet<NamedReference>>::new();
-        let mut reverse_dependencies = HashMap::<NamedReference, HashSet<NamedReference>>::new();
 
-        for (key, original) in &originals {
-            let mut deps = HashSet::new();
-            if let Some(ty) = &original.ty {
-                collect_dependencies(ty, types, &mut deps)?;
-            }
-            for dep in &deps {
-                reverse_dependencies
-                    .entry(dep.clone())
-                    .or_default()
-                    .insert(key.clone());
-            }
-            dependencies.insert(key.clone(), deps);
-        }
-
-        let mut split_types = HashSet::new();
-        for (key, ndt) in &originals {
+        // A declaration splits when its own shapes differ by direction. The
+        // split then spreads to everything that references it, so the rest of
+        // this only runs for a graph that has at least one such declaration.
+        let mut split = vec![false; originals.len()];
+        let mut splits_locally = false;
+        for (position, (_, ndt)) in originals.iter().enumerate() {
             // An overridden type keeps its container attributes on the
             // declaration, so a per-phase container rename splits it even when
             // the replacement body is phase-symmetric.
@@ -313,17 +299,47 @@ impl specta::Format for PhasesFormat {
                 .as_ref()
                 .is_some_and(|ty| has_local_phase_difference(ty).unwrap_or(false));
             let (serialize_name, deserialize_name) = phase_container_names(ndt)?;
-            if body_differs || serialize_name != deserialize_name {
-                split_types.insert(key.clone());
-            }
+            split[position] = body_differs || serialize_name != deserialize_name;
+            splits_locally |= split[position];
         }
 
-        let mut queue = VecDeque::from_iter(split_types.iter().cloned());
-        while let Some(key) = queue.pop_front() {
-            if let Some(dependents) = reverse_dependencies.get(&key) {
-                for dependent in dependents {
-                    if split_types.insert(dependent.clone()) {
-                        queue.push_back(dependent.clone());
+        if splits_locally {
+            // Only the reverse edges are kept. Positions stand in for the
+            // references in that graph: an edge, a queue entry and a flag are
+            // then indices, so building it hashes a reference once per edge
+            // rather than cloning it into two maps and hashing it again for
+            // every dependent.
+            let mut index = HashMap::<&NamedReference, usize>::with_capacity(originals.len());
+            for (position, (key, _)) in originals.iter().enumerate() {
+                index.insert(key, position);
+            }
+
+            let mut dependents = vec![Vec::new(); originals.len()];
+            let mut deps = HashSet::new();
+            for (position, (_, original)) in originals.iter().enumerate() {
+                deps.clear();
+                if let Some(ty) = &original.ty {
+                    collect_dependencies(ty, types, &mut deps)?;
+                }
+                for dep in &deps {
+                    if let Some(&target) = index.get(dep) {
+                        dependents[target].push(position);
+                    }
+                }
+            }
+
+            let mut queue = VecDeque::from_iter(
+                split
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, split)| **split)
+                    .map(|(position, _)| position),
+            );
+            while let Some(position) = queue.pop_front() {
+                for &dependent in &dependents[position] {
+                    if !split[dependent] {
+                        split[dependent] = true;
+                        queue.push_back(dependent);
                     }
                 }
             }
@@ -333,17 +349,30 @@ impl specta::Format for PhasesFormat {
         let mut generated = HashMap::<NamedReference, SplitGeneratedTypes>::new();
         let mut registered = HashMap::<NamedReference, SplitHandles>::new();
 
-        for (key, original) in &originals {
-            if split_types.contains(key) {
-                let serialize_ndt = build_from_original(original, PhaseRewrite::Serialize)?;
+        for (position, (key, original)) in originals.iter().enumerate() {
+            if split[position] {
+                // The graph clone already copied this body, and a split
+                // declaration never keeps it: the phase wrapper replaces it.
+                // Take that copy and clone only the declaration's metadata
+                // instead of deeply cloning the body again.
+                let mut serialize = match out.get_mut(key) {
+                    Some(ndt) => {
+                        let body = ndt.ty.take();
+                        let mut metadata = ndt.clone();
+                        metadata.ty = body;
+                        metadata
+                    }
+                    None => build_from_original(original, PhaseRewrite::Serialize)?,
+                };
+                serialize.name = Cow::Owned(split_type_name(original, PhaseRewrite::Serialize)?);
 
-                let deserialize_ndt = build_from_original(original, PhaseRewrite::Deserialize)?;
+                let deserialize = build_from_original(original, PhaseRewrite::Deserialize)?;
 
                 generated.insert(
                     key.clone(),
                     SplitGeneratedTypes {
-                        serialize: serialize_ndt,
-                        deserialize: Box::new(deserialize_ndt),
+                        serialize,
+                        deserialize: Box::new(deserialize),
                     },
                 );
             }
@@ -362,7 +391,6 @@ impl specta::Format for PhasesFormat {
                     PhaseRewrite::Serialize,
                     types,
                     &registered,
-                    &split_types,
                     Some(original.name.as_ref()),
                 )?;
             }
@@ -373,7 +401,6 @@ impl specta::Format for PhasesFormat {
                     PhaseRewrite::Deserialize,
                     types,
                     &registered,
-                    &split_types,
                     Some(original.name.as_ref()),
                 )?;
             }
@@ -401,28 +428,31 @@ impl specta::Format for PhasesFormat {
             );
         }
 
+        // Only the references are left. The structural rewrites above run
+        // before the twins exist because they derive a container's shape from
+        // the *referenced* declarations' original bodies — an internally
+        // tagged variant refuses to merge a payload that is already a phase
+        // wrapper — so nothing repeats once the handles exist.
         for generated_types_for_phase in generated.values_mut() {
-            if let Some(ty) = generated_types_for_phase.serialize.ty.as_mut() {
-                rewrite_datatype_for_phase(
-                    ty,
-                    PhaseRewrite::Serialize,
-                    types,
-                    &registered,
-                    &split_types,
-                    Some(generated_types_for_phase.serialize.name.as_ref()),
-                )?;
-            }
-
-            if let Some(ty) = generated_types_for_phase.deserialize.ty.as_mut() {
-                rewrite_datatype_for_phase(
-                    ty,
-                    PhaseRewrite::Deserialize,
-                    types,
-                    &registered,
-                    &split_types,
-                    Some(generated_types_for_phase.deserialize.name.as_ref()),
-                )?;
-            }
+            let remap = |mode, ty: &mut Option<DataType>| {
+                if let Some(ty) = ty.as_mut() {
+                    SplitReferenceRemap {
+                        mode,
+                        original_types: types,
+                        registered: &registered,
+                    }
+                    .datatype(ty);
+                    defer_fully_optional_alias_unions(ty);
+                }
+            };
+            remap(
+                PhaseRewrite::Serialize,
+                &mut generated_types_for_phase.serialize.ty,
+            );
+            remap(
+                PhaseRewrite::Deserialize,
+                &mut generated_types_for_phase.deserialize.ty,
+            );
         }
 
         // Update the registered generated entries by identity. Matching their
@@ -446,8 +476,8 @@ impl specta::Format for PhasesFormat {
             }
         }
 
-        for (key, _) in &originals {
-            if split_types.contains(key) {
+        for (position, (key, _)) in originals.iter().enumerate() {
+            if split[position] {
                 continue;
             }
             let Some(ndt) = out.get_mut(key) else {
@@ -466,30 +496,30 @@ impl specta::Format for PhasesFormat {
                     PhaseRewrite::Unified,
                     types,
                     &registered,
-                    &split_types,
                     Some(ndt_name.as_str()),
                 )?;
             }
         }
 
-        for (
-            key,
-            SplitHandles {
+        for (key, original) in &originals {
+            let Some(SplitHandles {
                 serialize,
                 deserialize,
-            },
-        ) in &registered
-        {
+            }) = registered.get(key)
+            else {
+                continue;
+            };
             let Some(ndt) = out.get_mut(key) else {
                 continue;
             };
 
             // The wrapper is the split type's public name, so a *symmetric*
-            // (effective) container rename must apply to it too; `ndt.ty` is
-            // still the untouched original here, so the attrs are intact.
-            // Authored-distinct per-phase renames keep the Rust name: there
-            // is no single user-authored name to give the wrapper.
-            let wrapper_rename = symmetric_container_rename(ndt)?;
+            // (effective) container rename must apply to it too. The body was
+            // moved to the serialize twin above, so the rename is read from
+            // the untouched original; authored-distinct per-phase renames keep
+            // the Rust name because there is no single user-authored name to
+            // give the wrapper.
+            let wrapper_rename = symmetric_container_rename(original)?;
 
             let generic_args = ndt
                 .generics
@@ -543,6 +573,14 @@ impl specta::Format for PhasesFormat {
         types: &'a Types,
         dt: &'a DataType,
     ) -> Result<Cow<'a, DataType>, FormatError> {
+        // A primitive, container or plain reference is unchanged, and the
+        // caller descends into it. Answering that first keeps the body index
+        // below out of the walk's hot path, which visits far more of those
+        // nodes than containers.
+        if unchanged_by_map_type(dt, types) {
+            return Ok(Cow::Borrowed(dt));
+        }
+
         // A declaration body in a graph from `map_types` is already formatted,
         // which `prefer_registered_definition` would conclude only after
         // running the whole pipeline on it and discarding the result.
@@ -557,10 +595,6 @@ impl specta::Format for PhasesFormat {
             && is_phase_wrapper(wrapper)
         {
             return Ok(Cow::Owned(dt.clone()));
-        }
-
-        if unchanged_by_map_type(dt, types) {
-            return Ok(Cow::Borrowed(dt));
         }
 
         let map = || {
@@ -582,9 +616,9 @@ impl specta::Format for PhasesFormat {
                 PhaseRewrite::Serialize,
                 types,
                 &HashMap::new(),
-                &HashSet::new(),
                 None,
             )?;
+            specialise_optional_flattened_reference(&mut selected, types, &mut HashSet::new());
             Ok(selected)
         };
 
@@ -657,7 +691,8 @@ fn prefer_registered_definition(
 ///   its variant reference, which the generic walk cannot do;
 /// - a recursive reference can also resolve to a split twin;
 /// - a reference with generic arguments owns those arguments (children) and is
-///   itself the node the split rewrite replaces.
+///   itself the node the split rewrite replaces, or the site where a nullable
+///   flattened generic argument is specialised.
 pub(crate) fn unchanged_by_map_type(dt: &DataType, types: &Types) -> bool {
     match dt {
         DataType::Primitive(_)
@@ -1018,7 +1053,6 @@ fn rewrite_datatype_for_phase(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     container_name: Option<&str>,
 ) -> Result<(), Error> {
     rewrite_datatype_for_phase_inner(
@@ -1026,7 +1060,6 @@ fn rewrite_datatype_for_phase(
         mode,
         original_types,
         registered,
-        split_types,
         container_name,
         &mut HashSet::new(),
     )?;
@@ -1034,12 +1067,93 @@ fn rewrite_datatype_for_phase(
     Ok(())
 }
 
+/// Points every reference to a split declaration at the generated twin.
+///
+/// The structural rewrites run before the twins exist because they derive a
+/// container's shape from the *referenced* declarations' original bodies — an
+/// internally tagged variant refuses to merge a payload that is already a
+/// phase wrapper — so a reference is all that is left once the handles exist.
+/// Walking for that alone skips the attribute parsing and container rewriting
+/// a second pass over the same bodies would repeat.
+struct SplitReferenceRemap<'a> {
+    mode: PhaseRewrite,
+    original_types: &'a Types,
+    registered: &'a HashMap<NamedReference, SplitHandles>,
+}
+
+impl SplitReferenceRemap<'_> {
+    fn datatype(&self, ty: &mut DataType) {
+        let fields = |fields: &mut Fields| self.fields(fields);
+
+        match ty {
+            DataType::Struct(strct) => fields(&mut strct.fields),
+            DataType::Enum(enm) => enm
+                .variants
+                .iter_mut()
+                .for_each(|(_, variant)| fields(&mut variant.fields)),
+            DataType::Tuple(tuple) => tuple.elements.iter_mut().for_each(|ty| self.datatype(ty)),
+            DataType::List(list) => self.datatype(&mut list.ty),
+            DataType::Map(map) => {
+                self.datatype(map.key_ty_mut());
+                self.datatype(map.value_ty_mut());
+            }
+            DataType::Intersection(types) => types.iter_mut().for_each(|ty| self.datatype(ty)),
+            DataType::Nullable(inner) => self.datatype(inner),
+            DataType::Reference(Reference::Named(reference)) => {
+                if let NamedReferenceType::Inline { dt, .. } = &mut reference.inner {
+                    self.datatype(dt);
+                }
+
+                if self.original_types.get(reference).is_none() {
+                    return;
+                }
+                for (_, dt) in named_reference_generics_mut(reference) {
+                    self.datatype(dt);
+                }
+
+                let Some(SplitHandles {
+                    serialize,
+                    deserialize,
+                }) = self.registered.get(&declaration_key(reference))
+                else {
+                    return;
+                };
+
+                let generics = named_reference_generics(reference).to_vec();
+                *reference = match self.mode {
+                    PhaseRewrite::Unified => {
+                        unreachable!("unified mode should not reference split types")
+                    }
+                    PhaseRewrite::Serialize => serialize.with_generics(generics),
+                    PhaseRewrite::Deserialize => deserialize.with_generics(generics),
+                };
+            }
+            DataType::Reference(Reference::Opaque(_))
+            | DataType::Generic(_)
+            | DataType::Primitive(_) => {}
+        }
+    }
+
+    fn fields(&self, fields: &mut Fields) {
+        let walk = |field: &mut Field| {
+            if let Some(ty) = field.ty.as_mut() {
+                self.datatype(ty);
+            }
+        };
+
+        match fields {
+            Fields::Unit => {}
+            Fields::Unnamed(unnamed) => unnamed.fields.iter_mut().for_each(walk),
+            Fields::Named(named) => named.fields.iter_mut().for_each(|(_, field)| walk(field)),
+        }
+    }
+}
+
 fn rewrite_datatype_for_phase_inner(
     ty: &mut DataType,
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     container_name: Option<&str>,
     expanding_flattened: &mut HashSet<(NamedReference, String)>,
 ) -> Result<(), Error> {
@@ -1056,7 +1170,6 @@ fn rewrite_datatype_for_phase_inner(
             mode,
             original_types,
             registered,
-            split_types,
             container_name,
             expanding_flattened,
         );
@@ -1093,7 +1206,6 @@ fn rewrite_datatype_for_phase_inner(
                 mode,
                 original_types,
                 registered,
-                split_types,
                 container_rename_all,
                 container_default,
                 // Generated arity-preserving payloads keep their skipped
@@ -1140,7 +1252,6 @@ fn rewrite_datatype_for_phase_inner(
                 mode,
                 original_types,
                 registered,
-                split_types,
                 expanding_flattened,
             )? {
                 *ty = intersection;
@@ -1177,7 +1288,6 @@ fn rewrite_datatype_for_phase_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     rename_rule,
                     false,
                     true,
@@ -1211,7 +1321,6 @@ fn rewrite_datatype_for_phase_inner(
                         mode,
                         original_types,
                         registered,
-                        split_types,
                         expanding_flattened,
                     )?
                 } else if has_flattened {
@@ -1228,8 +1337,7 @@ fn rewrite_datatype_for_phase_inner(
                 }
             }
 
-            if rewrite_identifier_enum_for_phase(e, mode, original_types, registered, split_types)?
-            {
+            if rewrite_identifier_enum_for_phase(e, mode, original_types, registered)? {
                 return Ok(());
             }
 
@@ -1243,7 +1351,6 @@ fn rewrite_datatype_for_phase_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     None,
                     expanding_flattened,
                 )?;
@@ -1254,7 +1361,6 @@ fn rewrite_datatype_for_phase_inner(
             mode,
             original_types,
             registered,
-            split_types,
             None,
             expanding_flattened,
         )?,
@@ -1264,7 +1370,6 @@ fn rewrite_datatype_for_phase_inner(
                 mode,
                 original_types,
                 registered,
-                split_types,
                 None,
                 expanding_flattened,
             )?;
@@ -1273,7 +1378,6 @@ fn rewrite_datatype_for_phase_inner(
                 mode,
                 original_types,
                 registered,
-                split_types,
                 None,
                 expanding_flattened,
             )?;
@@ -1285,7 +1389,6 @@ fn rewrite_datatype_for_phase_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     None,
                     expanding_flattened,
                 )?;
@@ -1296,7 +1399,6 @@ fn rewrite_datatype_for_phase_inner(
             mode,
             original_types,
             registered,
-            split_types,
             None,
             expanding_flattened,
         )?,
@@ -1307,7 +1409,6 @@ fn rewrite_datatype_for_phase_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     None,
                     expanding_flattened,
                 )?;
@@ -1323,14 +1424,9 @@ fn rewrite_datatype_for_phase_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     None,
                     expanding_flattened,
                 )?;
-            }
-
-            if !split_types.contains(&key) {
-                return Ok(());
             }
 
             // Before registration no generated twin exists yet, so the
@@ -1365,16 +1461,8 @@ fn lower_flattened_struct(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
 ) -> Result<Option<DataType>, Error> {
-    lower_flattened_struct_inner(
-        strct,
-        mode,
-        original_types,
-        registered,
-        split_types,
-        &mut HashSet::new(),
-    )
+    lower_flattened_struct_inner(strct, mode, original_types, registered, &mut HashSet::new())
 }
 
 fn lower_flattened_struct_inner(
@@ -1382,7 +1470,6 @@ fn lower_flattened_struct_inner(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     expanding_flattened: &mut HashSet<(NamedReference, String)>,
 ) -> Result<Option<DataType>, Error> {
     let Fields::Named(named) = &mut strct.fields else {
@@ -1441,12 +1528,13 @@ fn lower_flattened_struct_inner(
                 // unconditionally into the intersection - see
                 // `flatten_intersection_with_optionals` for why.
                 let (ty, was_nullable) = strip_nullable(ty);
+                let optional_payload =
+                    was_nullable || flattened_payload_is_optional(&ty, original_types, mode)?;
                 let mut ty = flattened_payload_datatype_inner(
                     ty,
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     expanding_flattened,
                 )?;
                 if matches!(mode, PhaseRewrite::Unified) {
@@ -1455,7 +1543,7 @@ fn lower_flattened_struct_inner(
                 if field
                     .attributes
                     .contains_key("specta_serde:conditional_omission")
-                    || was_nullable
+                    || optional_payload
                 {
                     optional.push(ty);
                 } else {
@@ -1498,21 +1586,85 @@ fn lower_flattened_struct_inner(
     )))
 }
 
+/// The contextual map-shaped representation of a flattened value, when the
+/// value is (or wraps) an externally tagged enum whose standalone rendering
+/// cannot be merged into the surrounding object.
+///
+/// A newtype struct or `#[serde(transparent)]` container is invisible to
+/// serde's `FlatMapSerializer`, and an `Option` only decides whether anything
+/// is contributed, so all of them are followed here to find the enum that
+/// actually produces the entries.
+fn flatten_contextual_external_enum(
+    ty: &DataType,
+    types: &Types,
+    mode: PhaseRewrite,
+) -> Result<Option<DataType>, Error> {
+    fn walk(
+        ty: &DataType,
+        types: &Types,
+        mode: PhaseRewrite,
+        seen: &mut HashSet<Reference>,
+    ) -> Result<Option<DataType>, Error> {
+        match ty {
+            DataType::Nullable(payload) => walk(payload, types, mode, seen),
+            DataType::Enum(enm) => {
+                if !enm
+                    .attributes
+                    .contains_key("specta_serde:enum_repr_rewritten")
+                    && matches!(EnumRepr::from_attrs(&enm.attributes)?, EnumRepr::External)
+                    && external_enum_requires_contextual_rewrite(enm, mode)?
+                {
+                    return external_enum_tagged_payload_datatype(enm, types, mode, false)
+                        .map(Some);
+                }
+                Ok(None)
+            }
+            DataType::Struct(strct) => match transparent_struct_payload(strct, mode)? {
+                Some(payload) => walk(payload, types, mode, seen),
+                None => Ok(None),
+            },
+            DataType::Reference(Reference::Named(reference)) => {
+                let key = Reference::Named(reference.clone());
+                if !seen.insert(key.clone()) {
+                    return Ok(None);
+                }
+
+                let body = match &reference.inner {
+                    NamedReferenceType::Inline { dt, .. } => Some((**dt).clone()),
+                    NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => {
+                        types.get(reference).and_then(|ndt| ndt.ty.clone())
+                    }
+                };
+                let result = match body {
+                    Some(mut body) => {
+                        substitute_generics(&mut body, named_reference_generics(reference));
+                        walk(&body, types, mode, seen)
+                    }
+                    None => Ok(None),
+                };
+                seen.remove(&key);
+                result
+            }
+            DataType::Intersection(_)
+            | DataType::Tuple(_)
+            | DataType::Map(_)
+            | DataType::List(_)
+            | DataType::Primitive(_)
+            | DataType::Generic(_)
+            | DataType::Reference(Reference::Opaque(_)) => Ok(None),
+        }
+    }
+
+    walk(ty, types, mode, &mut HashSet::new())
+}
+
 fn flattened_payload_datatype(
     ty: DataType,
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
 ) -> Result<DataType, Error> {
-    flattened_payload_datatype_inner(
-        ty,
-        mode,
-        original_types,
-        registered,
-        split_types,
-        &mut HashSet::new(),
-    )
+    flattened_payload_datatype_inner(ty, mode, original_types, registered, &mut HashSet::new())
 }
 
 fn flattened_payload_datatype_inner(
@@ -1520,7 +1672,6 @@ fn flattened_payload_datatype_inner(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     expanding_flattened: &mut HashSet<(NamedReference, String)>,
 ) -> Result<DataType, Error> {
     let DataType::Reference(Reference::Named(reference)) = &ty else {
@@ -1545,6 +1696,25 @@ fn flattened_payload_datatype_inner(
             key = declaration_key(reference);
             payload = converted_payload;
         }
+    }
+    // A flattened externally tagged enum is a map on the wire: serde's
+    // `FlatMapSerializer` writes each variant's discriminant as an object key,
+    // including a unit variant (`{"V":null}`), instead of the bare string the
+    // enum renders as on its own. Whenever that contextual representation
+    // differs (unit, `other`, `untagged` or hidden-payload variants), the
+    // named reference cannot be intersected as-is.
+    //
+    // An inline reference carries its own already-instantiated body, which
+    // the declaration lookup above cannot see (it returns the generic
+    // declaration), so prefer it when present.
+    let contextual_payload = match &reference.inner {
+        NamedReferenceType::Inline { dt, .. } => dt.as_ref(),
+        NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => &payload,
+    };
+    if let Some(contextual) =
+        flatten_contextual_external_enum(contextual_payload, original_types, mode)?
+    {
+        return Ok(contextual);
     }
     if !datatype_has_flattened_aliases(
         &payload,
@@ -1576,7 +1746,6 @@ fn flattened_payload_datatype_inner(
         mode,
         original_types,
         registered,
-        split_types,
         Some(referenced.name.as_ref()),
         expanding_flattened,
     );
@@ -1837,6 +2006,122 @@ fn strip_nullable(mut ty: DataType) -> (DataType, bool) {
     (ty, was_nullable)
 }
 
+/// The payload a newtype or `#[serde(transparent)]` struct delegates its
+/// serialization to, when it has exactly one live field.
+///
+/// serde's `FlatMapSerializer` forwards through both shapes, so they are
+/// invisible when a value is flattened.
+fn transparent_struct_payload(
+    strct: &Struct,
+    mode: PhaseRewrite,
+) -> Result<Option<&DataType>, Error> {
+    let transparent = SerdeContainerAttrs::from_attributes(&strct.attributes)?
+        .is_some_and(|attrs| attrs.transparent);
+    let newtype = matches!(&strct.fields, Fields::Unnamed(unnamed) if unnamed.fields.len() == 1);
+    if !transparent && !newtype {
+        return Ok(None);
+    }
+
+    let mut live = Vec::new();
+    match &strct.fields {
+        Fields::Unit => {}
+        Fields::Unnamed(unnamed) => {
+            for field in &unnamed.fields {
+                if should_skip_field_for_mode(field, mode)? {
+                    continue;
+                }
+                let Some(ty) = &field.ty else {
+                    return Ok(None);
+                };
+                live.push(ty);
+            }
+        }
+        Fields::Named(named) => {
+            for (_, field) in &named.fields {
+                if should_skip_field_for_mode(field, mode)? {
+                    continue;
+                }
+                let Some(ty) = &field.ty else {
+                    return Ok(None);
+                };
+                live.push(ty);
+            }
+        }
+    }
+
+    Ok(match live.as_slice() {
+        [ty] => Some(*ty),
+        _ => None,
+    })
+}
+
+/// Whether a flattened payload can contribute nothing to the surrounding
+/// object: an `Option` visible at the top of the value after delegating
+/// through newtype and `#[serde(transparent)]` wrappers.
+///
+/// Only a top-level [`DataType::Nullable`] is visible directly, but serde's
+/// `FlatMapSerializer` also forwards through those wrappers. A field like
+/// `Wrapper(Option<T>)` therefore behaves exactly like `Option<T>` when
+/// flattened (`None` adds no fields), and treating it as mandatory would reject
+/// serde's own `None` output.
+fn flattened_payload_is_optional(
+    ty: &DataType,
+    types: &Types,
+    mode: PhaseRewrite,
+) -> Result<bool, Error> {
+    fn inner(
+        ty: &DataType,
+        types: &Types,
+        mode: PhaseRewrite,
+        seen: &mut HashSet<Reference>,
+    ) -> Result<bool, Error> {
+        match ty {
+            DataType::Nullable(_) => Ok(true),
+            DataType::Struct(strct) => match transparent_struct_payload(strct, mode)? {
+                Some(payload) => inner(payload, types, mode, seen),
+                None => Ok(false),
+            },
+            DataType::Reference(Reference::Named(reference)) => {
+                let key = Reference::Named(reference.clone());
+                if !seen.insert(key.clone()) {
+                    return Ok(false);
+                }
+
+                let body = match &reference.inner {
+                    NamedReferenceType::Inline { dt, .. } => Some((**dt).clone()),
+                    NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => {
+                        types.get(reference).and_then(|ndt| ndt.ty.clone())
+                    }
+                };
+                let result = match body {
+                    Some(mut body) => {
+                        substitute_generics(&mut body, named_reference_generics(reference));
+                        inner(&body, types, mode, seen)
+                    }
+                    None => Ok(false),
+                };
+                seen.remove(&key);
+                result
+            }
+            DataType::Enum(_)
+            | DataType::Intersection(_)
+            | DataType::Tuple(_)
+            | DataType::Map(_)
+            | DataType::List(_)
+            | DataType::Primitive(_)
+            | DataType::Generic(_)
+            | DataType::Reference(Reference::Opaque(_)) => Ok(false),
+        }
+    }
+
+    inner(ty, types, mode, &mut HashSet::new())
+}
+
+/// How many optional flattened parts may be expanded into explicit subset
+/// branches. Four parts already need sixteen branches and the count doubles
+/// from there, so past this point the factored form below is used instead.
+const MAX_EXPANDED_OPTIONAL_PARTS: usize = 4;
+
 /// Builds the `DataType` for a flattened intersection where some parts can be
 /// absent because they are `Option<T>` or use `skip_serializing_if`.
 ///
@@ -1853,11 +2138,15 @@ fn strip_nullable(mut ty: DataType) -> (DataType, bool) {
 /// degrades to the plain intersection that existed before this function was
 /// introduced.
 ///
-/// We deliberately build the union as the *outermost* type (`(Base & Inner) |
-/// Base` rather than `Base & (Inner | {})`): TypeScript's `&` binds tighter
-/// than `|`, so an intersection nested inside a union never needs parens,
-/// whereas `specta-typescript`'s `RenderMode::Normal` intersection renderer
-/// joins parts with `" & "` without wrapping union members in parens.
+/// The union stays the *outermost* type (`(Base & Inner) | Base`):
+/// TypeScript's `&` binds tighter than `|`, so an intersection nested inside
+/// a union never needs parens. The factored form below is the mirror image,
+/// and relies on the TypeScript exporter parenthesising a union operand inside
+/// an intersection.
+///
+/// Past [`MAX_EXPANDED_OPTIONAL_PARTS`] the subset expansion is replaced by
+/// [`flatten_intersection_factored`], which describes the same set in output
+/// that grows linearly rather than with `2^n`.
 ///
 /// The branch without an optional part leans on TypeScript's structural
 /// typing when *deserializing*: a value carrying only a strict subset of a
@@ -1874,8 +2163,12 @@ fn flatten_intersection_with_optionals(
         return DataType::Intersection(mandatory);
     }
 
+    if optional.len() > MAX_EXPANDED_OPTIONAL_PARTS {
+        return flatten_intersection_factored(mandatory, optional);
+    }
+
     let branch_count = 1usize << optional.len();
-    let mut variants = Vec::with_capacity(branch_count);
+    let mut branches = Vec::with_capacity(branch_count);
     for mask in (0..branch_count).rev() {
         let mut parts = mandatory.clone();
         for (idx, part) in optional.iter().enumerate() {
@@ -1884,26 +2177,92 @@ fn flatten_intersection_with_optionals(
             }
         }
 
-        let branch_ty = match parts.len() {
-            0 => Struct::named().build(),
-            1 => parts.remove(0),
-            _ => DataType::Intersection(parts),
-        };
-        variants.push((
-            Cow::Borrowed(""),
-            Variant::unnamed().field(Field::new(branch_ty)).build(),
-        ));
+        branches.push(collapse_intersection(parts));
     }
 
+    optional_flatten_union(branches)
+}
+
+/// The same set of shapes as the subset expansion, written as a product.
+///
+/// `(Base & T1 | Base) & (Base & T2 | Base) & ...` distributes to exactly the
+/// branches above, in `n` factors instead of `2^n`. The absent branch has to
+/// be the mandatory part itself: an empty struct renders as
+/// `Record<string, never>`, which forbids *every* key, so
+/// `Base & (T1 | {})` would drop the branch where `T1` is absent.
+///
+/// Each factor keeps the "present" branch a complete object (mandatory plus
+/// the part) so that exporters which annotate a present/absent union - see
+/// `specta_serde:optional_flatten_union` - still see one key set per branch
+/// and can mark the absent part's keys as forbidden.
+///
+/// With no mandatory part there is nothing to reuse as the absent branch, and
+/// the data model has no top object type to stand in for one. The empty
+/// struct then only covers the all-absent case, so a value carrying exactly
+/// one part would fall outside the product; those values are listed
+/// explicitly alongside it.
+fn flatten_intersection_factored(mandatory: Vec<DataType>, optional: Vec<DataType>) -> DataType {
+    let absent = if mandatory.is_empty() {
+        Struct::named().build()
+    } else {
+        collapse_intersection(mandatory.clone())
+    };
+
+    let factors = optional
+        .iter()
+        .map(|part| {
+            let present = if mandatory.is_empty() {
+                part.clone()
+            } else {
+                let mut parts = mandatory.clone();
+                parts.push(part.clone());
+                DataType::Intersection(parts)
+            };
+            optional_flatten_union(vec![present, absent.clone()])
+        })
+        .collect::<Vec<_>>();
+
+    if !mandatory.is_empty() {
+        return DataType::Intersection(factors);
+    }
+
+    let mut branches = Vec::with_capacity(optional.len() + 2);
+    branches.push(absent);
+    branches.extend(optional);
+    branches.push(DataType::Intersection(factors));
+    optional_flatten_union(branches)
+}
+
+/// Collapses intersection parts into the narrowest node that renders the same:
+/// no parts is the empty object, a single part needs no intersection wrapper.
+fn collapse_intersection(mut parts: Vec<DataType>) -> DataType {
+    match parts.len() {
+        0 => Struct::named().build(),
+        1 => parts.remove(0),
+        _ => DataType::Intersection(parts),
+    }
+}
+
+/// Wraps branches in the synthetic present/absent union the exporters
+/// understand.
+fn optional_flatten_union(branches: Vec<DataType>) -> DataType {
     let mut union = Enum::default();
-    union.variants = variants;
+    union.variants = branches
+        .into_iter()
+        .map(|branch| {
+            (
+                Cow::Borrowed(""),
+                Variant::unnamed().field(Field::new(branch)).build(),
+            )
+        })
+        .collect();
     // This synthetic present/absent union is already in its final exported
     // shape; see `specta_serde:enum_repr_rewritten`. Without this, a later rewrite
-    // pass (e.g. `PhasesFormat`'s second pass over split generated types, or
-    // simply walking into this enum while it's nested inside another
-    // variant's payload) would treat this union as an unrewritten
-    // user-authored enum and externally tag it, double-wrapping (or, for
-    // unnamed/empty variant names as here, erroring on export).
+    // pass (e.g. walking into this enum while it is nested inside another
+    // variant's payload, or `PhasesFormat`'s unchanged-declaration pass) would
+    // treat this union as an unrewritten user-authored enum and externally tag
+    // it, double-wrapping (or, for unnamed/empty variant names as here,
+    // erroring on export).
     union
         .attributes
         .insert("specta_serde:enum_repr_rewritten", true);
@@ -1911,6 +2270,239 @@ fn flatten_intersection_with_optionals(
         .attributes
         .insert("specta_serde:optional_flatten_union", true);
     DataType::Enum(union)
+}
+
+/// Replaces a reference to a declaration whose flattened generic parameter is
+/// instantiated with an optional type with the declaration body specialised for
+/// that instantiation.
+///
+/// The declaration keeps `Base & T`, which is correct for every non-optional
+/// `T`, so references with a concrete non-optional argument stay named. When
+/// `T` is an `Option`, however, substituting it into the intersection gives
+/// `Base & (X | null)`. Serde contributes nothing for a flattened `None`, so
+/// the correct shape is `(Base & X) | Base`; intersecting the nullable lets
+/// TypeScript's precedence rules produce `(Base & X) | null`, which rejects
+/// serde's own `None` output. This inlines the body only for that instantiation,
+/// leaving non-optional uses (and the declaration itself) untouched.
+fn specialise_optional_flattened_reference(
+    ty: &mut DataType,
+    types: &Types,
+    expanding: &mut HashSet<Reference>,
+) -> bool {
+    let DataType::Reference(Reference::Named(reference)) = ty else {
+        return false;
+    };
+    let NamedReferenceType::Reference { generics, .. } = &reference.inner else {
+        return false;
+    };
+    // Only an `Option` argument can make a flattened payload disappear. Every
+    // other argument keeps the declaration's `Base & T` correct, so an
+    // expression this crate already formats is not expanded for nothing.
+    if !generics
+        .iter()
+        .any(|(_, argument)| matches!(argument, DataType::Nullable(_)))
+    {
+        return false;
+    }
+    let Some(body) = types.get(reference).and_then(|ndt| ndt.ty.clone()) else {
+        return false;
+    };
+    let key = Reference::Named(reference.clone());
+    if !expanding.insert(key.clone()) {
+        return false;
+    }
+    let mut specialised = body;
+    substitute_generics(&mut specialised, generics);
+    let changed = normalise_optional_flatten_payloads(&mut specialised, types, expanding);
+    expanding.remove(&key);
+    if changed {
+        *ty = specialised;
+    }
+    changed
+}
+
+/// Moves a `Nullable` that a generic substitution dropped into a flattened
+/// intersection into the present/absent union the declaration would have
+/// produced for an `Option` field.
+///
+/// This runs on an already resolved declaration body, so it only rewrites
+/// shapes this crate itself generates: an intersection carrying a nullable part
+/// can only come from substituting a generic parameter into a flattened
+/// payload. The absent branch reuses
+/// [`flatten_intersection_with_optionals`] so the specialised reference renders
+/// exactly like a declaration whose field was declared `Option<T>`.
+fn normalise_optional_flatten_payloads(
+    ty: &mut DataType,
+    types: &Types,
+    expanding: &mut HashSet<Reference>,
+) -> bool {
+    match ty {
+        DataType::Struct(strct) => {
+            normalise_optional_flatten_payloads_in_fields(&mut strct.fields, types, expanding)
+        }
+        DataType::Enum(enm) => {
+            let optional_union = enm
+                .attributes
+                .contains_key("specta_serde:optional_flatten_union");
+            let mut changed = false;
+            for (_, variant) in &mut enm.variants {
+                changed |= normalise_optional_flatten_payloads_in_fields(
+                    &mut variant.fields,
+                    types,
+                    expanding,
+                );
+            }
+            if optional_union {
+                changed |= absorb_optional_flatten_branches(enm);
+            }
+            changed
+        }
+        DataType::Tuple(tuple) => {
+            let mut changed = false;
+            for element in &mut tuple.elements {
+                changed |= normalise_optional_flatten_payloads(element, types, expanding);
+            }
+            changed
+        }
+        DataType::List(list) => normalise_optional_flatten_payloads(&mut list.ty, types, expanding),
+        DataType::Map(map) => {
+            let key = normalise_optional_flatten_payloads(map.key_ty_mut(), types, expanding);
+            let value = normalise_optional_flatten_payloads(map.value_ty_mut(), types, expanding);
+            key || value
+        }
+        DataType::Nullable(inner) => normalise_optional_flatten_payloads(inner, types, expanding),
+        DataType::Intersection(parts) => {
+            let mut changed = false;
+            for part in parts.iter_mut() {
+                changed |= normalise_optional_flatten_payloads(part, types, expanding);
+            }
+
+            // A nullable part is a generic argument that this substitution
+            // made optional; declaration lowering never emits one otherwise.
+            let mut mandatory = Vec::with_capacity(parts.len());
+            let mut optional = Vec::new();
+            for part in std::mem::take(parts) {
+                let (part, was_nullable) = strip_nullable(part);
+                if was_nullable {
+                    optional.push(part);
+                } else {
+                    mandatory.push(part);
+                }
+            }
+
+            if optional.is_empty() {
+                *parts = mandatory;
+                changed
+            } else {
+                *ty = flatten_intersection_with_optionals(mandatory, optional);
+                true
+            }
+        }
+        DataType::Reference(Reference::Named(reference)) => {
+            let mut changed = false;
+            match &mut reference.inner {
+                NamedReferenceType::Inline { dt, .. } => {
+                    changed |= normalise_optional_flatten_payloads(dt, types, expanding);
+                }
+                NamedReferenceType::Reference { generics, .. } => {
+                    for (_, argument) in generics {
+                        changed |= normalise_optional_flatten_payloads(argument, types, expanding);
+                    }
+                }
+                NamedReferenceType::Recursive(_) => {}
+            }
+            changed | specialise_optional_flattened_reference(ty, types, expanding)
+        }
+        DataType::Reference(Reference::Opaque(_))
+        | DataType::Generic(_)
+        | DataType::Primitive(_) => false,
+    }
+}
+
+fn normalise_optional_flatten_payloads_in_fields(
+    fields: &mut Fields,
+    types: &Types,
+    expanding: &mut HashSet<Reference>,
+) -> bool {
+    let mut changed = false;
+    let mut walk = |ty: &mut Option<DataType>| {
+        if let Some(ty) = ty {
+            changed |= normalise_optional_flatten_payloads(ty, types, expanding);
+        }
+    };
+    match fields {
+        Fields::Unit => {}
+        Fields::Unnamed(unnamed) => {
+            for field in &mut unnamed.fields {
+                walk(&mut field.ty);
+            }
+        }
+        Fields::Named(named) => {
+            for (_, field) in &mut named.fields {
+                walk(&mut field.ty);
+            }
+        }
+    }
+    changed
+}
+
+fn variant_union_payload(variant: &Variant) -> Option<&DataType> {
+    match &variant.fields {
+        Fields::Unnamed(fields) if fields.fields.len() == 1 => fields.fields[0].ty.as_ref(),
+        Fields::Unit | Fields::Unnamed(_) | Fields::Named(_) => None,
+    }
+}
+
+/// Collapses an optional flattened generic argument into the surrounding
+/// present/absent union.
+///
+/// A declaration with an `Option<T>` flattened field already lowers to a union
+/// of branches. Substituting a nullable argument makes the present branch
+/// nullable too (`T | null`), but a flattened value never serialises as bare
+/// `null`: the `None` case is the branch without it. The nullable layer is
+/// therefore stripped, and a nested present/absent union produced by a
+/// specialised generic argument is spliced into this one so the result stays a
+/// flat union instead of a union of unions.
+fn absorb_optional_flatten_branches(enm: &mut Enum) -> bool {
+    let mut changed = false;
+    let mut branches = Vec::with_capacity(enm.variants.len());
+    for (name, variant) in std::mem::take(&mut enm.variants) {
+        let Some(payload) = variant_union_payload(&variant).cloned() else {
+            branches.push((name, variant));
+            continue;
+        };
+        let (payload, was_nullable) = strip_nullable(payload);
+        changed |= was_nullable;
+        match payload {
+            DataType::Enum(inner)
+                if inner
+                    .attributes
+                    .contains_key("specta_serde:optional_flatten_union") =>
+            {
+                changed = true;
+                for (_, inner_variant) in inner.variants {
+                    if let Some(payload) = variant_union_payload(&inner_variant).cloned() {
+                        push_optional_flatten_branch(&mut branches, payload);
+                    }
+                }
+            }
+            payload => push_optional_flatten_branch(&mut branches, payload),
+        }
+    }
+    enm.variants = branches;
+    changed
+}
+
+fn push_optional_flatten_branch(branches: &mut Vec<(Cow<'static, str>, Variant)>, ty: DataType) {
+    let duplicate = branches
+        .iter()
+        .any(|(_, variant)| variant_union_payload(variant).is_some_and(|existing| *existing == ty));
+    if !duplicate {
+        branches.push((
+            Cow::Borrowed(""),
+            Variant::unnamed().field(Field::new(ty)).build(),
+        ));
+    }
 }
 
 fn lower_field_aliases_for_phase(
@@ -2687,7 +3279,6 @@ fn rewrite_fields_for_phase(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     rename_all_rule: Option<RenameRule>,
     container_default: bool,
     preserve_skipped_unnamed_fields: bool,
@@ -2717,12 +3308,13 @@ fn rewrite_fields_for_phase(
                 }
 
                 apply_field_attrs(field, mode, container_default)?;
+                let serde_attrs = SerdeFieldAttrs::from_attributes(&field.attributes)?;
                 rewrite_field_for_phase(
                     field,
                     mode,
+                    serde_attrs.as_ref(),
                     original_types,
                     registered,
-                    split_types,
                     conditional_omission_applies,
                 )?;
             }
@@ -2759,6 +3351,9 @@ fn rewrite_fields_for_phase(
                 // required.
                 if mode != PhaseRewrite::Serialize
                     && field.attributes.contains_key("specta:nullable")
+                    && !field
+                        .attributes
+                        .contains_key("specta_serde:variant_payload_key")
                     && !serde_attrs
                         .as_ref()
                         .is_some_and(|attrs| attrs.has_deserialize_with || attrs.has_with)
@@ -2774,9 +3369,9 @@ fn rewrite_fields_for_phase(
                 rewrite_field_for_phase(
                     field,
                     mode,
+                    serde_attrs.as_ref(),
                     original_types,
                     registered,
-                    split_types,
                     conditional_omission_applies,
                 )?;
             }
@@ -2819,12 +3414,13 @@ pub(crate) fn phase_field_key<'a>(
 fn rewrite_field_for_phase(
     field: &mut Field,
     mode: PhaseRewrite,
+    // Parsed by the caller, which needs the same attributes for the field key.
+    serde_attrs: Option<&SerdeFieldAttrs>,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     conditional_omission_applies: bool,
 ) -> Result<(), Error> {
-    if let Some(attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)?
+    if let Some(attrs) = serde_attrs
         && attrs.skip_serializing_if.is_some()
     {
         if conditional_omission_applies
@@ -2885,7 +3481,7 @@ fn rewrite_field_for_phase(
     }
 
     if let Some(ty) = field.ty.as_mut() {
-        rewrite_datatype_for_phase(ty, mode, original_types, registered, split_types, None)?;
+        rewrite_datatype_for_phase(ty, mode, original_types, registered, None)?;
     }
 
     Ok(())
@@ -3136,7 +3732,7 @@ fn rewrite_enum_repr_for_phase(
 
     let repr = EnumRepr::from_attrs(&e.attributes)?;
     if matches!(repr, EnumRepr::Untagged) {
-        rewrite_container_untagged_unit_variants(e)?;
+        rewrite_container_untagged_unit_variants(e, mode)?;
         // Mark like every other branch so idempotency across passes comes
         // from explicit tracking, never from shape reasoning (the unit
         // rewrite happens to be shape-idempotent, but that's exactly the
@@ -3277,7 +3873,6 @@ fn rewrite_identifier_enum_for_phase(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
 ) -> Result<bool, Error> {
     let Some(attrs) = SerdeContainerAttrs::from_attributes(&e.attributes)? else {
         return Ok(false);
@@ -3334,14 +3929,7 @@ fn rewrite_identifier_enum_for_phase(
         && let Some(ty) = field.ty.as_ref()
     {
         let mut fallback_ty = ty.clone();
-        rewrite_datatype_for_phase(
-            &mut fallback_ty,
-            mode,
-            original_types,
-            registered,
-            split_types,
-            None,
-        )?;
+        rewrite_datatype_for_phase(&mut fallback_ty, mode, original_types, registered, None)?;
         variants.push((Cow::Borrowed(""), identifier_union_variant(fallback_ty)));
     }
 
@@ -3424,35 +4012,52 @@ fn transform_untagged_variant(variant: &Variant) -> Result<Variant, Error> {
     Ok(clone_variant_with_unnamed_fields(variant, vec![payload]))
 }
 
-/// Serde serializes a unit variant of a container-level `#[serde(untagged)]`
-/// enum as `null` -- no discriminant is ever written for untagged enums --
-/// but the exporter's serde-agnostic default for a `Fields::Unit` variant is
-/// the variant's name as a string literal (e.g. `"A"`). Rewrite unit variants
-/// into the same `null`-rendering shape [`transform_untagged_variant`]
-/// already produces for skip-all-fields variants.
+/// Serde writes no discriminant for a container-level `#[serde(untagged)]`
+/// enum, so a variant with no live payload serializes as its empty payload
+/// rather than its name: a unit variant and a newtype variant whose sole field
+/// is serde-skipped both become `null`, while a declared-multi-field tuple
+/// reduced to zero live fields stays `[]`. The exporter's serde-agnostic
+/// defaults would render the first two as the name string and the last as
+/// `never`, so rewrite all of them through [`transform_untagged_variant`],
+/// whose [`variant_payload_field`] already distinguishes the `null` and `[]`
+/// shapes by declared arity.
 ///
-/// Only `Fields::Unit` variants are touched. [`transform_untagged_variant`]
-/// (by way of [`variant_payload_field`]) is *not* shape-preserving for a
-/// zero-arg tuple variant (`Variant()`): serde serializes that as `[]`, but
-/// `variant_payload_field` maps it to the same empty-tuple shape as a unit
-/// variant, which would wrongly turn `[]` into `null`. Struct, newtype, and
-/// tuple variants (including zero-arg ones) already match serde's untagged
-/// wire shape under the exporter's defaults, so they're left untouched here.
+/// A zero-arg tuple variant (`Variant()`) is left alone: it already renders
+/// `[]`, and [`transform_untagged_variant`] would turn it into `null`.
+/// Struct variants are left alone too, even when every field is skipped:
+/// serde still writes `{}`. A field hidden only from Specta keeps the
+/// variant untouched because serde transports its value.
 ///
 /// A second pass (e.g. `PhasesFormat`'s cross-reference resolution pass)
 /// never reaches this rewrite again: the caller sets
 /// `specta_serde:enum_repr_rewritten` after applying it. (It also happens to be
-/// shape-idempotent - a transformed unit variant becomes `Fields::Unnamed`,
-/// which no longer matches `Fields::Unit` - but the marker is the invariant
-/// idempotency relies on.)
-fn rewrite_container_untagged_unit_variants(e: &mut Enum) -> Result<(), Error> {
+/// shape-idempotent - a transformed variant becomes `Fields::Unnamed` holding
+/// a payload datatype, which no longer matches the empty checks - but the
+/// marker is the invariant idempotency relies on.)
+fn rewrite_container_untagged_unit_variants(e: &mut Enum, mode: PhaseRewrite) -> Result<(), Error> {
     for (_, variant) in &mut e.variants {
-        if matches!(variant.fields, Fields::Unit) {
+        if untagged_variant_payload_is_empty(variant, mode)? {
             *variant = transform_untagged_variant(variant)?;
         }
     }
 
     Ok(())
+}
+
+/// Whether `variant` carries no live payload on serde's wire in `mode`.
+fn untagged_variant_payload_is_empty(variant: &Variant, mode: PhaseRewrite) -> Result<bool, Error> {
+    match &variant.fields {
+        Fields::Unit => Ok(true),
+        Fields::Unnamed(unnamed) if !unnamed.fields.is_empty() => {
+            for field in &unnamed.fields {
+                if field.ty.is_some() || !should_skip_field_for_mode(field, mode)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Fields::Unnamed(_) | Fields::Named(_) => Ok(false),
+    }
 }
 
 fn filter_enum_variants_for_phase(e: &mut Enum, mode: PhaseRewrite) -> Result<(), Error> {
@@ -3724,6 +4329,14 @@ fn transform_external_variant(
             if deny_unknown_fields {
                 close_named_payload(&mut payload);
             }
+            // The variant key is always required on the wire, even when the
+            // payload field was defaulted or skipped on deserialize: serde
+            // only applies those attributes to the payload *value*, never to
+            // the key that names the variant.
+            payload.optional = false;
+            payload
+                .attributes
+                .insert("specta_serde:variant_payload_key", true);
 
             clone_variant_with_named_fields(variant, vec![(Cow::Owned(serialized_name), payload)])
         }
@@ -3770,14 +4383,14 @@ fn transform_adjacent_variant(
         // `Option` payload even without any skip attrs -- `{"t":"V"}`
         // deserializes to `V(None)` while the serializer always emits
         // `content`. Deserialize-facing shapes therefore keep `content`
-        // optional, mirroring `apply_field_attrs`'s treatment of
-        // missing-input-allowed (`#[serde(default)]`) fields: optional in
-        // the deserialize and unified phases, required in serialize.
-        if matches!(mode, PhaseRewrite::Deserialize | PhaseRewrite::Unified)
-            && sole_live_field_is_nullable(variant)
-        {
-            payload.optional = true;
-        }
+        // optional in exactly that case. A field-level `#[serde(default)]`
+        // or `skip_deserializing` does *not* make the key omittable, so it
+        // must not leak in from the payload field's own `optional` flag.
+        payload.optional = matches!(mode, PhaseRewrite::Deserialize | PhaseRewrite::Unified)
+            && sole_live_field_is_nullable(variant);
+        payload
+            .attributes
+            .insert("specta_serde:variant_payload_key", true);
         fields.push((Cow::Owned(content.to_string()), payload));
     } else if !matches!(variant.fields, Fields::Unit) && sole_field_is_serde_skipped(variant, mode)?
     {
@@ -3830,14 +4443,13 @@ fn transform_internal_variant(
     widen_tag: bool,
     mode: PhaseRewrite,
 ) -> Result<Variant, Error> {
-    let mut fields: Vec<(Cow<'static, str>, Field)> = vec![(
-        Cow::Owned(tag.to_string()),
-        Field::new(if widen_tag {
-            DataType::Primitive(Primitive::str)
-        } else {
-            string_literal_datatype(serialized_name.clone())
-        }),
-    )];
+    let tag_ty = if widen_tag {
+        DataType::Primitive(Primitive::str)
+    } else {
+        string_literal_datatype(serialized_name.clone())
+    };
+    let mut fields: Vec<(Cow<'static, str>, Field)> =
+        vec![(Cow::Owned(tag.to_string()), Field::new(tag_ty.clone()))];
 
     match &variant.fields {
         Fields::Unit => {}
@@ -3865,17 +4477,18 @@ fn transform_internal_variant(
                             // union branch rather than an unconditional
                             // intersection part.
                             let (ty, was_nullable) = strip_nullable(ty);
+                            let optional_payload = was_nullable
+                                || flattened_payload_is_optional(&ty, original_types, mode)?;
                             let ty = flattened_payload_datatype(
                                 ty,
                                 mode,
                                 original_types,
                                 &HashMap::new(),
-                                &HashSet::new(),
                             )?;
                             if field
                                 .attributes
                                 .contains_key("specta_serde:conditional_omission")
-                                || was_nullable
+                                || optional_payload
                             {
                                 optional_parts.push(ty);
                             } else {
@@ -4016,13 +4629,27 @@ fn transform_internal_variant(
                     mode,
                     original_types,
                     &HashMap::new(),
-                    &HashSet::new(),
                 )?;
                 let mut payload_ty = if contextual_payload != payload_ty {
                     contextual_payload
                 } else {
                     payload.replacement.unwrap_or(payload_ty)
                 };
+                // Serde writes the tag as a sibling entry of a map payload, so
+                // an index signature whose keys may include the tag would
+                // demand that entry's value be both the tag literal and the
+                // map's value type. Widen the values instead; see
+                // `widen_internal_tag_map_payload`.
+                if let Some(widened) = widen_internal_tag_map_payload(
+                    &payload_ty,
+                    tag,
+                    &tag_ty,
+                    original_types,
+                    mode,
+                    &mut HashSet::new(),
+                )? {
+                    payload_ty = widened;
+                }
                 let surrounding_keys = FlattenedKeys {
                     exact: fields.iter().map(|(name, _)| name.to_string()).collect(),
                     any: false,
@@ -4041,6 +4668,259 @@ fn transform_internal_variant(
     }
 
     Ok(clone_variant_with_named_fields(variant, fields))
+}
+
+/// Widens a map payload's value type so it also accepts the internal tag's
+/// literal, making `{ tag: "Variant" } & { [key in string]: V }` inhabitable.
+///
+/// Serde's internally tagged serializer writes the tag as one more entry of
+/// the payload map (`{"t":"Variant","k1":v1}`). When the map's keys can be
+/// the tag name, the tag entry's value is the tag literal, not `V`, so the
+/// exported index signature must accept both. Widening the value type keeps
+/// the tag's literal type (unlike widening the tag field, which would lose
+/// discriminant narrowing) and leaves every non-tag key's type untouched.
+///
+/// The payload is resolved through newtype/transparent structs and named
+/// references so a wrapper around the map is widened at this use site. A
+/// reference's declaration is shared, so it is inlined here rather than
+/// mutated: only the map spine is copied, and its key/value types keep
+/// whatever references they had.
+///
+/// Returns `None` when the payload is not a map whose keys can include the
+/// tag, leaving the existing lowering untouched.
+fn widen_internal_tag_map_payload(
+    ty: &DataType,
+    tag: &str,
+    tag_ty: &DataType,
+    original_types: &Types,
+    mode: PhaseRewrite,
+    seen: &mut HashSet<Reference>,
+) -> Result<Option<DataType>, Error> {
+    if let Some(converted) = conversion_datatype_for_mode(ty, mode)?
+        && converted != *ty
+    {
+        return widen_internal_tag_map_payload(&converted, tag, tag_ty, original_types, mode, seen);
+    }
+
+    match ty {
+        DataType::Map(map)
+            if map_key_can_be_tag(map.key_ty(), tag, original_types, mode, seen)? =>
+        {
+            let mut map = map.clone();
+            map.set_value_ty(widen_map_value_for_tag(
+                map.value_ty().clone(),
+                tag_ty.clone(),
+            ));
+            Ok(Some(DataType::Map(map)))
+        }
+        DataType::Reference(Reference::Named(reference)) => {
+            let Some(body) = resolved_reference_payload(reference, original_types) else {
+                return Ok(None);
+            };
+            let key = Reference::Named(reference.clone());
+            if !seen.insert(key.clone()) {
+                return Ok(None);
+            }
+            let widened =
+                widen_internal_tag_map_payload(&body, tag, tag_ty, original_types, mode, seen)?;
+            seen.remove(&key);
+            Ok(widened)
+        }
+        DataType::Struct(strct) => {
+            let Some(inner_ty) = single_wire_payload(strct, mode)? else {
+                return Ok(None);
+            };
+            widen_internal_tag_map_payload(inner_ty, tag, tag_ty, original_types, mode, seen)
+        }
+        DataType::Intersection(parts) => {
+            let mut widened = Vec::with_capacity(parts.len());
+            let mut changed = false;
+            for part in parts {
+                match widen_internal_tag_map_payload(part, tag, tag_ty, original_types, mode, seen)?
+                {
+                    Some(part) => {
+                        changed = true;
+                        widened.push(part);
+                    }
+                    None => widened.push(part.clone()),
+                }
+            }
+            Ok(changed.then_some(DataType::Intersection(widened)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The declaration body a named reference points at, with its use-site
+/// generic arguments substituted. Inline references carry their own body.
+fn resolved_reference_payload(reference: &NamedReference, types: &Types) -> Option<DataType> {
+    match &reference.inner {
+        NamedReferenceType::Inline { dt, .. } => Some((**dt).clone()),
+        NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => {
+            let mut body = types.get(reference)?.ty.clone()?;
+            substitute_generics(&mut body, named_reference_generics(reference));
+            Some(body)
+        }
+    }
+}
+
+/// The payload a newtype or `#[serde(transparent)]` struct writes in place of
+/// itself, when every other field is genuinely absent from the wire.
+fn single_wire_payload(strct: &Struct, mode: PhaseRewrite) -> Result<Option<&DataType>, Error> {
+    let transparent = SerdeContainerAttrs::from_attributes(&strct.attributes)?
+        .is_some_and(|attrs| attrs.transparent);
+    match &strct.fields {
+        Fields::Unit => Ok(None),
+        Fields::Unnamed(unnamed) if transparent || unnamed.fields.len() == 1 => {
+            sole_live_payload(unnamed.fields.iter(), mode)
+        }
+        Fields::Named(named) if transparent => {
+            sole_live_payload(named.fields.iter().map(|(_, field)| field), mode)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn sole_live_payload<'a>(
+    fields: impl Iterator<Item = &'a Field>,
+    mode: PhaseRewrite,
+) -> Result<Option<&'a DataType>, Error> {
+    let mut payload = None;
+    for field in fields {
+        match &field.ty {
+            Some(_) if payload.is_some() => return Ok(None),
+            Some(ty) => payload = Some(ty),
+            None if !should_skip_field_for_mode(field, mode)? => return Ok(None),
+            None => {}
+        }
+    }
+
+    Ok(payload)
+}
+
+/// Whether a map key type can serialize to the internal tag's name.
+///
+/// String-like keys can be any string. A unit-only enum key is a finite set of
+/// literals, so it only collides when the tag is one of them. Anything whose
+/// key set isn't statically known is treated as colliding: widening a value
+/// type that didn't need it is harmless, while missing a collision exports an
+/// uninhabitable type.
+fn map_key_can_be_tag(
+    key: &DataType,
+    tag: &str,
+    original_types: &Types,
+    mode: PhaseRewrite,
+    seen: &mut HashSet<Reference>,
+) -> Result<bool, Error> {
+    match key {
+        DataType::Primitive(Primitive::str | Primitive::char) => Ok(true),
+        DataType::Primitive(_) => Ok(false),
+        DataType::Generic(_) | DataType::Reference(Reference::Opaque(_)) => Ok(true),
+        DataType::Enum(enm) => enum_key_can_be_tag(enm, tag, mode),
+        DataType::Reference(Reference::Named(reference)) => {
+            let Some(body) = resolved_reference_payload(reference, original_types) else {
+                return Ok(true);
+            };
+            let key = Reference::Named(reference.clone());
+            if !seen.insert(key.clone()) {
+                return Ok(true);
+            }
+            let can_be_tag = map_key_can_be_tag(&body, tag, original_types, mode, seen)?;
+            seen.remove(&key);
+            Ok(can_be_tag)
+        }
+        DataType::Struct(strct) => match single_wire_payload(strct, mode)? {
+            Some(inner_ty) => map_key_can_be_tag(inner_ty, tag, original_types, mode, seen),
+            None => Ok(true),
+        },
+        DataType::Intersection(parts) => {
+            for part in parts {
+                if !map_key_can_be_tag(part, tag, original_types, mode, seen)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        DataType::List(_) | DataType::Map(_) | DataType::Nullable(_) | DataType::Tuple(_) => {
+            Ok(false)
+        }
+    }
+}
+
+/// Whether a unit-only enum key serializes to the tag name. The declaration
+/// carries source names, so serde renames are applied here for the phase
+/// being lowered (a map key that deserializes from an alias collides too).
+fn enum_key_can_be_tag(enm: &Enum, tag: &str, mode: PhaseRewrite) -> Result<bool, Error> {
+    if !matches!(
+        EnumRepr::from_attrs(&enm.attributes),
+        Ok(EnumRepr::External)
+    ) {
+        return Ok(true);
+    }
+
+    let container_attrs = SerdeContainerAttrs::from_attributes(&enm.attributes)?;
+    for (name, variant) in &enm.variants {
+        if !matches!(variant.fields, Fields::Unit) {
+            return Ok(true);
+        }
+
+        let variant_attrs = SerdeVariantAttrs::from_attributes(&variant.attributes)?;
+        if let Some(attrs) = &variant_attrs {
+            if variant_is_skipped_for_mode(attrs, mode) {
+                continue;
+            }
+            if attrs.other {
+                return Ok(true);
+            }
+        }
+
+        // Check each direction separately rather than asking for the
+        // unified name: a conflicting serialize/deserialize rename is not an
+        // error here, it just means the key has two possible wire names.
+        let directions: &[PhaseRewrite] = match mode {
+            PhaseRewrite::Serialize => &[PhaseRewrite::Serialize],
+            PhaseRewrite::Deserialize => &[PhaseRewrite::Deserialize],
+            PhaseRewrite::Unified => &[PhaseRewrite::Serialize, PhaseRewrite::Deserialize],
+        };
+        for direction in directions {
+            if serialized_variant_name(name, variant, &container_attrs, *direction)? == tag {
+                return Ok(true);
+            }
+        }
+
+        let aliases_collide = !matches!(mode, PhaseRewrite::Serialize)
+            && variant_attrs
+                .as_ref()
+                .is_some_and(|attrs| attrs.aliases.iter().any(|alias| alias == tag));
+        if aliases_collide {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+fn widen_map_value_for_tag(value: DataType, tag_ty: DataType) -> DataType {
+    if value == tag_ty {
+        return value;
+    }
+
+    let mut union = Enum::default();
+    for ty in [value, tag_ty] {
+        union.variants.push((
+            Cow::Borrowed(""),
+            Variant::unnamed().field(Field::new(ty)).build(),
+        ));
+    }
+    // This synthetic union is already in its final exported shape; see
+    // `specta_serde:enum_repr_rewritten`.
+    union
+        .attributes
+        .insert("specta_serde:enum_repr_rewritten", true);
+    union
+        .attributes
+        .insert("specta_serde:internal_tag_map_value", true);
+    DataType::Enum(union)
 }
 
 fn named_fields_datatype(fields: Vec<(Cow<'static, str>, Field)>) -> DataType {
@@ -4512,7 +5392,6 @@ fn internal_tag_payload_compatibility(
                         mode,
                         original_types,
                         &HashMap::new(),
-                        &HashSet::new(),
                         rename_rule,
                         false,
                         true,
@@ -4525,13 +5404,7 @@ fn internal_tag_payload_compatibility(
                     ) {
                         let mut payload = Struct::unit();
                         std::mem::swap(&mut payload.fields, &mut rewritten_variant.fields);
-                        lower_flattened_struct(
-                            &mut payload,
-                            mode,
-                            original_types,
-                            &HashMap::new(),
-                            &HashSet::new(),
-                        )?
+                        lower_flattened_struct(&mut payload, mode, original_types, &HashMap::new())?
                     } else {
                         lower_field_aliases_for_phase(&mut rewritten_variant.fields, mode, true)?
                     };
@@ -4585,6 +5458,7 @@ fn internal_tag_payload_compatibility(
                         enm,
                         original_types,
                         mode,
+                        true,
                     )?),
                 }))
             }
@@ -5077,12 +5951,20 @@ fn external_enum_requires_contextual_rewrite(
 
 // An externally tagged enum normally renders a unit variant as a string, but
 // serde's `TaggedSerializer` always writes the inner discriminant as a map
-// entry. Build the contextual representation used only inside the outer
-// internally tagged newtype variant.
+// entry. Build the contextual representation used only where the enum is
+// merged into an outer object (an internally tagged newtype payload or a
+// flattened field).
+//
+// `widen_other` decides how a `#[serde(other)]` variant is treated. Inside an
+// internal tag an unknown key is accepted, so a concrete variant key cannot
+// describe it. Under `#[serde(flatten)]` serde rejects unknown variant keys
+// even with `other` ("no variant ... found in flattened data"), so the
+// concrete key is exact.
 fn external_enum_tagged_payload_datatype(
     enm: &Enum,
     original_types: &Types,
     mode: PhaseRewrite,
+    widen_other: bool,
 ) -> Result<DataType, Error> {
     let container_attrs = SerdeContainerAttrs::from_attributes(&enm.attributes)?;
     let mut transformed = Enum::default();
@@ -5112,7 +5994,6 @@ fn external_enum_tagged_payload_datatype(
             mode,
             original_types,
             &HashMap::new(),
-            &HashSet::new(),
             rename_rule,
             false,
             true,
@@ -5125,13 +6006,7 @@ fn external_enum_tagged_payload_datatype(
         ) {
             let mut payload = Struct::unit();
             std::mem::swap(&mut payload.fields, &mut variant.fields);
-            lower_flattened_struct(
-                &mut payload,
-                mode,
-                original_types,
-                &HashMap::new(),
-                &HashSet::new(),
-            )?
+            lower_flattened_struct(&mut payload, mode, original_types, &HashMap::new())?
         } else {
             lower_field_aliases_for_phase(&mut variant.fields, mode, true)?
         };
@@ -5195,7 +6070,8 @@ fn external_enum_tagged_payload_datatype(
             .unwrap_or(&[]);
 
         for name in std::iter::once(serialized_name).chain(aliases.iter().cloned()) {
-            let widen_tag = matches!(mode, PhaseRewrite::Unified | PhaseRewrite::Deserialize)
+            let widen_tag = widen_other
+                && matches!(mode, PhaseRewrite::Unified | PhaseRewrite::Deserialize)
                 && variant_attrs.as_ref().is_some_and(|attrs| attrs.other);
             if widen_tag {
                 return Err(Error::invalid_internally_tagged_variant(
@@ -5951,6 +6827,16 @@ fn apply_field_attrs(
     if field
         .attributes
         .contains_key("specta:serde_newtype_skip_ignored")
+    {
+        return Ok(());
+    }
+    // A tagged variant's payload key is a synthesized object key, not a
+    // declared struct field. Its optionality follows the tagging
+    // representation (set where the wrapper is built), never the payload
+    // field's `default`/`skip_deserializing`/`Option` attributes.
+    if field
+        .attributes
+        .contains_key("specta_serde:variant_payload_key")
     {
         return Ok(());
     }

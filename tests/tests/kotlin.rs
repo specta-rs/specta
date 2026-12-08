@@ -1394,3 +1394,25 @@ fn kotlin_renders_an_uninhabited_element_type_as_never() {
         .expect("an uninhabited element type should export");
     assert!(output.contains("kotlin.Never"), "{output}");
 }
+
+/// Kotlin's bare-identifier grammar is narrower than `char::is_alphanumeric`:
+/// a superscript digit is alphanumeric, but Kotlin only accepts it inside
+/// backticks.
+#[derive(Type, Serialize)]
+#[specta(collect = false)]
+struct SuperscriptUnit {
+    #[serde(rename = "m²")]
+    meters: i32,
+}
+
+#[test]
+fn kotlin_backticks_identifiers_it_cannot_parse_bare() {
+    let output = Kotlin::default()
+        .export(
+            &Types::default().register::<SuperscriptUnit>(),
+            specta_serde::Format,
+        )
+        .expect("a superscript field name should export");
+    assert!(output.contains("`m²`"), "{output}");
+    assert!(!output.contains("val m²"), "{output}");
+}

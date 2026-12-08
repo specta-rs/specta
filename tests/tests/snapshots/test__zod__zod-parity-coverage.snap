@@ -15,7 +15,7 @@ export type ZLaterReference = {
 	value: string,
 };
 export const ZLaterReferenceSchema: z.ZodType<ZLaterReference> = z.object({
-	value: z.string(),
+	value: z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 });
 
 /**
@@ -36,14 +36,14 @@ export type ZodCoverage<T = string> = {
 };
 export function ZodCoverageSchema(): z.ZodType<ZodCoverage>;
 export function ZodCoverageSchema<T extends z.ZodType>(T: T): z.ZodType<ZodCoverage<z.output<T>>>;
-export function ZodCoverageSchema(T: z.ZodType = z.string()): z.ZodType<any> {
+export function ZodCoverageSchema(T: z.ZodType = z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))): z.ZodType<any> {
 	return z.object({
-	"quote\"slash\\line\nseparator": z.string(),
+	"quote\"slash\\line\nseparator": z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 	generic: T,
 	optional: z.boolean().nullable().optional(),
-	tuple: z.tuple([z.int().min(-2147483648).max(2147483647), z.string()]),
+	tuple: z.tuple([z.int().min(-2147483648).max(2147483647), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))]),
 	list: z.array(z.number().nullable()),
-	map: z.record(z.string(), z.int().min(0).max(65535)),
+	map: z.record(z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)), z.int().min(0).max(65535)),
 });
 }
 
@@ -54,12 +54,12 @@ export type ZodEnumCoverage =
 	value: string,
 } }) & { Newtype?: never; Tuple?: never };
 export const ZodEnumCoverageSchema: z.ZodType<ZodEnumCoverage> = z.union([z.literal("Unit"), z.strictObject({
-	Newtype: z.string(),
+	Newtype: z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 }), z.strictObject({
 	Tuple: z.tuple([z.int().min(-2147483648).max(2147483647), z.boolean()]),
 }), z.strictObject({
 	Named: z.object({
-	value: z.string(),
+	value: z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 }),
 })]);
 
@@ -70,7 +70,7 @@ export type ZodFlattenInner = {
 	inner: string,
 };
 export const ZodFlattenInnerSchema: z.ZodType<ZodFlattenInner> = z.object({
-	inner: z.string(),
+	inner: z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 });
 
 export type ZodFlattenOuter = {
@@ -87,7 +87,7 @@ export type ZodGenericDefaults<T = string, U = T> = {
 export function ZodGenericDefaultsSchema(): z.ZodType<ZodGenericDefaults>;
 export function ZodGenericDefaultsSchema<T extends z.ZodType>(T: T): z.ZodType<ZodGenericDefaults<z.output<T>>>;
 export function ZodGenericDefaultsSchema<T extends z.ZodType, U extends z.ZodType>(T: T, U: U): z.ZodType<ZodGenericDefaults<z.output<T>, z.output<U>>>;
-export function ZodGenericDefaultsSchema(T: z.ZodType = z.string(), U: z.ZodType = T): z.ZodType<any> {
+export function ZodGenericDefaultsSchema(T: z.ZodType = z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)), U: z.ZodType = T): z.ZodType<any> {
 	return z.object({
 	first: T,
 	second: U,
@@ -103,9 +103,9 @@ export type ZodOptionalFlatten = {
 	id: string,
 };
 export const ZodOptionalFlattenSchema: z.ZodType<ZodOptionalFlatten> = z.union([z.object({
-	id: z.string(),
+	id: z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 }).and(z.lazy(() => ZodFlattenInnerSchema)), z.object({
-	id: z.string(),
+	id: z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)),
 }).and(z.object({
 	inner: z.never().optional(),
 }))]);
@@ -118,9 +118,9 @@ export type ZodWireTypes = {
 	enum_keys: Partial<{ [key in "First" | "Second"]: string }>,
 };
 export const ZodWireTypesSchema: z.ZodType<ZodWireTypes> = z.object({
-	character: z.string().refine((value) => [...value].length === 1),
-	integer_keys: z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string()),
-	boolean_keys: z.partialRecord(z.enum(["true", "false"]), z.string()),
-	newtype_keys: z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string()),
-	enum_keys: z.partialRecord(z.union([z.literal("First"), z.literal("Second")]), z.string()),
+	character: z.string().refine((value) => [...value].length === 1 && !/[\uD800-\uDFFF]/u.test(value)),
+	integer_keys: z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))),
+	boolean_keys: z.partialRecord(z.enum(["true", "false"]), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))),
+	newtype_keys: z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))),
+	enum_keys: z.partialRecord(z.union([z.literal("First"), z.literal("Second")]), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))),
 });

@@ -756,8 +756,53 @@ fn test_deprecated_type() {
     }
     let types = Types::default().register::<OldType>();
     let out = ReScript::default().without_serde().export(&types).unwrap();
-    assert!(out.contains("/** @deprecated"), "output: {out}");
-    assert!(out.contains("use NewType instead"), "output: {out}");
+    assert!(
+        out.contains("@deprecated use NewType instead"),
+        "output: {out}"
+    );
+    assert_eq!(out.matches("/**").count(), 1, "output: {out}");
+}
+
+/// ReScript rejects two doc comments in a row, so a declaration which has both
+/// docs and a deprecation has to render them as one block.
+#[test]
+#[allow(deprecated)]
+fn test_docs_and_deprecation_share_one_comment_block() {
+    /// A documented type.
+    #[derive(Type)]
+    #[deprecated = "use NewType instead"]
+    struct OldType {
+        value: String,
+    }
+
+    #[derive(Type)]
+    enum OldEnum {
+        /// A documented variant.
+        #[deprecated(note = "use B")]
+        A,
+    }
+
+    let types = Types::default().register::<OldType>().register::<OldEnum>();
+    let out = ReScript::default().without_serde().export(&types).unwrap();
+    assert!(
+        out.contains(
+            " * A documented type.
+ *
+ * @deprecated use NewType instead
+ */"
+        ),
+        "output: {out}"
+    );
+    assert!(
+        out.contains(
+            "   * A documented variant.
+   *
+   * @deprecated use B
+   */"
+        ),
+        "output: {out}"
+    );
+    assert_eq!(out.matches("/**").count(), 2, "output: {out}");
 }
 
 #[test]

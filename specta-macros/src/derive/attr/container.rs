@@ -3,9 +3,30 @@ use quote::ToTokens;
 use syn::Result;
 use syn::Type;
 
-use crate::derive::attr::parse::{AttrExtract, Attribute, AttributeValue};
+use crate::derive::attr::parse::{AttrExtract, Attribute, AttributeValue, parse_attrs};
 
 use super::RustCAttr;
+
+/// The `#[specta(skip_attr = "...")]` names, read before the other attributes.
+///
+/// A skipped attribute can use syntax the shared metadata parser cannot
+/// represent (`#[tracing::instrument(fields(x = %x))]` is the motivating case),
+/// so the list has to be known before the full attribute list is decoded. Only
+/// the `specta` attributes are parsed here: they use this crate's grammar, which
+/// understands every key they can contain.
+pub(crate) fn skip_attr_names(attrs: &[syn::Attribute]) -> Result<Vec<String>> {
+    let specta = attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("specta"))
+        .cloned()
+        .collect::<Vec<_>>();
+
+    parse_attrs(&specta)?
+        .extract_all("specta", "skip_attr")
+        .into_iter()
+        .map(|attr| attr.parse_string())
+        .collect()
+}
 
 /// `#[specta(identity(key = "...", version = N))]`.
 pub(crate) struct IdentityAttr {
@@ -95,7 +116,20 @@ impl ContainerAttr {
         }
 
         if let Some(attr) = attrs.extract("specta", "remote") {
-            result.remote = Some(attr.parse_path()?.to_token_stream());
+            let path = attr.parse_path()?;
+            // The generated impl appends the derive input's own parameters, so a
+            // path that already has arguments produced `Remote<T><T>`.
+            if path
+                .segments
+                .iter()
+                .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
+            {
+                return Err(syn::Error::new(
+                    attr.value_span(),
+                    "specta: `remote` must be a path without generic arguments; the derive input's parameters are applied automatically",
+                ));
+            }
+            result.remote = Some(path.to_token_stream());
         }
 
         if let Some(attr) = attrs.extract("specta", "collect") {

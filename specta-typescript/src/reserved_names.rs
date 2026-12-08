@@ -60,9 +60,22 @@ pub(crate) const RESERVED_TYPE_NAMES: &[&str] = &[
     "type",
     "from",
     "of",
+    // Reserved at the top level of an ES module, which is what every export
+    // is emitted into.
+    "await",
+    // Type keywords that TypeScript rejects as a type alias name (TS2457).
+    "bigint",
+    "never",
+    "object",
+    "undefined",
+    "unknown",
     // Globals emitted bare by the renderer. A user type with one of these
     // names would shadow the built-in and silently produce invalid TypeScript
-    // (`Partial<...>` map wrappers and `K & PropertyKey` mapped keys).
+    // (`Partial<...>` map wrappers, `Record<...>` empty structs,
+    // `Exclude<...>` discriminator fallbacks and `K & PropertyKey` mapped
+    // keys).
+    "Exclude",
     "Partial",
     "PropertyKey",
+    "Record",
 ];

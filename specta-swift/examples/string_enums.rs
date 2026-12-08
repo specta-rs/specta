@@ -106,7 +106,7 @@ enum NotificationType {
     /// Webhook notification with payload
     Webhook {
         url: String,
-        headers: Vec<(String, String)>,
+        headers: Vec<String>,
         retry_count: u32,
     },
     /// In-app notification
@@ -132,10 +132,7 @@ enum EventType {
     /// User created event
     UserCreated,
     /// User updated event
-    UserUpdated {
-        user_id: u32,
-        changes: Vec<(String, String)>,
-    },
+    UserUpdated { user_id: u32, changes: Vec<String> },
     /// User deleted event
     UserDeleted { user_id: u32, reason: String },
     /// System event

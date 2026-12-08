@@ -360,7 +360,15 @@ impl Exporter {
                         continue;
                     }
 
-                    let mut path = path.join(name);
+                    // `index.ts` at the root is reserved for the root types and
+                    // framework runtime, so a top-level Rust `index` module must
+                    // not write over it.
+                    let file_name = if module.module_path == "index" {
+                        "$index"
+                    } else {
+                        *name
+                    };
+                    let mut path = path.join(file_name);
                     let mut out = render_file_header(exporter)?;
 
                     let has_types =
@@ -1091,7 +1099,7 @@ fn render_types(
                         s.push_str("export ");
                     }
                     s.push_str("namespace ");
-                    s.push_str(name);
+                    s.push_str(&namespace_segment(name));
                     s.push_str(" {\n");
 
                     // Types
@@ -1131,6 +1139,7 @@ fn render_types(
 
             let reexports = {
                 let mut reexports = String::new();
+                let mut reexport_names = HashSet::new();
                 for name in module
                     .children
                     .iter()
@@ -1143,10 +1152,14 @@ fn render_types(
                             .map(|ndt| ndt.name.as_ref()),
                     )
                 {
+                    let name = namespace_segment(name);
+                    if !reexport_names.insert(name.to_string()) {
+                        return Err(Error::duplicate_export_name(Cow::Owned(name.into_owned())));
+                    }
                     reexports.push_str("export import ");
-                    reexports.push_str(name);
+                    reexports.push_str(&name);
                     reexports.push_str(" = $s$.");
-                    reexports.push_str(name);
+                    reexports.push_str(&name);
                     reexports.push_str(";\n");
                 }
                 reexports
@@ -1316,7 +1329,7 @@ fn cleanup_stale_files(
     Ok(())
 }
 
-fn exported_type_name(exporter: &Exporter, ndt: &NamedDataType) -> Cow<'static, str> {
+fn exported_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<'a, str> {
     match exporter.layout {
         Layout::ModulePrefixedName => {
             let mut s = ndt.module_path.split("::").collect::<Vec<_>>().join("_");
@@ -1326,16 +1339,47 @@ fn exported_type_name(exporter: &Exporter, ndt: &NamedDataType) -> Cow<'static, 
             s.push_str(&ndt.name);
             Cow::Owned(s)
         }
-        _ => ndt.name.clone(),
+        _ => Cow::Borrowed(ndt.name.as_ref()),
     }
+}
+
+/// Escape `name` into a TypeScript identifier, borrowing it when it already
+/// is one. Keywords are escaped rather than rejected because module path
+/// segments cannot be renamed by the user.
+fn typescript_identifier(name: &str) -> Cow<'_, str> {
+    if crate::primitives::is_identifier(name)
+        && !crate::reserved_names::RESERVED_TYPE_NAMES.contains(&name)
+    {
+        return Cow::Borrowed(name);
+    }
+
+    let mut escaped = String::from("$");
+    escaped.extend(name.chars().map(|ch| {
+        if ch.is_alphanumeric() || ch == '_' || ch == '$' {
+            ch
+        } else {
+            '_'
+        }
+    }));
+    Cow::Owned(escaped)
+}
+
+/// Normalise a Rust module path segment for identifier position.
+///
+/// `module_path!()` keeps the `r#` of raw identifiers, and a module may be
+/// named after a keyword. Neither is valid as a namespace name or import alias,
+/// so the prefix is stripped and anything still invalid is escaped.
+pub(crate) fn namespace_segment(segment: &str) -> Cow<'_, str> {
+    typescript_identifier(segment.strip_prefix("r#").unwrap_or(segment))
 }
 
 pub(crate) fn module_alias(module_path: &str) -> String {
     if module_path.is_empty() {
-        "$root".to_string()
-    } else {
-        module_path.split("::").collect::<Vec<_>>().join("$")
+        return "$root".to_string();
     }
+
+    let alias = module_path.split("::").collect::<Vec<_>>().join("$");
+    typescript_identifier(&alias).into_owned()
 }
 
 fn module_import_statement(
@@ -1385,11 +1429,21 @@ fn module_import_block(
 }
 
 fn module_import_path(from_module_path: &str, to_module_path: &str) -> String {
-    fn module_file_segments(module_path: &str) -> Vec<&str> {
+    fn module_file_segments(module_path: &str) -> Vec<Cow<'_, str>> {
         if module_path.is_empty() {
-            vec!["index"]
+            vec![Cow::Borrowed("index")]
         } else {
-            module_path.split("::").collect()
+            module_path
+                .split("::")
+                .enumerate()
+                .map(|(index, segment)| match (index, segment) {
+                    // A top-level `index` module is written to `$index.ts`
+                    // (see `export_to`), because the root `index.ts` holds the
+                    // root types and runtime.
+                    (0, "index") => Cow::Borrowed("$index"),
+                    _ => Cow::Borrowed(segment),
+                })
+                .collect()
         }
     }
 
@@ -1405,16 +1459,18 @@ fn module_import_path(from_module_path: &str, to_module_path: &str) -> String {
 
     let mut relative_parts = Vec::new();
     relative_parts.extend(std::iter::repeat_n(
-        "..",
+        "..".to_string(),
         from_dir_segments.len().saturating_sub(shared),
     ));
-    relative_parts.extend(to_file_segments.iter().skip(shared).copied());
+    relative_parts.extend(
+        to_file_segments
+            .iter()
+            .skip(shared)
+            .map(|segment| segment.to_string()),
+    );
 
-    if relative_parts
-        .first()
-        .is_none_or(|v| *v != "." && *v != "..")
-    {
-        relative_parts.insert(0, ".");
+    if relative_parts.first().is_none_or(|v| v != "." && v != "..") {
+        relative_parts.insert(0, ".".to_string());
     }
 
     relative_parts.join("/")

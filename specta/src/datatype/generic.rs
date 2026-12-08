@@ -27,11 +27,6 @@ impl Generic {
     pub fn name(&self) -> &Cow<'static, str> {
         &self.0
     }
-
-    /// Get a stable reference identifier for this generic parameter.
-    pub fn reference(&self) -> Self {
-        self.clone()
-    }
 }
 
 impl From<Generic> for DataType {

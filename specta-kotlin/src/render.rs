@@ -2423,10 +2423,14 @@ fn convert_variant_name(convention: NamingConvention, name: &str) -> String {
 
 fn identifier(name: &str, path: &str) -> Result<String, Error> {
     validate_identifier(name, path)?;
+    // A bare identifier has to use the characters Kotlin's lexer accepts.
+    // `char::is_alphanumeric` is wider than that: it includes characters such as
+    // superscript digits (U+00B2), which Kotlin rejects outside backticks.
     let plain = name
         .chars()
-        .enumerate()
-        .all(|(index, c)| c == '_' || c.is_alphanumeric() && (index != 0 || !c.is_numeric()));
+        .next()
+        .is_some_and(|c| c == '_' || unicode_ident::is_xid_start(c))
+        && name.chars().skip(1).all(unicode_ident::is_xid_continue);
     if plain && !RESERVED.contains(&name) {
         Ok(name.to_owned())
     } else {

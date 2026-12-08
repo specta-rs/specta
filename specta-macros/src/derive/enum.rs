@@ -30,6 +30,7 @@ pub(crate) fn parse_enum(
     variants: &[VariantInfo],
     used_generic_types: &[&syn::Ident],
     bounded_params: &[&syn::Ident],
+    build_lifetimes: &[&syn::LifetimeParam],
     attrs_apply: Option<&TokenStream>,
     build: BuildKind,
 ) -> syn::Result<(TokenStream, bool)> {
@@ -68,7 +69,7 @@ pub(crate) fn parse_enum(
             };
             invisible(variant)
         } else if let Some(ref variant_ty) = attrs.r#type {
-            let variant_ty = type_with_inferred_lifetimes(variant_ty);
+            let variant_ty = type_with_inferred_lifetimes(variant_ty, build_lifetimes);
             let resolved = resolve_ty_expr(
                 names,
                 &variant_ty,
@@ -96,6 +97,7 @@ pub(crate) fn parse_enum(
                             &field.ty,
                             used_generic_types,
                             bounded_params,
+                            build_lifetimes,
                             attrs.skip,
                             build,
                         )?;
@@ -123,6 +125,7 @@ pub(crate) fn parse_enum(
                             &field.ty,
                             used_generic_types,
                             bounded_params,
+                            build_lifetimes,
                             attrs.skip,
                             build,
                         )?;

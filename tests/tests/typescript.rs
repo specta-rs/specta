@@ -1162,6 +1162,137 @@ fn typescript_export_to() {
 }
 
 #[test]
+fn module_path_segments_are_normalised_for_identifiers() {
+    // `module_path!()` keeps the `r#` of raw identifiers, which is not a
+    // TypeScript identifier. Namespace declarations, import aliases and
+    // module-prefixed names used to embed it verbatim (or reject the name).
+    mod r#enum {
+        use super::*;
+
+        #[derive(Type)]
+        #[specta(collect = false)]
+        pub struct Inner {
+            pub a: String,
+        }
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct UsesRawModule {
+        inner: r#enum::Inner,
+    }
+
+    let types = Types::default().register::<UsesRawModule>();
+
+    let prefixed = Typescript::default()
+        .layout(Layout::ModulePrefixedName)
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert!(!prefixed.contains("r#"), "{prefixed}");
+    assert!(prefixed.contains("_enum_Inner"), "{prefixed}");
+
+    let namespaced = Typescript::default()
+        .layout(Layout::Namespaces)
+        .export(&types, specta_serde::Format)
+        .unwrap();
+    assert!(!namespaced.contains("r#"), "{namespaced}");
+    assert!(namespaced.contains("namespace $enum {"), "{namespaced}");
+    assert!(
+        namespaced.contains("$s$.test.typescript.$enum.Inner"),
+        "{namespaced}"
+    );
+
+    let temp = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let temp = TempDir::new_in(temp).unwrap();
+    let path = temp.path().join("files");
+    Typescript::default()
+        .layout(Layout::Files)
+        .export_to(&path, &types, specta_serde::Format)
+        .unwrap();
+    let files = fs_to_string(&path).unwrap();
+    // File import aliases keep the raw bytes (escaped to an identifier) so the
+    // zod/valibot exporters can rewrite them consistently.
+    assert!(files.contains("as $test$typescript$r_enum from"), "{files}");
+    assert!(files.contains("$test$typescript$r_enum.Inner"), "{files}");
+    temp.close().unwrap();
+}
+
+#[test]
+fn namespaces_reject_duplicate_reexport_names() {
+    // A root type and a root module may share a name; TypeScript merges the
+    // declarations, but the two `export import Foo = $s$.Foo;` re-exports
+    // are a duplicate identifier (TS2300).
+    let mut types = Types::default();
+
+    let mut root_type = NamedDataType::new("Foo");
+    root_type.module_path = "".into();
+    root_type.ty = Some(Primitive::str.into());
+    types.declare(root_type);
+
+    let mut module_type = NamedDataType::new("Bar");
+    module_type.module_path = "Foo".into();
+    module_type.ty = Some(Primitive::i32.into());
+    types.declare(module_type);
+
+    let error = Typescript::default()
+        .layout(Layout::Namespaces)
+        .export(&types, specta_serde::Format)
+        .expect_err("duplicate re-exports must be rejected")
+        .to_string();
+    assert!(
+        error.contains("multiple items exported as \"Foo\""),
+        "{error}"
+    );
+}
+
+#[test]
+fn files_layout_escapes_a_top_level_index_module() {
+    // The root `index.ts` holds the root types and framework runtime. A Rust
+    // module named `index` used to write its file to the same path, and was
+    // then silently overwritten by the root file, leaving its references
+    // dangling.
+    use specta::datatype::Struct;
+
+    let mut types = Types::default();
+    let mut inner = NamedDataType::new("Inner");
+    inner.module_path = "index".into();
+    inner.ty = Some(
+        Struct::named()
+            .field("a", DataType::Primitive(Primitive::str))
+            .build(),
+    );
+    let inner = types.declare(inner);
+
+    let mut root = NamedDataType::new("Root");
+    root.module_path = "".into();
+    root.ty = Some(
+        Struct::named()
+            .field("inner", DataType::Reference(Reference::Named(inner)))
+            .build(),
+    );
+    types.declare(root);
+
+    let temp = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let temp = TempDir::new_in(temp).unwrap();
+    let path = temp.path().join("files");
+    Typescript::default()
+        .layout(Layout::Files)
+        .export_to(&path, &types, specta_serde::Format)
+        .unwrap();
+    let files = fs_to_string(&path).unwrap();
+
+    assert!(files.contains("$index.ts ("), "{files}");
+    assert!(
+        files.contains("import type * as index from \"./$index\";"),
+        "{files}"
+    );
+    assert!(files.contains("inner: index.Inner"), "{files}");
+    temp.close().unwrap();
+}
+
+#[test]
 fn typescript_module_prefixed_root_has_no_empty_prefix() {
     let mut types = Types::default();
     {
@@ -1392,6 +1523,49 @@ fn reserved_names() {
             )
         );
     }
+}
+
+#[test]
+fn typescript_keywords_and_helper_globals_are_reserved_names() {
+    // TypeScript rejects a type alias named with one of its type keywords
+    // (TS2457), and a type alias shadowing a helper global the renderer emits
+    // bare (`Record<string, never>`, `Exclude<string, ...>`) breaks the
+    // declarations that use it. Both used to export silently.
+    macro_rules! assert_forbidden {
+        ($($name:literal),* $(,)?) => {
+            $({
+                #[derive(Type, serde::Serialize)]
+                #[specta(collect = false)]
+                #[serde(rename = $name)]
+                struct Renamed {
+                    value: String,
+                }
+
+                let types = Types::default().register::<Renamed>();
+                let error = Typescript::default()
+                    .export(&types, specta_serde::Format)
+                    .expect_err(concat!("name ", $name, " must be rejected"))
+                    .to_string();
+                assert!(
+                    error.contains("conflicting with a reserved keyword")
+                        && error.contains(&format!("{:?}", $name)),
+                    "unexpected error for {:?}: {error}",
+                    $name
+                );
+            })*
+        };
+    }
+
+    assert_forbidden!(
+        "await",
+        "bigint",
+        "never",
+        "object",
+        "undefined",
+        "unknown",
+        "Exclude",
+        "Record",
+    );
 }
 
 // #[test]

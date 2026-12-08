@@ -290,6 +290,12 @@ fn parse_entries<'a, T: Default>(
     prefix: &str,
     mut apply: impl FnMut(&mut T, &str, &'a dyn Any) -> bool,
 ) -> Option<T> {
+    // Most nodes carry no attributes at all; building (and dropping) the
+    // parser struct for them costs more than the empty scan it would run.
+    if attributes.is_empty() {
+        return None;
+    }
+
     let mut attrs = T::default();
     let mut known = false;
     for (key, value) in attributes.iter() {

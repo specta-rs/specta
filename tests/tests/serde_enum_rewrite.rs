@@ -8,7 +8,7 @@
 //!   are also valid *untransformed* user shapes (e.g. `&'static str` fields),
 //!   so the guard could skip the rewrite entirely and leave the enum
 //!   untagged in the exported bindings.
-//! - False negative: `PhasesFormat` runs the rewrite pass twice over split
+//! - False negative: `PhasesFormat` ran the rewrite pass twice over split
 //!   generated types. The untagged-variant branch didn't clear
 //!   `transformed_variant.attributes`, so the second pass's guard check
 //!   failed and the whole enum was rewritten a second time, double-wrapping
