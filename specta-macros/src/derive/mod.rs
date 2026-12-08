@@ -81,19 +81,6 @@ impl Names {
     }
 }
 
-/// Lower the Serde attributes of a container, variant or field into the inert `serde:*` runtime
-/// attributes.
-///
-/// `target` is where the attributes are written: a place expression such as `e.attributes` for a
-/// container or variant that is mutated in place, or [`AttributeTarget::Chain`] for a field, whose
-/// whole value is one expression.
-///
-/// This is deliberately unconditional. The parsed attributes are just strings and the derive
-/// never interprets them, so gating this behind a Cargo feature only made the recorded metadata
-/// depend on graph-wide feature unification: a consumer of `specta` + `derive` + an exporter that
-/// never depended on `specta-serde` silently lost every `rename`/`rename_all`/`untagged`
-/// attribute. Interpretation stays in `specta-serde`. See
-/// https://github.com/specta-rs/specta/issues/590.
 /// The attributes to lower, with the ones `#[specta(..)]` owns removed.
 fn retained_attrs<'a>(
     raw_attrs: &'a [syn::Attribute],
@@ -108,6 +95,19 @@ fn retained_attrs<'a>(
     })
 }
 
+/// Lower the Serde attributes of a container, variant or field into the inert `serde:*` runtime
+/// attributes.
+///
+/// `target` is where the attributes are written: a place expression such as `e.attributes` for a
+/// container or variant that is mutated in place, or [`AttributeTarget::Chain`] for a field, whose
+/// whole value is one expression.
+///
+/// This is deliberately unconditional. The parsed attributes are just strings and the derive
+/// never interprets them, so gating this behind a Cargo feature only made the recorded metadata
+/// depend on graph-wide feature unification: a consumer of `specta` + `derive` + an exporter that
+/// never depended on `specta-serde` silently lost every `rename`/`rename_all`/`untagged`
+/// attribute. Interpretation stays in `specta-serde`. See
+/// https://github.com/specta-rs/specta/issues/590.
 pub(crate) fn build_runtime_attributes(
     names: &Names,
     scope: Scope,
