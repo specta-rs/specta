@@ -933,11 +933,13 @@ fn serde_other_exclusions_do_not_constrain_authored_untagged_variants() {
         ));
         let mut attributes = Attributes::default();
         attributes.insert("specta_serde:variant_other", true);
-        let mut other = Variant::named()
-            .field("kind", Field::new(Primitive::str.into()))
-            .build();
-        other.attributes = attributes;
-        enm.variants.push(("Other".into(), other));
+        enm.variants.push((
+            "Other".into(),
+            Variant::named()
+                .field("kind", Field::new(Primitive::str.into()))
+                .attributes(attributes)
+                .build(),
+        ));
         ndt.ty = Some(enm.into());
         types.declare(ndt)
     };
