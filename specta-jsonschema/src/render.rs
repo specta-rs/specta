@@ -1466,11 +1466,12 @@ fn substitute_generics_mut(
     }
 }
 
-/// Declarations the graph reaches through a plain `$ref` rather than inlining.
+/// Declarations whose names take part in duplicate-name qualification.
 ///
 /// A body-less declaration only becomes a definition when a plain reference
-/// points at it; one that is written inline never does. Its name therefore
-/// still has to take part in duplicate-name qualification.
+/// points at it; one that is written inline never does. Its name still counts
+/// when it appears in a definition key (`Wrapper<Foo>`) or in a generic
+/// default, because rendering substitutes both into a `$ref`.
 fn definition_targets(types: &Types) -> HashSet<NamedReference> {
     fn fields(fields: &Fields, out: &mut HashSet<NamedReference>) {
         match fields {
@@ -1509,13 +1510,48 @@ fn definition_targets(types: &Types) -> HashSet<NamedReference> {
                     // Equality includes the use site, so normalise to the
                     // declaration alone, matching `Types::iter_references`.
                     out.insert(reference.with_generics(Vec::new()));
-                    generics.iter().for_each(|(_, dt)| walk(dt, out));
+                    generics.iter().for_each(|(_, dt)| {
+                        walk(dt, out);
+                        // A generic argument names the instantiation's key.
+                        walk_key(dt, out);
+                    });
                 }
                 _ => {}
             },
             DataType::Reference(Reference::Opaque(_))
             | DataType::Primitive(_)
             | DataType::Generic(_) => {}
+        }
+    }
+
+    /// Records the declarations whose names appear in a definition key.
+    ///
+    /// `Renderer::datatype_key` resolves every named type in a key position to
+    /// its declaration's name, including one that is only inlined or recursed
+    /// at the use site. Those names therefore have to be counted too.
+    fn walk_key(dt: &DataType, out: &mut HashSet<NamedReference>) {
+        match dt {
+            DataType::List(list) => walk_key(&list.ty, out),
+            DataType::Map(map) => {
+                walk_key(map.key_ty(), out);
+                walk_key(map.value_ty(), out);
+            }
+            DataType::Tuple(tuple) => tuple.elements.iter().for_each(|dt| walk_key(dt, out)),
+            DataType::Nullable(inner) => walk_key(inner, out),
+            DataType::Reference(Reference::Named(reference)) => {
+                out.insert(reference.with_generics(Vec::new()));
+                if let NamedReferenceType::Reference { generics, .. } = &reference.inner {
+                    generics.iter().for_each(|(_, dt)| walk_key(dt, out));
+                }
+            }
+            // The remaining variants render with `Debug` in `datatype_key`, so
+            // they resolve no declarations.
+            DataType::Primitive(_)
+            | DataType::Generic(_)
+            | DataType::Struct(_)
+            | DataType::Enum(_)
+            | DataType::Intersection(_)
+            | DataType::Reference(Reference::Opaque(_)) => {}
         }
     }
 
@@ -1526,6 +1562,14 @@ fn definition_targets(types: &Types) -> HashSet<NamedReference> {
     for ndt in types.iter_unsorted() {
         if let Some(ty) = &ndt.ty {
             walk(ty, &mut out);
+        }
+        // A default is substituted into the declaration's key and into any
+        // value the generic renders as.
+        for generic in ndt.generics.iter() {
+            if let Some(default) = &generic.default {
+                walk(default, &mut out);
+                walk_key(default, &mut out);
+            }
         }
     }
     out

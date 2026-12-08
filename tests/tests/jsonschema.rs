@@ -716,6 +716,108 @@ fn a_body_less_declaration_reached_by_reference_is_qualified() {
     );
 }
 
+/// A body-less declaration reached only through a generic default is still a
+/// definition: the default is substituted into a real `$ref` when its generic
+/// renders, so it takes part in duplicate-name qualification.
+#[test]
+fn a_body_less_declaration_reached_by_a_generic_default_is_qualified() {
+    use specta::datatype::{Field, Generic, GenericDefinition, NamedDataType, Primitive, Struct};
+
+    let mut types = Types::default();
+
+    let mut default = NamedDataType::new("X");
+    default.module_path = "a".into();
+    let default = types.declare(default);
+
+    let mut component = NamedDataType::new("X");
+    component.module_path = "b".into();
+    component.ty = Some(
+        Struct::named()
+            .field("value", Field::new(Primitive::u32.into()))
+            .build(),
+    );
+    types.declare(component);
+
+    let parameter = Generic::new("T".into());
+    let mut holder = NamedDataType::new("Holder");
+    holder.generics = vec![GenericDefinition::new(
+        "T".into(),
+        Some(default.reference(vec![]).into()),
+    )]
+    .into();
+    holder.ty = Some(
+        Struct::named()
+            .field("default", Field::new(parameter.into()))
+            .build(),
+    );
+    types.declare(holder);
+
+    let value = JsonSchema::default()
+        .export_value(&types, NoSerdeAttrs)
+        .expect("a default-only declaration must be qualified");
+    let definitions = value["$defs"].as_object().expect("definitions");
+    assert!(definitions.contains_key("a::X"), "{value}");
+    assert!(definitions.contains_key("b::X"), "{value}");
+    assert_eq!(definitions["a::X"], serde_json::json!({}));
+    assert_eq!(
+        definitions["Holder<a::X>"]["properties"]["default"]["$ref"],
+        "#/$defs/a%3A%3AX"
+    );
+}
+
+/// Two container-inlined declarations share the name `Foo`. They only appear
+/// as generic arguments, but a generic argument still names the instantiation
+/// (`Wrapper<Foo>`), so both must take part in duplicate-name qualification.
+mod inline_generic_a {
+    use specta::Type;
+
+    #[derive(Type)]
+    #[specta(collect = false, inline)]
+    pub struct Foo {
+        pub a: u32,
+    }
+}
+
+mod inline_generic_b {
+    use specta::Type;
+
+    #[derive(Type)]
+    #[specta(collect = false, inline)]
+    pub struct Foo {
+        pub b: u32,
+    }
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct GenericWrapper<T> {
+    value: T,
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct HoldsInlineGenerics {
+    a: GenericWrapper<inline_generic_a::Foo>,
+    b: GenericWrapper<inline_generic_b::Foo>,
+}
+
+#[test]
+fn an_inline_declaration_used_as_a_generic_argument_is_qualified() {
+    let types = Types::default().register::<HoldsInlineGenerics>();
+    let value = JsonSchema::default()
+        .export_value(&types, NoSerdeAttrs)
+        .expect("two inline generic arguments with the same name must be qualified");
+    let definitions = value["$defs"].as_object().expect("definitions");
+    for module in ["inline_generic_a", "inline_generic_b"] {
+        assert!(
+            definitions
+                .keys()
+                .any(|key| key.starts_with("GenericWrapper<") && key.contains(module)),
+            "{module} missing from: {value}"
+        );
+    }
+}
+
 /// The intended side effect of not counting inline-only declarations: a
 /// built-in written inline no longer module-qualifies a same-named component.
 #[test]
