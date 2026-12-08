@@ -9,7 +9,7 @@
 //! Add `specta` and `specta-elm` to your project:
 //!
 //! ```bash
-//! cargo add specta@2.0.0-rc.28 --features derive
+//! cargo add specta@2.0.0-rc.29 --features derive
 //! cargo add specta-elm
 //! ```
 //!

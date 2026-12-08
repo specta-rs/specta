@@ -7,9 +7,9 @@
 //! Add `specta`, `specta-serde`, and `specta-swift` to your project:
 //!
 //! ```bash
-//! cargo add specta@2.0.0-rc.28 --features derive,collect
-//! cargo add specta-serde@0.0.15
-//! cargo add specta-swift@0.0.6
+//! cargo add specta@2.0.0-rc.29 --features derive,collect
+//! cargo add specta-serde@0.0.16
+//! cargo add specta-swift@0.0.7
 //! ```
 //!
 //! Next copy the following into your `main.rs` file:

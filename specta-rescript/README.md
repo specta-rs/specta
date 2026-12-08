@@ -17,9 +17,9 @@ Export your Rust types to [ReScript](https://rescript-lang.org), built on top of
 
 ```toml
 [dependencies]
-specta = { version = "2.0.0-rc.28", features = ["derive"] }
-specta-rescript = "0.0.3"
-specta-serde = "0.0.15"
+specta = { version = "2.0.0-rc.29", features = ["derive"] }
+specta-rescript = "0.0.4"
+specta-serde = "0.0.16"
 ```
 
 Define your types:

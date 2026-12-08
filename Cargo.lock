@@ -2014,7 +2014,7 @@ checksum = "eeb7109d23f319619d4cc0de5464613c8b7b1a09db2774a58101459cf6be2f10"
 
 [[package]]
 name = "specta"
-version = "2.0.0-rc.28"
+version = "2.0.0-rc.29"
 dependencies = [
  "arrayvec",
  "bevy_ecs",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "specta-csharp"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "rustix",
  "serde",
@@ -2068,7 +2068,7 @@ dependencies = [
 
 [[package]]
 name = "specta-effect"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde",
  "specta",
@@ -2077,7 +2077,7 @@ dependencies = [
 
 [[package]]
 name = "specta-elm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "insta",
  "serde_json",
@@ -2087,7 +2087,7 @@ dependencies = [
 
 [[package]]
 name = "specta-go"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "specta",
  "specta-serde",
@@ -2096,7 +2096,7 @@ dependencies = [
 
 [[package]]
 name = "specta-java"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "specta",
  "specta-serde",
@@ -2104,7 +2104,7 @@ dependencies = [
 
 [[package]]
 name = "specta-jsonschema"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "insta",
  "jsonschema 0.46.10",
@@ -2118,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "specta-kotlin"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "specta",
  "specta-serde",
@@ -2127,7 +2127,7 @@ dependencies = [
 
 [[package]]
 name = "specta-macros"
-version = "2.0.0-rc.28"
+version = "2.0.0-rc.29"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "specta-openapi"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -2149,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "specta-python"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "serde",
  "specta",
@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "specta-rescript"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "serde",
  "specta",
@@ -2170,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "specta-rust"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "specta",
  "specta-serde",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "specta-serde"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "serde",
  "specta",
@@ -2187,7 +2187,7 @@ dependencies = [
 
 [[package]]
 name = "specta-swift"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "chrono",
  "insta",
@@ -2252,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "specta-typescript"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "serde",
  "specta",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "specta-util"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "serde",
  "serde_json",
@@ -2270,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "specta-valibot"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "serde",
  "specta",
@@ -2281,7 +2281,7 @@ dependencies = [
 
 [[package]]
 name = "specta-zod"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "serde",
  "specta",

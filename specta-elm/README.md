@@ -44,8 +44,8 @@ module. Rename one of them with `#[specta(rename = "...")]`.
 
 ```toml
 [dependencies]
-specta = { version = "2.0.0-rc.28", features = ["derive"] }
-specta-elm = "0.1"
+specta = { version = "2.0.0-rc.29", features = ["derive"] }
+specta-elm = "0.2"
 ```
 
 Define your Rust types:

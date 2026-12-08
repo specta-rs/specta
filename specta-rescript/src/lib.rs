@@ -6,9 +6,9 @@
 //! # Usage
 //!
 //! ```bash
-//! cargo add specta@2.0.0-rc.28 --features derive
-//! cargo add specta-rescript@0.0.3
-//! cargo add specta-serde@0.0.15
+//! cargo add specta@2.0.0-rc.29 --features derive
+//! cargo add specta-rescript@0.0.4
+//! cargo add specta-serde@0.0.16
 //! ```
 //!
 //! ```rust
