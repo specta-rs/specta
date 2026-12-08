@@ -76,7 +76,11 @@ pub enum ApplyMode {
 
 pub fn validate_for_mode(types: &Types, mode: ApplyMode) -> Result<(), Error> {
     let mut checked_references = ValidationVisits::batch();
-    for ndt in types.iter_unsorted() {
+    // Declarations are roots too, and the first error aborts the walk. Iterate in
+    // the exporter's sorted order (name, module path, location) rather than hash
+    // order, so which invalid declaration reports first does not depend on a
+    // build's type identities.
+    for ndt in types.iter_sorted() {
         let Some(ty) = &ndt.ty else {
             continue;
         };
