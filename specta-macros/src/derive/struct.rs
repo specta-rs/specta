@@ -150,6 +150,7 @@ pub(crate) fn parse_struct(
     fields: &[FieldInfo],
     used_generic_types: &[&syn::Ident],
     bounded_params: &[&syn::Ident],
+    build_lifetimes: &[&syn::LifetimeParam],
     build: BuildKind,
 ) -> syn::Result<(TokenStream, bool)> {
     if container_attrs.transparent {
@@ -186,6 +187,7 @@ pub(crate) fn parse_struct(
             &field.ty,
             used_generic_types,
             bounded_params,
+            build_lifetimes,
             build,
         )?;
         let dt = &names.dt;
@@ -213,6 +215,7 @@ pub(crate) fn parse_struct(
                     &field.ty,
                     used_generic_types,
                     bounded_params,
+                    build_lifetimes,
                     build,
                 )?;
                 uses_params |= field.uses_params;
@@ -234,6 +237,7 @@ pub(crate) fn parse_struct(
                     &field.ty,
                     used_generic_types,
                     bounded_params,
+                    build_lifetimes,
                     build,
                 )?;
                 uses_params |= field_uses_params;

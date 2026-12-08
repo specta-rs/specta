@@ -8,9 +8,9 @@ use syn::{Data, DeriveInput, GenericParam, Token, parse2, punctuated::Punctuated
 use crate::derive::attr::parse::{AttrExtract, invisible, parse_attrs, unraw_raw_ident};
 
 use self::generics::{
-    BuildKind, TypeScan, add_type_to_where_clause, all_type_param_idents, build_where_clause,
-    generics_with_ident_and_bounds_only, generics_with_ident_only,
-    generics_with_ident_only_no_lifetimes, placeholder_ident, resolve_ty_expr,
+    BuildKind, TypeScan, add_type_to_where_clause, all_type_param_idents, build_generics,
+    build_lifetime_params, build_where_clause, generics_with_ident_and_bounds_only,
+    generics_with_ident_only, placeholder_ident, resolve_ty_expr, retain_build_lifetime_predicates,
     shares_field_isolation, type_with_inferred_lifetimes, used_type_params,
 };
 use self::serde::AttributeTarget;
@@ -272,6 +272,31 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         (bounded, has_const_param)
     };
 
+    // The bounds `build` carries, and the container lifetimes they name. The
+    // build fns declare those lifetimes so a bound like `T: Trait<'a>` can be
+    // kept; a field type's arguments keep the same lifetimes rather than
+    // inferring them, which cannot satisfy their outlives relations.
+    //
+    // `build` resolves field types with the *concrete* generic arguments (so any
+    // bounds a field's own type declaration requires are satisfied) and the
+    // declaration then rewrites those arguments back to `Generic` placeholders.
+    // It therefore needs the declared inline bounds on the parameter list plus
+    // the container's `where` clause, the `#[specta(bound = "...")]` override
+    // and the automatic `Type` predicates.
+    let mut build_ty_where_bound = build_where_clause(
+        &crate_ref,
+        generics,
+        container_attrs.bound.as_deref(),
+        used_generic_types,
+    );
+    let build_lifetimes = build_ty_where_bound
+        .as_ref()
+        .map(|clause| build_lifetime_params(generics, &clause.predicates))
+        .unwrap_or_default();
+    if let Some(clause) = &mut build_ty_where_bound {
+        retain_build_lifetime_predicates(clause, &build_lifetimes);
+    }
+
     // Where the container-level runtime attributes are written. Without a
     // container type override the shape of the built datatype is known from the
     // input, so only the arm that can be reached is emitted.
@@ -451,7 +476,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                       enum_attrs_apply: &Option<TokenStream>|
      -> syn::Result<(TokenStream, bool)> {
         let (body, uses_params) = if let Some(container_ty) = &container_attrs.r#type {
-            let container_ty = type_with_inferred_lifetimes(container_ty);
+            let container_ty = type_with_inferred_lifetimes(container_ty, &build_lifetimes);
             let resolved =
                 resolve_ty_expr(&names, &container_ty, used_generic_types, &bounded, build);
             let resolve = resolved.tokens;
@@ -468,6 +493,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     items,
                     used_generic_types,
                     &bounded,
+                    &build_lifetimes,
                     build,
                 ),
                 (Data::Enum(data), ContainerItems::Enum(items)) => parse_enum(
@@ -477,6 +503,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     items,
                     used_generic_types,
                     &bounded,
+                    &build_lifetimes,
                     enum_attrs_apply.as_ref(),
                     build,
                 ),
@@ -548,7 +575,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             (None, false)
         };
 
-    let (bounds, type_args, where_bound, build_ty_where_bound, build_ty_bounds) = {
+    let (bounds, type_args, where_bound, build_ty_bounds) = {
         let bounds = { generics_with_ident_and_bounds_only(generics) };
         let type_args = { generics_with_ident_only(generics) };
         let where_bound = add_type_to_where_clause(
@@ -557,32 +584,12 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             container_attrs.bound.as_deref(),
             used_generic_types,
         );
-        // `build` resolves field types with the *concrete* generic arguments (so any
-        // bounds a field's own type declaration requires are satisfied) and the
-        // declaration then rewrites those arguments back to `Generic` placeholders.
-        // It therefore needs the declared inline bounds on the parameter list plus
-        // the container's `where` clause, the `#[specta(bound = "...")]` override
-        // and the automatic `Type` predicates.
-        let build_ty_where_bound = {
-            build_where_clause(
-                &crate_ref,
-                generics,
-                container_attrs.bound.as_deref(),
-                used_generic_types,
-            )
-        };
         let build_ty_bounds = {
             // Quoted once per build fn and interpolated again as an argument;
             // a group makes every use after the first a reference-count bump.
-            generics_with_ident_only_no_lifetimes(generics).map(invisible)
+            build_generics(generics, build_ty_where_bound.as_ref()).map(invisible)
         };
-        (
-            bounds,
-            type_args,
-            where_bound,
-            build_ty_where_bound,
-            build_ty_bounds,
-        )
+        (bounds, type_args, where_bound, build_ty_bounds)
     };
 
     // `build_ty_where_bound` is quoted into both build fns; quote it once.
