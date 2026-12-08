@@ -50,10 +50,26 @@ struct DefinitionJob<'a> {
     frame: usize,
 }
 
+/// A reserved definition key whose source still has to be checked.
+///
+/// The key is reserved at the reference site so `$ref`s and deduplication see
+/// it immediately, but the duplicate-key check runs on the render stack: the
+/// recursive renderer registered an earlier sibling's source only after that
+/// sibling's whole subtree had rendered.
+struct DefinitionCheck {
+    key: String,
+    source: DefinitionSource,
+    /// The declaration has no body, so its empty definition is inserted when
+    /// the check runs.
+    empty: bool,
+}
+
 /// One item of the render stack.
 enum Pending<'a> {
     /// A definition body to render.
     Body(DefinitionJob<'a>),
+    /// A reserved definition's source registration and duplicate check.
+    Check(DefinitionCheck),
     /// An error found after the bodies below it were queued.
     ///
     /// Those bodies were reached before the failing node by the old recursion,
@@ -172,11 +188,14 @@ impl<'a> Renderer<'a> {
         Ok((self.definitions, rendered_roots))
     }
 
-    /// Reserves `key` and pushes its definition onto the render stack.
+    /// Reserves `key`, queues its source check, and pushes its definition onto
+    /// the render stack.
     ///
     /// The referencing site only needs the key: rendering the body here would
     /// nest one Rust stack frame per reference link, and resetting the inline
-    /// depth per definition also hid those links from the recursion limit.
+    /// depth per definition also hid those links from the recursion limit. The
+    /// source check is queued rather than run here so a duplicate is reported
+    /// at the depth-first position the recursive renderer checked it.
     fn ensure_definition(
         &mut self,
         ndt: &'a NamedDataType,
@@ -192,19 +211,14 @@ impl<'a> Renderer<'a> {
             column: ndt.location.column(),
             generics: generics.clone(),
         };
-        if let Some(first) = self.definition_sources.get(&key) {
-            if first != &source {
-                return Err(Error::DuplicateDefinitionName {
-                    key,
-                    first: first.type_path.clone(),
-                    second: source.type_path,
-                });
-            }
-        } else {
-            self.definition_sources.insert(key.clone(), source.clone());
-        }
-
         if self.definitions.contains_key(&key) || self.queued_keys.contains(&key) {
+            // A repeat reference still checks its source, at this reference's
+            // depth-first position.
+            self.pending.push(Pending::Check(DefinitionCheck {
+                key,
+                source,
+                empty: false,
+            }));
             return Ok(());
         }
 
@@ -230,8 +244,14 @@ impl<'a> Renderer<'a> {
             });
         }
 
+        self.queued_keys.insert(key.clone());
+        self.pending.push(Pending::Check(DefinitionCheck {
+            key: key.clone(),
+            source: source.clone(),
+            empty: ndt.ty.is_none(),
+        }));
+
         let Some(ty) = ndt.ty.as_ref() else {
-            self.definitions.insert(key, Value::Object(Map::new()));
             return Ok(());
         };
 
@@ -240,7 +260,6 @@ impl<'a> Renderer<'a> {
             source,
             parent: self.current_frame,
         });
-        self.queued_keys.insert(key.clone());
         self.pending.push(Pending::Body(DefinitionJob {
             ndt,
             ty,
@@ -249,6 +268,30 @@ impl<'a> Renderer<'a> {
             path: path.to_string(),
             frame,
         }));
+        Ok(())
+    }
+
+    /// Registers a definition's source in depth-first order and reports a key
+    /// collision with the source registered before it.
+    fn check_definition(&mut self, check: DefinitionCheck) -> Result<(), Error> {
+        if let Some(first) = self.definition_sources.get(&check.key) {
+            if first != &check.source {
+                return Err(Error::DuplicateDefinitionName {
+                    key: check.key,
+                    first: first.type_path.clone(),
+                    second: check.source.type_path,
+                });
+            }
+        } else {
+            self.definition_sources
+                .insert(check.key.clone(), check.source);
+        }
+
+        if check.empty {
+            self.definitions
+                .insert(check.key.clone(), Value::Object(Map::new()));
+            self.queued_keys.remove(&check.key);
+        }
         Ok(())
     }
 
@@ -261,6 +304,7 @@ impl<'a> Renderer<'a> {
         while let Some(item) = self.pending.pop() {
             match item {
                 Pending::Error(err) => return Err(err),
+                Pending::Check(check) => self.check_definition(check)?,
                 Pending::Body(job) => {
                     let outer_frame = self.current_frame;
                     self.current_frame = Some(job.frame);

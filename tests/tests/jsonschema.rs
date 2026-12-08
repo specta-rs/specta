@@ -898,3 +898,85 @@ fn an_expanding_recursive_generic_reports_the_first_discovery_path() {
         );
     }
 }
+
+/// Two declarations whose definition keys collide but whose Rust type paths
+/// differ. `dup1` has a unique name, so its key stays bare (`m::a::B`) while
+/// its type path is `z::m::a::B`; `dup2` is a `B` qualified by the filler to
+/// `m::a::B`.
+///
+/// `A_P` reaches `dup1` through the earlier sibling `B_S1` and `dup2` directly
+/// in `s2`.
+fn duplicate_key_graph(declaration_has_body: bool, dangling_in_first: bool) -> Types {
+    use specta::datatype::{Field, NamedDataType, Struct};
+
+    let mut types = Types::default();
+    let mut dup1 = NamedDataType::new("m::a::B");
+    dup1.module_path = "z".into();
+    if declaration_has_body {
+        dup1.ty = Some(Struct::named().build());
+    }
+    let dup1 = types.declare(dup1);
+
+    let mut dup2 = NamedDataType::new("B");
+    dup2.module_path = "m::a".into();
+    if declaration_has_body {
+        dup2.ty = Some(Struct::named().build());
+    }
+    let dup2 = types.declare(dup2);
+
+    // A second `B` makes `dup2`'s key module-qualified. It keys separately.
+    let mut filler = NamedDataType::new("B");
+    filler.module_path = "elsewhere".into();
+    filler.ty = Some(Struct::named().build());
+    types.declare(filler);
+
+    let first = types.declare(NamedDataType::new("B_S1"));
+    let mut first_body = Struct::named().field("x", Field::new(dup1.reference(vec![]).into()));
+    if dangling_in_first {
+        first_body = first_body.field(
+            "y",
+            Field::new(dangling_reference().reference(vec![]).into()),
+        );
+    }
+    types.get_mut(&first).expect("B_S1").ty = Some(first_body.build());
+
+    let parent = types.declare(NamedDataType::new("A_P"));
+    types.get_mut(&parent).expect("A_P").ty = Some(
+        Struct::named()
+            .field("s1", Field::new(first.reference(vec![]).into()))
+            .field("s2", Field::new(dup2.reference(vec![]).into()))
+            .build(),
+    );
+    types
+}
+
+fn duplicate_key_error(types: &Types) -> String {
+    JsonSchema::default()
+        .export_value(types, NoSerdeAttrs)
+        .expect_err("the two declarations share the definition key m::a::B")
+        .to_string()
+}
+
+/// The first sibling's subtree registers its key before the later sibling is
+/// visited, so the earlier reference is reported first.
+#[test]
+fn a_duplicate_key_registers_in_depth_first_order() {
+    for declaration_has_body in [true, false] {
+        let error = duplicate_key_error(&duplicate_key_graph(declaration_has_body, false));
+        assert_eq!(
+            error, "duplicate JSON Schema definition key 'm::a::B' for 'z::m::a::B' and 'm::a::B'",
+            "body: {declaration_has_body}"
+        );
+    }
+}
+
+/// An error later in the earlier sibling's subtree still wins over the duplicate
+/// the later sibling would have caused.
+#[test]
+fn an_earlier_sibling_error_wins_over_a_later_duplicate() {
+    assert_first_error(
+        &duplicate_key_graph(true, true),
+        "A_P.s1.y",
+        "duplicate + dangling",
+    );
+}
