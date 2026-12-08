@@ -207,21 +207,25 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // instantiations and each macro expansion has its own.
     //
     // The identity is passed as the leading `marker, label, key` arguments of
-    // the registration entry points.
+    // the registration entry points. `_SpectaMarker` is UpperCamelCase to rustc,
+    // so the item only needs the `dead_code` allowance.
     let identity_item = quote! {
-        #[allow(dead_code, non_camel_case_types)]
-        struct __SpectaMarker;
+        #[allow(dead_code)]
+        struct _SpectaMarker;
     };
     let key = match &container_attrs.identity {
         Some(identity) => {
             let key = &identity.key;
             let version = identity.version;
-            quote!(::core::option::Option::Some((#key, #version)))
+            quote!(Some((#key, #version)))
         }
-        None => quote!(::core::option::Option::None),
+        // The generated body already writes the prelude's `None`/`Some`
+        // elsewhere, so the qualified spelling only made every registration
+        // longer.
+        None => quote!(None),
     };
     let identity = quote! {
-        ::core::any::TypeId::of::<__SpectaMarker>(),
+        ::core::any::TypeId::of::<_SpectaMarker>(),
         concat!(module_path!(), "::", stringify!(#raw_ident)),
         #key
     };
@@ -607,14 +611,14 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         // registration call takes as a `fn` pointer like the builds. Its values
         // never name a parameter, so it is compiled once per container.
         let (attributes_fn, attributes_arg) = match &declaration_attributes {
-            None => (None, quote!(::core::option::Option::None)),
+            None => (None, quote!(None)),
             Some(body) => (
                 Some(quote! {
                     fn __attributes(_: &mut #types, attributes: &mut #dt::Attributes) {
                         #body
                     }
                 }),
-                quote!(::core::option::Option::Some(__attributes)),
+                quote!(Some(__attributes)),
             ),
         };
 
