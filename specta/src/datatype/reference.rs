@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     Types,
-    datatype::{Generic, Map, NamedDataType, Primitive},
+    datatype::{Generic, Map, NamedDataType, Primitive, named_type_path},
 };
 
 use super::DataType;
@@ -195,14 +195,6 @@ impl fmt::Debug for RecursiveInlineFrame {
             f.write_str(generic)?;
         }
         f.write_str(">")
-    }
-}
-
-fn named_type_path(ndt: &NamedDataType) -> Cow<'static, str> {
-    if ndt.module_path.is_empty() {
-        ndt.name.clone()
-    } else {
-        Cow::Owned(format!("{}::{}", ndt.module_path, ndt.name))
     }
 }
 

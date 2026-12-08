@@ -467,6 +467,16 @@ impl Deprecated {
     }
 }
 
+/// The Rust path of a declaration, used in diagnostics and recursive-cycle
+/// descriptions.
+pub(crate) fn named_type_path(ndt: &NamedDataType) -> Cow<'static, str> {
+    if ndt.module_path.is_empty() {
+        ndt.name.clone()
+    } else {
+        Cow::Owned(format!("{}::{}", ndt.module_path, ndt.name))
+    }
+}
+
 fn file_path_to_module_path(file_path: &str) -> Option<String> {
     // `str::replace` allocates whether or not it replaces anything, so the
     // separator normalisation only runs for a path that has a backslash. This

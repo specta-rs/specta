@@ -17,8 +17,8 @@ pub use r#enum::{Enum, Variant, VariantBuilder};
 pub use fields::{Field, Fields, NamedFields, StructBuilder, UnnamedFields};
 pub use generic::{Generic, GenericDefinition};
 pub use list::List;
-// pub use literal::Literal;
 pub use map::Map;
+pub(crate) use named::named_type_path;
 pub use named::{Deprecated, NamedDataType, inline};
 pub use primitive::Primitive;
 pub use reference::{

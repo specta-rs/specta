@@ -1885,10 +1885,10 @@ impl<'a> FormatPath<'a> {
     /// Builds the path only when it has to be reported.
     fn join(&self) -> String {
         let mut out = match &self.root {
-            PathRoot::Named(ndt) => named_datatype_path(ndt),
+            PathRoot::Named(ndt) => datatype::named_type_path(ndt).into_owned(),
             PathRoot::Index(index) => format!("root type #{index}"),
             PathRoot::GenericDefault(ndt, generic) => {
-                format!("{}<{generic}> default", named_datatype_path(ndt))
+                format!("{}<{generic}> default", datatype::named_type_path(ndt))
             }
         };
         for segment in &self.segments {
@@ -1906,13 +1906,6 @@ impl<'a> FormatPath<'a> {
     }
 }
 
-fn named_datatype_path(ndt: &NamedDataType) -> String {
-    if ndt.module_path.is_empty() {
-        ndt.name.to_string()
-    } else {
-        format!("{}::{}", ndt.module_path, ndt.name)
-    }
-}
 struct UnsortedIter<'a> {
     iter: hash_map::Iter<'a, NamedId, Slot>,
     count: usize,
