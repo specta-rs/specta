@@ -1620,6 +1620,29 @@ fn flattened_payload_datatype_inner(
             payload = converted_payload;
         }
     }
+    // A flattened externally tagged enum is a map on the wire: serde's
+    // `FlatMapSerializer` writes each variant's discriminant as an object key,
+    // including a unit variant (`{"V":null}`), instead of the bare string the
+    // enum renders as on its own. Whenever that contextual representation
+    // differs (unit, `other`, `untagged` or hidden-payload variants), the
+    // named reference cannot be intersected as-is.
+    //
+    // An inline reference carries its own already-instantiated body, which
+    // the declaration lookup above cannot see (it returns the generic
+    // declaration), so prefer it when present.
+    let contextual_payload = match &reference.inner {
+        NamedReferenceType::Inline { dt, .. } => dt.as_ref(),
+        NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => &payload,
+    };
+    if let DataType::Enum(enm) = contextual_payload
+        && !enm
+            .attributes
+            .contains_key("specta_serde:enum_repr_rewritten")
+        && matches!(EnumRepr::from_attrs(&enm.attributes)?, EnumRepr::External)
+        && external_enum_requires_contextual_rewrite(enm, mode)?
+    {
+        return external_enum_tagged_payload_datatype(enm, original_types, mode, false);
+    }
     if !datatype_has_flattened_aliases(
         &payload,
         mode,
@@ -4653,6 +4676,7 @@ fn internal_tag_payload_compatibility(
                         enm,
                         original_types,
                         mode,
+                        true,
                     )?),
                 }))
             }
@@ -5145,12 +5169,20 @@ fn external_enum_requires_contextual_rewrite(
 
 // An externally tagged enum normally renders a unit variant as a string, but
 // serde's `TaggedSerializer` always writes the inner discriminant as a map
-// entry. Build the contextual representation used only inside the outer
-// internally tagged newtype variant.
+// entry. Build the contextual representation used only where the enum is
+// merged into an outer object (an internally tagged newtype payload or a
+// flattened field).
+//
+// `widen_other` decides how a `#[serde(other)]` variant is treated. Inside an
+// internal tag an unknown key is accepted, so a concrete variant key cannot
+// describe it. Under `#[serde(flatten)]` serde rejects unknown variant keys
+// even with `other` ("no variant ... found in flattened data"), so the
+// concrete key is exact.
 fn external_enum_tagged_payload_datatype(
     enm: &Enum,
     original_types: &Types,
     mode: PhaseRewrite,
+    widen_other: bool,
 ) -> Result<DataType, Error> {
     let container_attrs = SerdeContainerAttrs::from_attributes(&enm.attributes)?;
     let mut transformed = Enum::default();
@@ -5256,7 +5288,8 @@ fn external_enum_tagged_payload_datatype(
             .unwrap_or(&[]);
 
         for name in std::iter::once(serialized_name).chain(aliases.iter().cloned()) {
-            let widen_tag = matches!(mode, PhaseRewrite::Unified | PhaseRewrite::Deserialize)
+            let widen_tag = widen_other
+                && matches!(mode, PhaseRewrite::Unified | PhaseRewrite::Deserialize)
                 && variant_attrs.as_ref().is_some_and(|attrs| attrs.other);
             if widen_tag {
                 return Err(Error::invalid_internally_tagged_variant(
