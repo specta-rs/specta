@@ -23,6 +23,7 @@ test("generated schemas validate representative wire values", () => {
   expect(WireTypesSchema.safeParse({
     character: "😀",
     optional_text: null,
+    string_keys: { a: "value" },
     char_keys: { a: "value" },
     integer_keys: { "-2": "value" },
     boolean_keys: { true: "value" },
@@ -64,6 +65,7 @@ test("generated schemas validate representative wire values", () => {
 test("generated schemas reject invalid primitive wire values", () => {
   expect(WireTypesSchema.safeParse({
     character: "too long",
+    string_keys: {},
     char_keys: {},
     integer_keys: { invalid: "value" },
     boolean_keys: {},
@@ -77,6 +79,7 @@ test("generated schemas reject invalid primitive wire values", () => {
 
   expect(WireTypesSchema.safeParse({
     character: "x",
+    string_keys: {},
     char_keys: {},
     integer_keys: { "2147483648": "out of range" },
     boolean_keys: {},
@@ -96,6 +99,7 @@ test("generated string schemas reject lone UTF-16 surrogates", () => {
     WireTypesSchema.safeParse({
       character: "😀",
       optional_text: null,
+      string_keys: { a: "value" },
       char_keys: { a: "value" },
       integer_keys: {},
       boolean_keys: {},
@@ -110,6 +114,8 @@ test("generated string schemas reject lone UTF-16 surrogates", () => {
 
   expect(parse({ character: "\uD800" })).toBe(false);
   expect(parse({ optional_text: "\uD800" })).toBe(false);
+  expect(parse({ string_keys: { a: "\uD800" } })).toBe(false);
+  expect(parse({ string_keys: { ["\uD800"]: "value" } })).toBe(false);
   expect(parse({ char_keys: { a: "\uD800" } })).toBe(false);
   expect(parse({ char_keys: { ["\uD800"]: "value" } })).toBe(false);
   expect(parse({ optional_text: undefined })).toBe(true);

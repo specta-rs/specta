@@ -1648,3 +1648,32 @@ fn files_layout_refuses_to_delete_an_existing_regular_file() {
     assert!(error.to_string().contains("Refusing to delete it"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "hand-written file");
 }
+
+/// A `HashMap<String, _>` key is an *inline* named reference: `std::string::String`
+/// carries no definition, so `Layout::Files` never generates `std/string.ts`.
+/// Rendering the key through `map_key_datatype` must not treat that inline
+/// reference as an import dependency or the module gets a dangling import.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct StringKeyedMap {
+    values: HashMap<String, String>,
+}
+
+#[test]
+fn zod_layout_files_string_keyed_map_has_no_dangling_import() {
+    let temp = temp_dir();
+    let path = temp.path().join("zod-string-key-map");
+    let types = Types::default().register::<StringKeyedMap>();
+
+    Zod::default()
+        .layout(Layout::Files)
+        .export_to(&path, &types, specta_serde::Format)
+        .unwrap();
+
+    let output = crate::fs_to_string(&path).unwrap();
+    assert!(
+        !output.contains("std$string") && !output.contains("./std/string"),
+        "inline string key must not produce an import: {output}"
+    );
+    assert!(output.contains("z.record(z.string()"), "{output}");
+}

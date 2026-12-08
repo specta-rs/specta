@@ -1367,7 +1367,13 @@ fn map_key_datatype(
             }
         }
         DataType::Reference(Reference::Named(reference)) => {
-            crate::references::track_nr(reference);
+            // Inline references (e.g. `std::string::String`) have no declaration
+            // to import; their definition is rendered in place below. Tracking one
+            // here would emit a dangling `import * as std$string from "./std/string"`
+            // in `Layout::Files`. `reference_named_dt` guards the same way.
+            if !matches!(reference.inner, NamedReferenceType::Inline { .. }) {
+                crate::references::track_nr(reference);
+            }
             let ty = named_reference_ty(types, reference)?;
             let reference_generics = resolved_reference_generics(reference, generics)?;
             map_key_datatype(

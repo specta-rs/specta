@@ -44,6 +44,9 @@ enum FiniteKey {
 struct WireTypes {
     character: char,
     optional_text: Option<String>,
+    // `String` is an inline named reference, so a string-keyed map must not
+    // import a non-existent `std/string` module in `Layout::Files`.
+    string_keys: HashMap<String, String>,
     char_keys: HashMap<char, String>,
     integer_keys: HashMap<i32, String>,
     boolean_keys: HashMap<bool, String>,
