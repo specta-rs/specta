@@ -1,8 +1,8 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 use specta::{
     Types,
-    datatype::{DataType, Fields, NamedDataType, NamedReferenceType, Reference},
+    datatype::{DataType, Fields, NamedDataType, NamedReference, NamedReferenceType, Reference},
 };
 
 /// Create a branded tuple struct type that exports to TypeScript with a custom name.
@@ -189,11 +189,47 @@ impl Branded {
     }
 }
 
-/// Whether any declaration in `types` is a [`branded!`](crate::branded) type.
-pub(crate) fn has_brands(types: &Types) -> bool {
+/// Brand labels for a graph, keyed by the declaration each use site points at.
+///
+/// Building this once lets a graph be lowered while it is mutated, without
+/// cloning the graph just to look its own declarations up.
+pub(crate) type Brands = HashMap<NamedReference, Cow<'static, str>>;
+
+/// Collects the brand of every [`branded!`](crate::branded) declaration in
+/// `types`.
+///
+/// The map is empty when the graph has no branded declarations.
+pub(crate) fn collect_brands(types: &Types) -> Brands {
     types
-        .iter_unsorted()
-        .any(|ndt| ndt.attributes.contains_key(BRAND_ATTRIBUTE))
+        .iter_references()
+        .filter_map(|(reference, ndt)| {
+            ndt.attributes
+                .get_as::<String>(BRAND_ATTRIBUTE)
+                .map(|brand| (reference, brand.clone().into()))
+        })
+        .collect()
+}
+
+/// Where [`lower`] finds the brand of a use-site reference.
+trait BrandSource {
+    fn brand(&self, reference: &NamedReference) -> Option<&str>;
+}
+
+impl BrandSource for Types {
+    fn brand(&self, reference: &NamedReference) -> Option<&str> {
+        self.get(reference)
+            .and_then(|ndt| ndt.attributes.get_as::<String>(BRAND_ATTRIBUTE))
+            .map(String::as_str)
+    }
+}
+
+impl BrandSource for Brands {
+    fn brand(&self, reference: &NamedReference) -> Option<&str> {
+        // References compare their use site as well as the declaration, so
+        // strip the use site to get the declaration's key.
+        self.get(&reference.with_generics(Vec::new()))
+            .map(Cow::as_ref)
+    }
 }
 
 /// Rewrites each inline reference to a [`branded!`](crate::branded) type in
@@ -205,31 +241,31 @@ pub(crate) fn has_brands(types: &Types) -> bool {
 /// callback and the precedence rules all work on [`Branded`], so the exporter
 /// lowers to it once, after formatting, instead of checking the declaration at
 /// every place that renders an inline reference.
-fn lower(types: &Types, dt: &mut DataType) {
+fn lower(brands: &impl BrandSource, dt: &mut DataType) {
     let fields = |fields: &mut Fields| match fields {
         Fields::Unit => {}
         Fields::Unnamed(unnamed) => unnamed
             .fields
             .iter_mut()
             .filter_map(|field| field.ty.as_mut())
-            .for_each(|ty| lower(types, ty)),
+            .for_each(|ty| lower(brands, ty)),
         Fields::Named(named) => named
             .fields
             .iter_mut()
             .filter_map(|(_, field)| field.ty.as_mut())
-            .for_each(|ty| lower(types, ty)),
+            .for_each(|ty| lower(brands, ty)),
     };
 
     match dt {
         DataType::Primitive(_) | DataType::Generic(_) => {}
-        DataType::List(list) => lower(types, &mut list.ty),
+        DataType::List(list) => lower(brands, &mut list.ty),
         DataType::Map(map) => {
-            lower(types, map.key_ty_mut());
-            lower(types, map.value_ty_mut());
+            lower(brands, map.key_ty_mut());
+            lower(brands, map.value_ty_mut());
         }
-        DataType::Nullable(inner) => lower(types, inner),
-        DataType::Tuple(tuple) => tuple.elements.iter_mut().for_each(|ty| lower(types, ty)),
-        DataType::Intersection(parts) => parts.iter_mut().for_each(|ty| lower(types, ty)),
+        DataType::Nullable(inner) => lower(brands, inner),
+        DataType::Tuple(tuple) => tuple.elements.iter_mut().for_each(|ty| lower(brands, ty)),
+        DataType::Intersection(parts) => parts.iter_mut().for_each(|ty| lower(brands, ty)),
         DataType::Struct(strct) => fields(&mut strct.fields),
         DataType::Enum(enm) => enm
             .variants
@@ -237,26 +273,24 @@ fn lower(types: &Types, dt: &mut DataType) {
             .for_each(|(_, variant)| fields(&mut variant.fields)),
         DataType::Reference(Reference::Named(reference)) => {
             match &mut reference.inner {
-                NamedReferenceType::Inline { dt: payload, .. } => lower(types, payload),
+                NamedReferenceType::Inline { dt: payload, .. } => lower(brands, payload),
                 NamedReferenceType::Reference { generics, .. } => {
-                    generics.iter_mut().for_each(|(_, ty)| lower(types, ty))
+                    generics.iter_mut().for_each(|(_, ty)| lower(brands, ty))
                 }
                 NamedReferenceType::Recursive(_) => {}
             }
 
             if let NamedReferenceType::Inline { dt: payload, .. } = &reference.inner
-                && let Some(brand) = types
-                    .get(reference)
-                    .and_then(|ndt| ndt.attributes.get_as::<String>(BRAND_ATTRIBUTE))
+                && let Some(brand) = brands.brand(reference)
             {
-                *dt = Reference::opaque(Branded::new(brand.clone(), (**payload).clone())).into();
+                *dt = Reference::opaque(Branded::new(brand.to_owned(), (**payload).clone())).into();
             }
         }
         // A `Branded` built by hand may hold a `branded!` type in its payload.
         DataType::Reference(Reference::Opaque(opaque)) => {
             if let Some(branded) = opaque.downcast_ref::<Branded>() {
                 let mut payload = branded.ty.clone();
-                lower(types, &mut payload);
+                lower(brands, &mut payload);
                 if payload != branded.ty {
                     *dt = Reference::opaque(Branded::new(branded.brand.clone(), payload)).into();
                 }
@@ -265,10 +299,69 @@ fn lower(types: &Types, dt: &mut DataType) {
     }
 }
 
+/// Whether [`lower`] would change anything in `dt`.
+///
+/// This mirrors [`lower`] without mutating, so a caller can borrow an
+/// already-lowered datatype instead of cloning and re-lowering it.
+fn contains_brand(brands: &impl BrandSource, dt: &DataType) -> bool {
+    let fields = |fields: &Fields| match fields {
+        Fields::Unit => false,
+        Fields::Unnamed(unnamed) => unnamed
+            .fields
+            .iter()
+            .filter_map(|field| field.ty.as_ref())
+            .any(|ty| contains_brand(brands, ty)),
+        Fields::Named(named) => named
+            .fields
+            .iter()
+            .filter_map(|(_, field)| field.ty.as_ref())
+            .any(|ty| contains_brand(brands, ty)),
+    };
+
+    match dt {
+        DataType::Primitive(_) | DataType::Generic(_) => false,
+        DataType::List(list) => contains_brand(brands, &list.ty),
+        DataType::Map(map) => {
+            contains_brand(brands, map.key_ty()) || contains_brand(brands, map.value_ty())
+        }
+        DataType::Nullable(inner) => contains_brand(brands, inner),
+        DataType::Tuple(tuple) => tuple.elements.iter().any(|ty| contains_brand(brands, ty)),
+        DataType::Intersection(parts) => parts.iter().any(|ty| contains_brand(brands, ty)),
+        DataType::Struct(strct) => fields(&strct.fields),
+        DataType::Enum(enm) => enm
+            .variants
+            .iter()
+            .any(|(_, variant)| fields(&variant.fields)),
+        DataType::Reference(Reference::Named(reference)) => {
+            let nested = match &reference.inner {
+                NamedReferenceType::Inline { dt: payload, .. } => contains_brand(brands, payload),
+                NamedReferenceType::Reference { generics, .. } => {
+                    generics.iter().any(|(_, ty)| contains_brand(brands, ty))
+                }
+                NamedReferenceType::Recursive(_) => false,
+            };
+            nested
+                || (matches!(reference.inner, NamedReferenceType::Inline { .. })
+                    && brands.brand(reference).is_some())
+        }
+        DataType::Reference(Reference::Opaque(opaque)) => opaque
+            .downcast_ref::<Branded>()
+            .is_some_and(|branded| contains_brand(brands, &branded.ty)),
+    }
+}
+
+fn declaration_contains_brand(brands: &impl BrandSource, ndt: &NamedDataType) -> bool {
+    ndt.generics
+        .iter()
+        .filter_map(|generic| generic.default.as_ref())
+        .any(|default| contains_brand(brands, default))
+        || ndt.ty.as_ref().is_some_and(|ty| contains_brand(brands, ty))
+}
+
 /// [`lower`] for a datatype rendered against `types`, borrowing it unchanged
-/// when `types` has no branded declaration.
+/// when it contains nothing left to lower.
 pub(crate) fn lowered<'a>(types: &Types, dt: Cow<'a, DataType>) -> Cow<'a, DataType> {
-    if !has_brands(types) {
+    if !contains_brand(types, &dt) {
         return dt;
     }
     let mut dt = dt.into_owned();
@@ -276,28 +369,96 @@ pub(crate) fn lowered<'a>(types: &Types, dt: Cow<'a, DataType>) -> Cow<'a, DataT
     Cow::Owned(dt)
 }
 
-/// [`lower`] for a declaration rendered against `types`.
-pub(crate) fn lower_declaration(types: &Types, ndt: &mut NamedDataType) {
+/// [`lower`] for a declaration, borrowing it unchanged when it contains
+/// nothing left to lower.
+pub(crate) fn lowered_declaration<'a>(
+    brands: &Brands,
+    ndt: &'a NamedDataType,
+) -> Cow<'a, NamedDataType> {
+    if !declaration_contains_brand(brands, ndt) {
+        return Cow::Borrowed(ndt);
+    }
+    let mut ndt = ndt.clone();
+    lower_declaration(brands, &mut ndt);
+    Cow::Owned(ndt)
+}
+
+/// [`lower`] for a declaration.
+fn lower_declaration(brands: &impl BrandSource, ndt: &mut NamedDataType) {
     for generic in ndt.generics.to_mut() {
         if let Some(default) = &mut generic.default {
-            lower(types, default);
+            lower(brands, default);
         }
     }
     if let Some(ty) = &mut ndt.ty {
-        lower(types, ty);
+        lower(brands, ty);
     }
 }
 
 /// [`lower`] for every declaration and root of a formatted graph.
 pub(crate) fn lower_types(types: Types) -> Types {
-    if !has_brands(&types) {
+    let brands = collect_brands(&types);
+    if brands.is_empty() {
         return types;
     }
-    let source = types.clone();
     let mut types = types;
-    types.for_each_named_mut(|ndt| lower_declaration(&source, ndt));
+    types.for_each_named_mut(|ndt| lower_declaration(&brands, ndt));
     types.map_roots(|mut root| {
-        lower(&source, &mut root);
+        lower(&brands, &mut root);
         root
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    crate::branded!(#[allow(dead_code)] struct TestId(u32) as "testId");
+
+    #[allow(dead_code)]
+    #[derive(specta::Type)]
+    #[specta(collect = false)]
+    struct HasTestId {
+        id: TestId,
+    }
+
+    fn holder(types: &Types) -> &NamedDataType {
+        types
+            .iter_unsorted()
+            .find(|ndt| ndt.name == "HasTestId")
+            .expect("holder declaration")
+    }
+
+    /// Lowering is idempotent, so a datatype from an already-lowered graph must
+    /// be borrowed rather than cloned and walked again. The branded callback
+    /// renders its payload through this path.
+    #[test]
+    fn already_lowered_datatypes_are_borrowed() {
+        let types = lower_types(Types::default().register::<HasTestId>());
+        let body = holder(&types).ty.as_ref().expect("holder body");
+
+        let lowered = lowered(&types, Cow::Borrowed(body));
+
+        assert!(matches!(lowered, Cow::Borrowed(_)));
+    }
+
+    /// `primitives::export` lowers supplied declarations. It must borrow them
+    /// when the graph is already lowered, which keeps the declaration address
+    /// stable for the alias-cycle pointer check.
+    #[test]
+    fn lowered_declarations_borrow_already_lowered_graphs() {
+        let raw = Types::default().register::<HasTestId>();
+        let brands = collect_brands(&raw);
+        assert!(!brands.is_empty(), "the graph declares a branded type");
+        assert!(matches!(
+            lowered_declaration(&brands, holder(&raw)),
+            Cow::Owned(_)
+        ));
+
+        let types = lower_types(raw);
+        assert!(matches!(
+            lowered_declaration(&brands, holder(&types)),
+            Cow::Borrowed(_)
+        ));
+    }
 }

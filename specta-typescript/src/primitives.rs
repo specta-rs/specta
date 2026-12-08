@@ -368,17 +368,24 @@ pub fn export<'a>(
     indent: &str,
 ) -> Result<String, Error> {
     let mut s = String::new();
-    if branded::has_brands(types) {
-        let ndts = ndts
-            .map(|ndt| {
-                let mut ndt = ndt.clone();
-                branded::lower_declaration(types, &mut ndt);
-                ndt
-            })
-            .collect::<Vec<_>>();
-        export_internal(&mut s, exporter.as_ref(), None, types, ndts.iter(), indent)?;
-    } else {
+    let brands = branded::collect_brands(types);
+    if brands.is_empty() {
         export_internal(&mut s, exporter.as_ref(), None, types, ndts, indent)?;
+    } else {
+        // Borrow declarations that contain nothing left to lower, so an
+        // already-lowered graph keeps the declaration addresses `AliasCycles`
+        // uses for pointer identity.
+        let ndts = ndts
+            .map(|ndt| branded::lowered_declaration(&brands, ndt))
+            .collect::<Vec<_>>();
+        export_internal(
+            &mut s,
+            exporter.as_ref(),
+            None,
+            types,
+            ndts.iter().map(|ndt| ndt.as_ref()),
+            indent,
+        )?;
     }
     Ok(s)
 }
