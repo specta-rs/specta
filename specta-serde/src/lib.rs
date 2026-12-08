@@ -179,7 +179,6 @@ impl specta::Format for Format {
 
         let mut out = types.clone();
         let registered = HashMap::<NamedReference, SplitHandles>::new();
-        let split_types = HashSet::<NamedReference>::new();
         let mut rewrite_err = None;
 
         out.for_each_named_mut(|ndt| {
@@ -202,7 +201,6 @@ impl specta::Format for Format {
                     PhaseRewrite::Unified,
                     types,
                     &registered,
-                    &split_types,
                     Some(ndt_name.as_str()),
                 )
             {
@@ -245,7 +243,6 @@ impl specta::Format for Format {
                 PhaseRewrite::Unified,
                 types,
                 &HashMap::new(),
-                &HashSet::new(),
                 None,
             )?;
             Ok(dt)
@@ -340,13 +337,6 @@ impl specta::Format for PhasesFormat {
             }
         }
 
-        let split_types = originals
-            .iter()
-            .zip(&split)
-            .filter(|(_, split)| **split)
-            .map(|((key, _), _)| key.clone())
-            .collect::<HashSet<_>>();
-
         let mut out = types.clone();
         let mut generated = HashMap::<NamedReference, SplitGeneratedTypes>::new();
         let mut registered = HashMap::<NamedReference, SplitHandles>::new();
@@ -393,7 +383,6 @@ impl specta::Format for PhasesFormat {
                     PhaseRewrite::Serialize,
                     types,
                     &registered,
-                    &split_types,
                     Some(original.name.as_ref()),
                 )?;
             }
@@ -404,7 +393,6 @@ impl specta::Format for PhasesFormat {
                     PhaseRewrite::Deserialize,
                     types,
                     &registered,
-                    &split_types,
                     Some(original.name.as_ref()),
                 )?;
             }
@@ -500,7 +488,6 @@ impl specta::Format for PhasesFormat {
                     PhaseRewrite::Unified,
                     types,
                     &registered,
-                    &split_types,
                     Some(ndt_name.as_str()),
                 )?;
             }
@@ -621,7 +608,6 @@ impl specta::Format for PhasesFormat {
                 PhaseRewrite::Serialize,
                 types,
                 &HashMap::new(),
-                &HashSet::new(),
                 None,
             )?;
             Ok(selected)
@@ -1057,7 +1043,6 @@ fn rewrite_datatype_for_phase(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     container_name: Option<&str>,
 ) -> Result<(), Error> {
     rewrite_datatype_for_phase_inner(
@@ -1065,7 +1050,6 @@ fn rewrite_datatype_for_phase(
         mode,
         original_types,
         registered,
-        split_types,
         container_name,
         &mut HashSet::new(),
     )?;
@@ -1160,7 +1144,6 @@ fn rewrite_datatype_for_phase_inner(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     container_name: Option<&str>,
     expanding_flattened: &mut HashSet<(NamedReference, String)>,
 ) -> Result<(), Error> {
@@ -1177,7 +1160,6 @@ fn rewrite_datatype_for_phase_inner(
             mode,
             original_types,
             registered,
-            split_types,
             container_name,
             expanding_flattened,
         );
@@ -1214,7 +1196,6 @@ fn rewrite_datatype_for_phase_inner(
                 mode,
                 original_types,
                 registered,
-                split_types,
                 container_rename_all,
                 container_default,
                 // Generated arity-preserving payloads keep their skipped
@@ -1261,7 +1242,6 @@ fn rewrite_datatype_for_phase_inner(
                 mode,
                 original_types,
                 registered,
-                split_types,
                 expanding_flattened,
             )? {
                 *ty = intersection;
@@ -1298,7 +1278,6 @@ fn rewrite_datatype_for_phase_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     rename_rule,
                     false,
                     true,
@@ -1332,7 +1311,6 @@ fn rewrite_datatype_for_phase_inner(
                         mode,
                         original_types,
                         registered,
-                        split_types,
                         expanding_flattened,
                     )?
                 } else if has_flattened {
@@ -1349,8 +1327,7 @@ fn rewrite_datatype_for_phase_inner(
                 }
             }
 
-            if rewrite_identifier_enum_for_phase(e, mode, original_types, registered, split_types)?
-            {
+            if rewrite_identifier_enum_for_phase(e, mode, original_types, registered)? {
                 return Ok(());
             }
 
@@ -1364,7 +1341,6 @@ fn rewrite_datatype_for_phase_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     None,
                     expanding_flattened,
                 )?;
@@ -1375,7 +1351,6 @@ fn rewrite_datatype_for_phase_inner(
             mode,
             original_types,
             registered,
-            split_types,
             None,
             expanding_flattened,
         )?,
@@ -1385,7 +1360,6 @@ fn rewrite_datatype_for_phase_inner(
                 mode,
                 original_types,
                 registered,
-                split_types,
                 None,
                 expanding_flattened,
             )?;
@@ -1394,7 +1368,6 @@ fn rewrite_datatype_for_phase_inner(
                 mode,
                 original_types,
                 registered,
-                split_types,
                 None,
                 expanding_flattened,
             )?;
@@ -1406,7 +1379,6 @@ fn rewrite_datatype_for_phase_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     None,
                     expanding_flattened,
                 )?;
@@ -1417,7 +1389,6 @@ fn rewrite_datatype_for_phase_inner(
             mode,
             original_types,
             registered,
-            split_types,
             None,
             expanding_flattened,
         )?,
@@ -1428,7 +1399,6 @@ fn rewrite_datatype_for_phase_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     None,
                     expanding_flattened,
                 )?;
@@ -1444,14 +1414,9 @@ fn rewrite_datatype_for_phase_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     None,
                     expanding_flattened,
                 )?;
-            }
-
-            if !split_types.contains(&key) {
-                return Ok(());
             }
 
             // Before registration no generated twin exists yet, so the
@@ -1486,16 +1451,8 @@ fn lower_flattened_struct(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
 ) -> Result<Option<DataType>, Error> {
-    lower_flattened_struct_inner(
-        strct,
-        mode,
-        original_types,
-        registered,
-        split_types,
-        &mut HashSet::new(),
-    )
+    lower_flattened_struct_inner(strct, mode, original_types, registered, &mut HashSet::new())
 }
 
 fn lower_flattened_struct_inner(
@@ -1503,7 +1460,6 @@ fn lower_flattened_struct_inner(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     expanding_flattened: &mut HashSet<(NamedReference, String)>,
 ) -> Result<Option<DataType>, Error> {
     let Fields::Named(named) = &mut strct.fields else {
@@ -1567,7 +1523,6 @@ fn lower_flattened_struct_inner(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     expanding_flattened,
                 )?;
                 if matches!(mode, PhaseRewrite::Unified) {
@@ -1624,16 +1579,8 @@ fn flattened_payload_datatype(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
 ) -> Result<DataType, Error> {
-    flattened_payload_datatype_inner(
-        ty,
-        mode,
-        original_types,
-        registered,
-        split_types,
-        &mut HashSet::new(),
-    )
+    flattened_payload_datatype_inner(ty, mode, original_types, registered, &mut HashSet::new())
 }
 
 fn flattened_payload_datatype_inner(
@@ -1641,7 +1588,6 @@ fn flattened_payload_datatype_inner(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     expanding_flattened: &mut HashSet<(NamedReference, String)>,
 ) -> Result<DataType, Error> {
     let DataType::Reference(Reference::Named(reference)) = &ty else {
@@ -1697,7 +1643,6 @@ fn flattened_payload_datatype_inner(
         mode,
         original_types,
         registered,
-        split_types,
         Some(referenced.name.as_ref()),
         expanding_flattened,
     );
@@ -2020,11 +1965,11 @@ fn flatten_intersection_with_optionals(
     union.variants = variants;
     // This synthetic present/absent union is already in its final exported
     // shape; see `specta_serde:enum_repr_rewritten`. Without this, a later rewrite
-    // pass (e.g. `PhasesFormat`'s second pass over split generated types, or
-    // simply walking into this enum while it's nested inside another
-    // variant's payload) would treat this union as an unrewritten
-    // user-authored enum and externally tag it, double-wrapping (or, for
-    // unnamed/empty variant names as here, erroring on export).
+    // pass (e.g. walking into this enum while it is nested inside another
+    // variant's payload, or `PhasesFormat`'s unchanged-declaration pass) would
+    // treat this union as an unrewritten user-authored enum and externally tag
+    // it, double-wrapping (or, for unnamed/empty variant names as here,
+    // erroring on export).
     union
         .attributes
         .insert("specta_serde:enum_repr_rewritten", true);
@@ -2808,7 +2753,6 @@ fn rewrite_fields_for_phase(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     rename_all_rule: Option<RenameRule>,
     container_default: bool,
     preserve_skipped_unnamed_fields: bool,
@@ -2843,7 +2787,6 @@ fn rewrite_fields_for_phase(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     conditional_omission_applies,
                 )?;
             }
@@ -2897,7 +2840,6 @@ fn rewrite_fields_for_phase(
                     mode,
                     original_types,
                     registered,
-                    split_types,
                     conditional_omission_applies,
                 )?;
             }
@@ -2942,7 +2884,6 @@ fn rewrite_field_for_phase(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
     conditional_omission_applies: bool,
 ) -> Result<(), Error> {
     if let Some(attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)?
@@ -3006,7 +2947,7 @@ fn rewrite_field_for_phase(
     }
 
     if let Some(ty) = field.ty.as_mut() {
-        rewrite_datatype_for_phase(ty, mode, original_types, registered, split_types, None)?;
+        rewrite_datatype_for_phase(ty, mode, original_types, registered, None)?;
     }
 
     Ok(())
@@ -3398,7 +3339,6 @@ fn rewrite_identifier_enum_for_phase(
     mode: PhaseRewrite,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
-    split_types: &HashSet<NamedReference>,
 ) -> Result<bool, Error> {
     let Some(attrs) = SerdeContainerAttrs::from_attributes(&e.attributes)? else {
         return Ok(false);
@@ -3455,14 +3395,7 @@ fn rewrite_identifier_enum_for_phase(
         && let Some(ty) = field.ty.as_ref()
     {
         let mut fallback_ty = ty.clone();
-        rewrite_datatype_for_phase(
-            &mut fallback_ty,
-            mode,
-            original_types,
-            registered,
-            split_types,
-            None,
-        )?;
+        rewrite_datatype_for_phase(&mut fallback_ty, mode, original_types, registered, None)?;
         variants.push((Cow::Borrowed(""), identifier_union_variant(fallback_ty)));
     }
 
@@ -3991,7 +3924,6 @@ fn transform_internal_variant(
                                 mode,
                                 original_types,
                                 &HashMap::new(),
-                                &HashSet::new(),
                             )?;
                             if field
                                 .attributes
@@ -4137,7 +4069,6 @@ fn transform_internal_variant(
                     mode,
                     original_types,
                     &HashMap::new(),
-                    &HashSet::new(),
                 )?;
                 let mut payload_ty = if contextual_payload != payload_ty {
                     contextual_payload
@@ -4633,7 +4564,6 @@ fn internal_tag_payload_compatibility(
                         mode,
                         original_types,
                         &HashMap::new(),
-                        &HashSet::new(),
                         rename_rule,
                         false,
                         true,
@@ -4646,13 +4576,7 @@ fn internal_tag_payload_compatibility(
                     ) {
                         let mut payload = Struct::unit();
                         std::mem::swap(&mut payload.fields, &mut rewritten_variant.fields);
-                        lower_flattened_struct(
-                            &mut payload,
-                            mode,
-                            original_types,
-                            &HashMap::new(),
-                            &HashSet::new(),
-                        )?
+                        lower_flattened_struct(&mut payload, mode, original_types, &HashMap::new())?
                     } else {
                         lower_field_aliases_for_phase(&mut rewritten_variant.fields, mode, true)?
                     };
@@ -5233,7 +5157,6 @@ fn external_enum_tagged_payload_datatype(
             mode,
             original_types,
             &HashMap::new(),
-            &HashSet::new(),
             rename_rule,
             false,
             true,
@@ -5246,13 +5169,7 @@ fn external_enum_tagged_payload_datatype(
         ) {
             let mut payload = Struct::unit();
             std::mem::swap(&mut payload.fields, &mut variant.fields);
-            lower_flattened_struct(
-                &mut payload,
-                mode,
-                original_types,
-                &HashMap::new(),
-                &HashSet::new(),
-            )?
+            lower_flattened_struct(&mut payload, mode, original_types, &HashMap::new())?
         } else {
             lower_field_aliases_for_phase(&mut variant.fields, mode, true)?
         };
