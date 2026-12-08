@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, marker::PhantomData};
 
 use crate::datatype::Field;
 
@@ -66,12 +66,10 @@ impl Variant {
                 skip: false,
                 docs: "".into(),
                 deprecated: None,
-                fields: Fields::Named(NamedFields {
-                    fields: Default::default(),
-                }),
+                fields: Fields::Named(NamedFields { fields: vec![] }),
                 attributes: Attributes::default(),
             },
-            variant: NamedFields { fields: vec![] },
+            marker: PhantomData,
         }
     }
 
@@ -87,9 +85,7 @@ impl Variant {
                 }),
                 attributes: Attributes::default(),
             },
-            variant: UnnamedFields {
-                fields: Default::default(),
-            },
+            marker: PhantomData,
         }
     }
 }
@@ -98,7 +94,7 @@ impl Variant {
 #[derive(Debug, Clone)]
 pub struct VariantBuilder<V = ()> {
     pub(crate) v: Variant,
-    pub(crate) variant: V,
+    marker: PhantomData<V>,
 }
 
 impl<T> VariantBuilder<T> {
@@ -112,19 +108,21 @@ impl<T> VariantBuilder<T> {
 impl VariantBuilder<UnnamedFields> {
     /// Adds an unnamed field to the variant.
     pub fn field(mut self, field: impl Into<Field>) -> Self {
-        self.variant.fields.push(field.into());
+        self.field_mut(field);
         self
     }
 
     /// Adds an unnamed field in-place.
     pub fn field_mut(&mut self, field: impl Into<Field>) -> &mut Self {
-        self.variant.fields.push(field.into());
+        let Fields::Unnamed(fields) = &mut self.v.fields else {
+            unreachable!("an unnamed variant builder always holds unnamed fields");
+        };
+        fields.fields.push(field.into());
         self
     }
 
     /// Finalizes the unnamed variant builder into a [`Variant`].
-    pub fn build(mut self) -> Variant {
-        self.v.fields = Fields::Unnamed(self.variant);
+    pub fn build(self) -> Variant {
         self.v
     }
 }
@@ -132,7 +130,7 @@ impl VariantBuilder<UnnamedFields> {
 impl VariantBuilder<NamedFields> {
     /// Adds a named field to the variant.
     pub fn field(mut self, name: impl Into<Cow<'static, str>>, field: impl Into<Field>) -> Self {
-        self.variant.fields.push((name.into(), field.into()));
+        self.field_mut(name, field);
         self
     }
 
@@ -142,13 +140,15 @@ impl VariantBuilder<NamedFields> {
         name: impl Into<Cow<'static, str>>,
         field: impl Into<Field>,
     ) -> &mut Self {
-        self.variant.fields.push((name.into(), field.into()));
+        let Fields::Named(fields) = &mut self.v.fields else {
+            unreachable!("a named variant builder always holds named fields");
+        };
+        fields.fields.push((name.into(), field.into()));
         self
     }
 
     /// Finalizes the named variant builder into a [`Variant`].
-    pub fn build(mut self) -> Variant {
-        self.v.fields = Fields::Named(self.variant);
+    pub fn build(self) -> Variant {
         self.v
     }
 }
