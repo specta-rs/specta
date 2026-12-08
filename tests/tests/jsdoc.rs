@@ -135,6 +135,53 @@ fn jsdoc_rejects_invalid_and_reserved_typedef_names() {
 }
 
 #[test]
+fn documented_fields_and_variants_stay_inside_the_typedef_comment() {
+    // JSDoc renders the whole file as one block comment, so any comment
+    // emitted inside a typedef body closes it early and the rest of the file
+    // is parsed as JavaScript.
+    #[derive(Type)]
+    #[specta(collect = false)]
+    #[doc = "Type docs containing */ and \"quotes\"."]
+    struct Documented {
+        #[doc = "Field docs containing */ too."]
+        first: String,
+        #[doc = "An optional field."]
+        second: Option<String>,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    enum DocumentedEnum {
+        #[doc = "Unit variant docs."]
+        Unit,
+        #[doc = "Struct variant docs."]
+        Struct {
+            #[doc = "Inner field docs."]
+            value: String,
+        },
+    }
+
+    let types = Types::default()
+        .register::<Documented>()
+        .register::<DocumentedEnum>();
+    let output = JSDoc::default()
+        .export(&types, specta_serde::Format)
+        .unwrap();
+
+    assert_eq!(output.matches("/**").count(), 1, "{output}");
+    assert_eq!(output.matches("*/").count(), 1, "{output}");
+    for docs in [
+        "Type docs containing",
+        "Field docs containing",
+        "An optional field",
+        "Unit variant docs",
+        "Struct variant docs",
+    ] {
+        assert!(output.contains(docs), "missing {docs:?}:\n{output}");
+    }
+}
+
+#[test]
 fn export_to() {
     let temp = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
     std::fs::create_dir_all(&temp).unwrap();

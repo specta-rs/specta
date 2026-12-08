@@ -155,12 +155,20 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
 }
 
 fn inner_comments(
+    exporter: &Exporter,
     deprecated: Option<&Deprecated>,
     docs: &str,
     other: String,
     start_with_newline: bool,
     prefix: &str,
 ) -> String {
+    // JSDoc renders the whole file inside a single block comment, so a comment
+    // here would close it early. The same docs reach the output through the
+    // `@property` description anyway.
+    if exporter.jsdoc {
+        return other;
+    }
+
     let mut comments = String::new();
     js_doc(&mut comments, docs, deprecated);
     if comments.is_empty() {
@@ -188,12 +196,15 @@ fn inner_comments(
 /// combined text first.
 fn push_comments(
     s: &mut String,
+    exporter: &Exporter,
     deprecated: Option<&Deprecated>,
     docs: &str,
     start_with_newline: bool,
     prefix: &str,
 ) {
-    if docs.is_empty() && deprecated.is_none() {
+    // See `inner_comments`: a nested block comment would terminate the JSDoc
+    // typedef comment that contains every declaration.
+    if exporter.jsdoc || (docs.is_empty() && deprecated.is_none()) {
         return;
     }
 
@@ -1962,6 +1973,7 @@ fn unnamed_fields_datatype(
                 force_inline,
             )?;
             s.push_str(&inner_comments(
+                exporter,
                 field.deprecated.as_ref(),
                 &field.docs,
                 v,
@@ -1999,6 +2011,7 @@ fn unnamed_fields_datatype(
                     v.push('?');
                 }
                 s.push_str(&inner_comments(
+                    exporter,
                     field.deprecated.as_ref(),
                     &field.docs,
                     v,
@@ -2111,6 +2124,7 @@ fn struct_dt(
                 s.push('\n');
                 push_comments(
                     s,
+                    exporter,
                     field.deprecated.as_ref(),
                     &field.docs,
                     false,
@@ -2440,6 +2454,7 @@ fn enum_variant_datatype(
                 )?;
 
                 regular_fields.push(inner_comments(
+                    exporter,
                     field.deprecated.as_ref(),
                     &field.docs,
                     other,
@@ -3556,6 +3571,7 @@ fn enum_dt(
         .zip(rendered_variants)
         .map(|((_, variant), rendered)| {
             inner_comments(
+                exporter,
                 variant.deprecated.as_ref(),
                 &variant.docs,
                 rendered.value,
