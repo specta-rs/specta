@@ -20,6 +20,7 @@ mod core_type_impls;
 mod csharp;
 mod declaration_body;
 mod declaration_identity;
+mod definition_reuse;
 mod duplicate_names;
 mod effect;
 mod errors;

@@ -344,6 +344,10 @@ impl NamedDataType {
                 instantiation_generic_identities,
                 &instantiation_generics,
             ) {
+                // No enclosing build may record its use site as non-recursive:
+                // a type in a mutual cycle is not non-recursive either.
+                types.inline_cycles += 1;
+
                 // For container inline types we wanna passthrough instead of rejecting on the container.
                 if passthrough {
                     let prev_inline = mem::replace(&mut types.should_inline, false);
@@ -383,22 +387,40 @@ impl NamedDataType {
             let child_inline = passthrough && caller_inline;
             let prev_inline = (types.should_inline != child_inline)
                 .then(|| mem::replace(&mut types.should_inline, child_inline));
+            let cycles_before = types.inline_cycles;
             types.push_inline_frame(
                 id.clone(),
                 instantiation_generic_identities,
-                &instantiation_generics,
+                Some(instantiation_generics),
             );
             let result = panic::catch_unwind(AssertUnwindSafe(|| build_ty(types)));
             if let Some(prev_inline) = prev_inline {
                 types.should_inline = prev_inline;
             };
             types.pop_inline_frame();
+            let result = match result {
+                Ok(result) => result,
+                Err(payload) => panic::resume_unwind(payload),
+            };
+
+            // Only an expansion that reached the end without reporting a cycle
+            // proves its use site is non-recursive. A mutual cycle increments
+            // the counter in the nested build, so the enclosing sites are not
+            // recorded either.
+            if types.inline_cycles == cycles_before {
+                types.record_inline_expansion(
+                    &id,
+                    version,
+                    instantiation_generic_identities,
+                    child_inline,
+                );
+            }
+
             let dt = match result {
-                Ok(DataType::Reference(reference)) if passthrough && !caller_inline => {
+                DataType::Reference(reference) if passthrough && !caller_inline => {
                     return reference;
                 }
-                Ok(dt) => Box::new(dt),
-                Err(payload) => panic::resume_unwind(payload),
+                dt => Box::new(dt),
             };
 
             Reference::Named(NamedReference {
