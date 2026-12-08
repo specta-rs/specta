@@ -628,6 +628,7 @@ fn append_jsdoc_properties(
     dt: &DataType,
     indent: &str,
 ) -> Result<(), Error> {
+    let datatype_prefix = format!("{indent}\t*\t");
     match dt {
         DataType::Struct(strct) => match &strct.fields {
             Fields::Unit => {}
@@ -638,7 +639,6 @@ fn append_jsdoc_properties(
                     };
 
                     let mut ty_str = String::new();
-                    let datatype_prefix = format!("{indent}\t*\t");
                     datatype(
                         &mut ty_str,
                         exporter,
@@ -669,7 +669,6 @@ fn append_jsdoc_properties(
                     };
 
                     let mut ty_str = String::new();
-                    let datatype_prefix = format!("{indent}\t*\t");
                     datatype(
                         &mut ty_str,
                         exporter,
@@ -696,10 +695,17 @@ fn append_jsdoc_properties(
         },
         DataType::Enum(enm) => {
             for (variant_name, variant) in enm.variants.iter().filter(|(_, v)| !v.skip) {
-                let mut one_variant_enum = enm.clone();
-                one_variant_enum
+                // Copy only the variants rendered here. Cloning the whole enum
+                // and then dropping the rest copies every variant once per
+                // variant.
+                let mut one_variant_enum = Enum::default();
+                one_variant_enum.attributes = enm.attributes.clone();
+                one_variant_enum.variants = enm
                     .variants
-                    .retain(|(name, _)| name == variant_name);
+                    .iter()
+                    .filter(|(name, _)| name == variant_name)
+                    .cloned()
+                    .collect();
 
                 let mut variant_ty = String::new();
                 enum_dt(
