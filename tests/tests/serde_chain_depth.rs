@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 
 use specta::{
-    Type, Types,
+    Types,
     datatype::{DataType, Field, Generic, GenericDefinition, NamedDataType, Primitive, Struct},
 };
 
