@@ -1060,6 +1060,107 @@ fn dropping_the_container_repr_changes_the_wire_shape() {
     );
 }
 
+/// A field or variant rename overrides the container rule, so it has to be
+/// carried into the generated source even though the container attributes alone
+/// were already emitted.
+#[test]
+fn field_and_variant_renames_are_emitted_for_serde_derives() {
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false)]
+    struct SourceStruct {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false)]
+    enum SourceEnum {
+        #[serde(rename = "left-side")]
+        Left {
+            #[serde(rename = "type")]
+            kind: String,
+        },
+        #[serde(rename(serialize = "right", deserialize = "right2"))]
+        Right,
+    }
+
+    let types = Types::default()
+        .register::<SourceStruct>()
+        .register::<SourceEnum>();
+    let output = Rust::default()
+        .derive("serde::Serialize")
+        .derive("serde::Deserialize")
+        .export(&types, Identity)
+        .unwrap();
+
+    assert!(
+        output.contains(r#"#[serde(rename = "type")]"#),
+        "field rename missing from generated source:\n{output}"
+    );
+    assert!(
+        output.contains(r#"#[serde(rename = "left-side")]"#),
+        "variant rename missing from generated source:\n{output}"
+    );
+    assert!(
+        output.contains(r#"#[serde(rename(serialize = "right", deserialize = "right2"))]"#),
+        "split variant rename missing from generated source:\n{output}"
+    );
+
+    // The generated declarations speak the same wire format as the source.
+    #[derive(Serialize)]
+    struct GeneratedStruct {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+
+    #[derive(Serialize)]
+    enum GeneratedEnum {
+        #[serde(rename = "left-side")]
+        Left {
+            #[serde(rename = "type")]
+            kind: String,
+        },
+        #[serde(rename(serialize = "right", deserialize = "right2"))]
+        Right,
+    }
+
+    let source = serde_json::to_string(&SourceStruct { kind: "x".into() }).unwrap();
+    assert_eq!(source, r#"{"type":"x"}"#);
+    assert_eq!(
+        serde_json::to_string(&GeneratedStruct { kind: "x".into() }).unwrap(),
+        source
+    );
+    let source = serde_json::to_string(&SourceEnum::Left { kind: "x".into() }).unwrap();
+    assert_eq!(source, r#"{"left-side":{"type":"x"}}"#);
+    assert_eq!(
+        serde_json::to_string(&GeneratedEnum::Left { kind: "x".into() }).unwrap(),
+        source
+    );
+    assert_eq!(
+        serde_json::to_string(&SourceEnum::Right).unwrap(),
+        serde_json::to_string(&GeneratedEnum::Right).unwrap()
+    );
+}
+
+/// Renames are serde metadata; they must not leak into an export which does not
+/// derive serde.
+#[test]
+fn member_renames_are_left_alone_without_serde_derives() {
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false)]
+    struct Renamed {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+
+    let types = Types::default().register::<Renamed>();
+    let output = Rust::default().export(&types, Identity).unwrap();
+    assert!(
+        !output.contains("serde"),
+        "serde attributes leaked into a non-serde export:\n{output}"
+    );
+}
+
 #[test]
 fn serde_derives_over_a_lowered_graph_report_an_error() {
     #[derive(Type, Serialize, Deserialize)]
