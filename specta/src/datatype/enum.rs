@@ -40,7 +40,10 @@ pub struct Variant {
     /// Documentation comments for the variant.
     pub docs: Cow<'static, str>,
     /// Deprecated metadata for the variant.
-    pub deprecated: Option<Deprecated>,
+    ///
+    /// Boxed for the same reason as [`Field::deprecated`]. Read it with
+    /// `as_deref`.
+    pub deprecated: Option<Box<Deprecated>>,
     /// The type of the variant.
     pub fields: Fields,
     /// Runtime attributes for this variant.
@@ -111,8 +114,10 @@ impl<T> VariantBuilder<T> {
     }
 
     /// Sets deprecation metadata for the variant.
-    pub fn deprecated(mut self, reason: Deprecated) -> Self {
-        self.v.deprecated = Some(reason);
+    ///
+    /// Takes a `Deprecated` or an `Option<Deprecated>` and boxes it.
+    pub fn deprecated(mut self, reason: impl Into<Option<Deprecated>>) -> Self {
+        self.v.deprecated = reason.into().map(Box::new);
         self
     }
 

@@ -966,7 +966,7 @@ fn boolean_schemas_preserve_named_and_field_metadata() {
         let mut ndt = NamedDataType::new("ImpossibleField");
         let mut field = Field::new(Enum::default().into());
         field.docs = "Impossible field.".into();
-        field.deprecated = Some(Deprecated::with_note("Remove this field".into()));
+        field.deprecated = Some(Box::new(Deprecated::with_note("Remove this field".into())));
         ndt.ty = Some(Struct::named().field("value", field).build());
         types.declare(ndt)
     };

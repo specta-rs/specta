@@ -1,16 +1,20 @@
 //! Times TypeScript export of a generated graph through both serde formats.
 //!
 //! Run with `cargo run --release -p specta-tests --example serde_export_bench`.
-//! Each line prints the median of the runs and a hash of the output, so two
-//! builds can be compared for speed and byte-identical output. The hash is
+//! Each line prints the median of the runs, what one export allocates (count,
+//! bytes and peak live heap above what was live before it) and a hash of the
+//! output, so two builds can be compared for speed, memory and byte-identical
+//! output. The hash is
 //! only stable across builds made with the same Rust toolchain. The graph is
 //! exported twice: once with fields whose shape differs between directions,
 //! which makes `PhasesFormat` split most declarations, and once with only
 //! renames, which it can share between directions.
 
 use std::{
+    alloc::{GlobalAlloc, Layout, System},
     borrow::Cow,
     hash::{DefaultHasher, Hash, Hasher},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -27,6 +31,71 @@ const STRUCTS: usize = 2_000;
 const ENUMS: usize = 200;
 const GENERICS: usize = 20;
 const RUNS: usize = 8;
+
+/// Counts allocations, allocated bytes and the live heap's high-water mark.
+struct Counting;
+
+static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static BYTES: AtomicUsize = AtomicUsize::new(0);
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+fn grow_live(by: usize) {
+    let live = LIVE.fetch_add(by, Ordering::Relaxed) + by;
+    PEAK.fetch_max(live, Ordering::Relaxed);
+}
+
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        grow_live(layout.size());
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        BYTES.fetch_add(new_size, Ordering::Relaxed);
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        grow_live(new_size);
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Counting = Counting;
+
+/// What one export allocated.
+struct Memory {
+    allocations: usize,
+    bytes: usize,
+    peak: usize,
+}
+
+fn measure_memory(format: &dyn Format, types: &Types) -> Memory {
+    let (allocations, bytes) = (
+        ALLOCATIONS.load(Ordering::Relaxed),
+        BYTES.load(Ordering::Relaxed),
+    );
+    let live = LIVE.load(Ordering::Relaxed);
+    PEAK.store(live, Ordering::Relaxed);
+    drop(
+        Typescript::default()
+            .export(types, format)
+            .expect("the generated graph exports"),
+    );
+    Memory {
+        allocations: ALLOCATIONS.load(Ordering::Relaxed) - allocations,
+        bytes: BYTES.load(Ordering::Relaxed) - bytes,
+        peak: PEAK.load(Ordering::Relaxed) - live,
+    }
+}
 
 /// A small deterministic generator, so every build sees the same graph.
 struct Rng(u64);
@@ -196,7 +265,11 @@ fn main() {
             ("specta_serde::PhasesFormat", &specta_serde::PhasesFormat),
         ] {
             let (median, hash) = time(format, &types);
-            println!("{graph_name}, {name}: {median:?} (output {hash:016x})");
+            let memory = measure_memory(format, &types);
+            println!(
+                "{graph_name}, {name}: {median:?}, {} allocs, {} bytes, {} peak (output {hash:016x})",
+                memory.allocations, memory.bytes, memory.peak
+            );
         }
     }
 }

@@ -934,7 +934,7 @@ fn render_enum_class(
         let shape_variant = &shape.variants[index];
         let indent = kotlin.indentation(1);
         render_kdoc(out, &indent, &variant.1.docs);
-        render_deprecated(out, &indent, variant.1.deprecated.as_ref());
+        render_deprecated(out, &indent, variant.1.deprecated.as_deref());
         let converted_identifier =
             identifier(converted, &format!("{path}.{}", shape_variant.name))?;
         if kotlinx && semantic_identifier(&converted_identifier) != shape_variant.wire {
@@ -996,7 +996,7 @@ fn render_variant(
 ) -> Result<(), Error> {
     let indent = kotlin.indentation(1);
     render_kdoc(out, &indent, &variant.docs);
-    render_deprecated(out, &indent, variant.deprecated.as_ref());
+    render_deprecated(out, &indent, variant.deprecated.as_deref());
     annotation(out, &indent, kotlin, "Serializable", None);
     let serial_name = match repr {
         EnumRepr::Tagged { .. } => shape.wire.as_ref(),
@@ -1759,7 +1759,7 @@ fn render_property(
         .transpose()?
         .is_some_and(|nullability| nullability == Nullability::Nullable);
     render_kdoc(out, &indent, &field.docs);
-    render_deprecated(out, &indent, field.deprecated.as_ref());
+    render_deprecated(out, &indent, field.deprecated.as_deref());
     let converted = safe_member_name(
         &convert_name(kotlin.naming, original_name, NameKind::Property),
         "field",

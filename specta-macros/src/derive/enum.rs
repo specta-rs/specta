@@ -149,7 +149,7 @@ pub(crate) fn parse_enum(
         });
         let field_deprecated = attrs.common.deprecated.as_ref().map(|deprecated| {
             let tokens = deprecated_as_tokens(&names.dt, deprecated);
-            quote!(#binding.deprecated = #tokens;)
+            quote!(#binding.deprecated = (#tokens).map(::std::boxed::Box::new);)
         });
 
         let type_overridden_attribute = attrs

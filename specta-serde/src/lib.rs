@@ -212,7 +212,12 @@ impl specta::Format for Format {
             return Err(Box::new(err));
         }
 
+        specialise_optional_flattened_references(&mut out);
         Ok(Cow::Owned(out))
+    }
+
+    fn map_types_formats_declarations(&self) -> bool {
+        true
     }
 
     /// A container or a plain reference is returned as it is: this formatter
@@ -530,28 +535,18 @@ impl specta::Format for PhasesFormat {
                 })
                 .collect::<Vec<_>>();
 
-            let mut serialize_variant = Variant::unnamed().build();
-            if let Fields::Unnamed(fields) = &mut serialize_variant.fields {
-                fields
-                    .fields
-                    .push(Field::new(serialize.reference(generic_args.clone()).into()));
-            }
-
-            let mut deserialize_variant = Variant::unnamed().build();
-            if let Fields::Unnamed(fields) = &mut deserialize_variant.fields {
-                fields
-                    .fields
-                    .push(Field::new(deserialize.reference(generic_args).into()));
-            }
+            let serialize_variant = unnamed_variant(vec![Field::new(
+                serialize.reference(generic_args.clone()).into(),
+            )]);
+            let deserialize_variant =
+                unnamed_variant(vec![Field::new(deserialize.reference(generic_args).into())]);
 
             let mut wrapper = Enum::default();
             wrapper.attributes.insert("specta:phase_wrapper", true);
-            wrapper
-                .variants
-                .push((Cow::Borrowed("Serialize"), serialize_variant));
-            wrapper
-                .variants
-                .push((Cow::Borrowed("Deserialize"), deserialize_variant));
+            wrapper.variants = vec![
+                (Cow::Borrowed("Serialize"), serialize_variant),
+                (Cow::Borrowed("Deserialize"), deserialize_variant),
+            ];
 
             ndt.ty = Some(DataType::Enum(wrapper));
             if let Some(rename) = wrapper_rename {
@@ -559,7 +554,12 @@ impl specta::Format for PhasesFormat {
             }
         }
 
+        specialise_optional_flattened_references(&mut out);
         Ok(Cow::Owned(out))
+    }
+
+    fn map_types_formats_declarations(&self) -> bool {
+        true
     }
 
     /// A container or a plain reference is returned as it is: this formatter
@@ -1333,7 +1333,7 @@ fn rewrite_datatype_for_phase_inner(
                 };
 
                 if let Some(lowered) = lowered {
-                    variant.fields = Variant::unnamed().field(Field::new(lowered)).build().fields;
+                    variant.fields = unnamed_variant(vec![Field::new(lowered)]).fields;
                 }
             }
 
@@ -2249,12 +2249,7 @@ fn optional_flatten_union(branches: Vec<DataType>) -> DataType {
     let mut union = Enum::default();
     union.variants = branches
         .into_iter()
-        .map(|branch| {
-            (
-                Cow::Borrowed(""),
-                Variant::unnamed().field(Field::new(branch)).build(),
-            )
-        })
+        .map(|branch| (Cow::Borrowed(""), unnamed_variant(vec![Field::new(branch)])))
         .collect();
     // This synthetic present/absent union is already in its final exported
     // shape; see `specta_serde:enum_repr_rewritten`. Without this, a later rewrite
@@ -2319,6 +2314,167 @@ fn specialise_optional_flattened_reference(
         *ty = specialised;
     }
     changed
+}
+
+/// Applies [`specialise_optional_flattened_reference`] throughout every
+/// declaration body and generic default of a graph `map_types` produced.
+///
+/// `map_type` specialises the reference it is given, which is how a node
+/// inside a declaration used to get it: [`Types::format`] offered each one
+/// to `map_type`. The formats now finish declarations in `map_types` and
+/// opt out of that walk, so this does the same at every reference, reading
+/// the bodies from the unchanged graph just as the walk did. Only a reference
+/// with a nullable generic argument can be specialised, so a graph without one
+/// is scanned and never cloned.
+fn specialise_optional_flattened_references(types: &mut Types) {
+    let mut changes = Vec::new();
+    for (reference, ndt) in types.iter_references() {
+        let mut defaults = Vec::new();
+        for (index, generic) in ndt.generics.iter().enumerate() {
+            if let Some(default) = generic.default.as_ref()
+                && has_nullable_generic_argument(default)
+            {
+                let mut default = default.clone();
+                if specialise_nested_optional_flattened_references(&mut default, types) {
+                    defaults.push((index, default));
+                }
+            }
+        }
+
+        let body = ndt
+            .ty
+            .as_ref()
+            .filter(|ty| has_nullable_generic_argument(ty))
+            .and_then(|ty| {
+                let mut ty = ty.clone();
+                specialise_nested_optional_flattened_references(&mut ty, types).then_some(ty)
+            });
+
+        if body.is_some() || !defaults.is_empty() {
+            changes.push((reference, body, defaults));
+        }
+    }
+
+    for (reference, body, defaults) in changes {
+        let Some(ndt) = types.get_mut(&reference) else {
+            continue;
+        };
+        for (index, default) in defaults {
+            if let Some(generic) = ndt.generics.to_mut().get_mut(index) {
+                generic.default = Some(default);
+            }
+        }
+        if let Some(body) = body {
+            ndt.ty = Some(body);
+        }
+    }
+}
+
+/// Specialises `ty` if it is a candidate reference, and otherwise its children,
+/// in the order [`Types::format`] visits them: a node that changed owns its
+/// subtree, so nothing below it is visited again.
+fn specialise_nested_optional_flattened_references(ty: &mut DataType, types: &Types) -> bool {
+    if specialise_optional_flattened_reference(ty, types, &mut HashSet::new()) {
+        return true;
+    }
+
+    let mut changed = false;
+    let mut walk = |ty: &mut DataType| {
+        changed |= specialise_nested_optional_flattened_references(ty, types);
+    };
+    match ty {
+        DataType::Primitive(_)
+        | DataType::Generic(_)
+        | DataType::Reference(Reference::Opaque(_)) => {}
+        DataType::List(list) => walk(&mut list.ty),
+        DataType::Map(map) => {
+            walk(map.key_ty_mut());
+            walk(map.value_ty_mut());
+        }
+        DataType::Nullable(inner) => walk(inner),
+        DataType::Tuple(tuple) => tuple.elements.iter_mut().for_each(walk),
+        DataType::Intersection(parts) => parts.iter_mut().for_each(walk),
+        DataType::Struct(strct) => field_types_mut(&mut strct.fields).for_each(walk),
+        DataType::Enum(enm) => enm
+            .variants
+            .iter_mut()
+            .flat_map(|(_, variant)| field_types_mut(&mut variant.fields))
+            .for_each(walk),
+        DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
+            NamedReferenceType::Inline { dt, .. } => walk(dt),
+            NamedReferenceType::Reference { generics, .. } => {
+                generics.iter_mut().for_each(|(_, ty)| walk(ty));
+            }
+            NamedReferenceType::Recursive(_) => {}
+        },
+    }
+    changed
+}
+
+/// The types of the fields in `fields` that are not skipped.
+fn field_types_mut(fields: &mut Fields) -> Box<dyn Iterator<Item = &mut DataType> + '_> {
+    match fields {
+        Fields::Unit => Box::new(std::iter::empty()),
+        Fields::Unnamed(unnamed) => Box::new(
+            unnamed
+                .fields
+                .iter_mut()
+                .filter_map(|field| field.ty.as_mut()),
+        ),
+        Fields::Named(named) => Box::new(
+            named
+                .fields
+                .iter_mut()
+                .filter_map(|(_, field)| field.ty.as_mut()),
+        ),
+    }
+}
+
+/// Whether `ty` holds a named reference with a nullable generic argument, the
+/// only shape [`specialise_optional_flattened_reference`] rewrites.
+fn has_nullable_generic_argument(ty: &DataType) -> bool {
+    let fields_have = |fields: &Fields| match fields {
+        Fields::Unit => false,
+        Fields::Unnamed(unnamed) => unnamed
+            .fields
+            .iter()
+            .filter_map(|field| field.ty.as_ref())
+            .any(has_nullable_generic_argument),
+        Fields::Named(named) => named
+            .fields
+            .iter()
+            .filter_map(|(_, field)| field.ty.as_ref())
+            .any(has_nullable_generic_argument),
+    };
+
+    match ty {
+        DataType::Primitive(_)
+        | DataType::Generic(_)
+        | DataType::Reference(Reference::Opaque(_)) => false,
+        DataType::List(list) => has_nullable_generic_argument(&list.ty),
+        DataType::Map(map) => {
+            has_nullable_generic_argument(map.key_ty())
+                || has_nullable_generic_argument(map.value_ty())
+        }
+        DataType::Nullable(inner) => has_nullable_generic_argument(inner),
+        DataType::Tuple(tuple) => tuple.elements.iter().any(has_nullable_generic_argument),
+        DataType::Intersection(parts) => parts.iter().any(has_nullable_generic_argument),
+        DataType::Struct(strct) => fields_have(&strct.fields),
+        DataType::Enum(enm) => enm
+            .variants
+            .iter()
+            .any(|(_, variant)| fields_have(&variant.fields)),
+        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+            NamedReferenceType::Inline { dt, .. } => has_nullable_generic_argument(dt),
+            NamedReferenceType::Reference { generics, .. } => {
+                generics.iter().any(|(_, argument)| {
+                    matches!(argument, DataType::Nullable(_))
+                        || has_nullable_generic_argument(argument)
+                })
+            }
+            NamedReferenceType::Recursive(_) => false,
+        },
+    }
 }
 
 /// Moves a `Nullable` that a generic substitution dropped into a flattened
@@ -2498,10 +2654,7 @@ fn push_optional_flatten_branch(branches: &mut Vec<(Cow<'static, str>, Variant)>
         .iter()
         .any(|(_, variant)| variant_union_payload(variant).is_some_and(|existing| *existing == ty));
     if !duplicate {
-        branches.push((
-            Cow::Borrowed(""),
-            Variant::unnamed().field(Field::new(ty)).build(),
-        ));
+        branches.push((Cow::Borrowed(""), unnamed_variant(vec![Field::new(ty)])));
     }
 }
 
@@ -3999,11 +4152,7 @@ pub(crate) fn enum_variant_field_rename_rule(
 }
 
 fn identifier_union_variant(ty: DataType) -> Variant {
-    let mut variant = Variant::unnamed().build();
-    if let Fields::Unnamed(fields) = &mut variant.fields {
-        fields.fields.push(Field::new(ty));
-    }
-    variant
+    unnamed_variant(vec![Field::new(ty)])
 }
 
 fn transform_untagged_variant(variant: &Variant) -> Result<Variant, Error> {
@@ -4352,14 +4501,16 @@ fn transform_adjacent_variant(
     deny_unknown_fields: bool,
     mode: PhaseRewrite,
 ) -> Result<Variant, Error> {
-    let mut fields: Vec<(Cow<'static, str>, Field)> = vec![(
+    // The tag and, for every variant with a payload, the content.
+    let mut fields: Vec<(Cow<'static, str>, Field)> = Vec::with_capacity(2);
+    fields.push((
         Cow::Owned(tag.to_string()),
         Field::new(if widen_tag {
             DataType::Primitive(Primitive::str)
         } else {
             string_literal_datatype(serialized_name.clone())
         }),
-    )];
+    ));
 
     // Every non-unit variant kind carries a `content` key, even when the
     // payload itself is empty: `Foo {}` -> `content: {}`, `Foo()` -> `content:
@@ -4906,12 +5057,10 @@ fn widen_map_value_for_tag(value: DataType, tag_ty: DataType) -> DataType {
     }
 
     let mut union = Enum::default();
-    for ty in [value, tag_ty] {
-        union.variants.push((
-            Cow::Borrowed(""),
-            Variant::unnamed().field(Field::new(ty)).build(),
-        ));
-    }
+    union.variants = [value, tag_ty]
+        .into_iter()
+        .map(|ty| (Cow::Borrowed(""), unnamed_variant(vec![Field::new(ty)])))
+        .collect();
     // This synthetic union is already in its final exported shape; see
     // `specta_serde:enum_repr_rewritten`.
     union
@@ -4923,20 +5072,54 @@ fn widen_map_value_for_tag(value: DataType, tag_ty: DataType) -> DataType {
     DataType::Enum(union)
 }
 
+/// A struct with exactly `fields`.
+///
+/// Building through `Struct::named` pushes one field at a time, and a vector
+/// grown that way reserves room for at least four fields. The lowering builds
+/// many one- and two-field structs, so taking the vector as it is avoids paying
+/// for that slack on each.
 fn named_fields_datatype(fields: Vec<(Cow<'static, str>, Field)>) -> DataType {
-    let mut builder = Struct::named();
-    for (name, field) in fields {
-        builder = builder.field(name, field);
+    let mut dt = Struct::named().build();
+    if let DataType::Struct(strct) = &mut dt
+        && let Fields::Named(named) = &mut strct.fields
+    {
+        named.fields = fields;
     }
+    dt
+}
 
-    builder.build()
+/// A tuple struct with exactly `fields`; see [`named_fields_datatype`].
+fn unnamed_fields_datatype(fields: Vec<Field>) -> DataType {
+    let mut dt = Struct::unnamed().build();
+    if let DataType::Struct(strct) = &mut dt
+        && let Fields::Unnamed(unnamed) = &mut strct.fields
+    {
+        unnamed.fields = fields;
+    }
+    dt
+}
+
+/// A struct variant with exactly `fields`; see [`named_fields_datatype`].
+fn named_variant(fields: Vec<(Cow<'static, str>, Field)>) -> Variant {
+    let mut variant = Variant::named().build();
+    if let Fields::Named(named) = &mut variant.fields {
+        named.fields = fields;
+    }
+    variant
+}
+
+/// A tuple variant with exactly `fields`; see [`named_fields_datatype`].
+fn unnamed_variant(fields: Vec<Field>) -> Variant {
+    let mut variant = Variant::unnamed().build();
+    if let Fields::Unnamed(unnamed) = &mut variant.fields {
+        unnamed.fields = fields;
+    }
+    variant
 }
 
 fn string_literal_datatype(value: String) -> DataType {
     let mut value_enum = Enum::default();
-    value_enum
-        .variants
-        .push((Cow::Owned(value), Variant::unit()));
+    value_enum.variants = vec![(Cow::Owned(value), Variant::unit())];
     // This synthetic single-variant literal (e.g. a tag field's type) is
     // already in its final exported shape; see `specta_serde:enum_repr_rewritten`.
     value_enum
@@ -5080,13 +5263,7 @@ fn empty_array_datatype() -> DataType {
 fn variant_payload_field(variant: &Variant) -> Option<Field> {
     match &variant.fields {
         Fields::Unit => Some(Field::new(DataType::Tuple(Tuple::new(vec![])))),
-        Fields::Named(named) => {
-            let mut out = Struct::named();
-            for (name, field) in named.fields.iter().cloned() {
-                out.field_mut(name, field);
-            }
-            Some(Field::new(out.build()))
-        }
+        Fields::Named(named) => Some(Field::new(named_fields_datatype(named.fields.clone()))),
         Fields::Unnamed(unnamed) => {
             let original_unnamed_len = unnamed.fields.len();
 
@@ -5110,11 +5287,7 @@ fn variant_payload_field(variant: &Variant) -> Option<Field> {
                 // renders as a sequence (`[number?]`) rather than
                 // collapsing to a bare newtype.
                 _ if non_skipped.iter().any(|field| field.optional) => {
-                    let mut out = Struct::unnamed();
-                    for field in &unnamed.fields {
-                        out.field_mut(field.clone());
-                    }
-                    let mut built = out.build();
+                    let mut built = unnamed_fields_datatype(unnamed.fields.clone());
                     if let DataType::Struct(strct) = &mut built {
                         strct
                             .attributes
@@ -5137,12 +5310,7 @@ fn clone_variant_with_named_fields(
     original: &Variant,
     fields: Vec<(Cow<'static, str>, Field)>,
 ) -> Variant {
-    let mut builder = Variant::named();
-    for (name, field) in fields {
-        builder = builder.field(name, field);
-    }
-
-    let mut transformed = builder.build();
+    let mut transformed = named_variant(fields);
     transformed.skip = original.skip;
     transformed.docs = original.docs.clone();
     transformed.deprecated = original.deprecated.clone();
@@ -5151,12 +5319,7 @@ fn clone_variant_with_named_fields(
 }
 
 fn clone_variant_with_unnamed_fields(original: &Variant, fields: Vec<Field>) -> Variant {
-    let mut builder = Variant::unnamed();
-    for field in fields {
-        builder = builder.field(field);
-    }
-
-    let mut transformed = builder.build();
+    let mut transformed = unnamed_variant(fields);
     transformed.skip = original.skip;
     transformed.docs = original.docs.clone();
     transformed.deprecated = original.deprecated.clone();

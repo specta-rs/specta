@@ -931,7 +931,7 @@ fn render_property(
     path: &str,
 ) -> Result<(), Error> {
     xml_docs(out, indent, &field.docs);
-    obsolete(out, indent, field.deprecated.as_ref());
+    obsolete(out, indent, field.deprecated.as_deref());
     out.push_str(indent);
     out.push_str("[global::System.Text.Json.Serialization.JsonPropertyName(\"");
     out.push_str(&escape_csharp_string(wire_name));
@@ -1017,7 +1017,7 @@ fn render_simple_enum(
     let mut mappings = Vec::new();
     for (wire_name, variant) in enm.variants.iter().filter(|(_, variant)| !variant.skip) {
         xml_docs(out, &indent, &variant.docs);
-        obsolete(out, &indent, variant.deprecated.as_ref());
+        obsolete(out, &indent, variant.deprecated.as_deref());
         let member = unique_identifier(property_name(wire_name), &mut used);
         out.push_str(&indent);
         out.push_str(&member);
@@ -1173,7 +1173,7 @@ fn render_variant(
     path: &str,
 ) -> Result<(), Error> {
     xml_docs(out, indent, &variant.docs);
-    obsolete(out, indent, variant.deprecated.as_ref());
+    obsolete(out, indent, variant.deprecated.as_deref());
     out.push_str(indent);
     out.push_str("public sealed record ");
     out.push_str(variant_name);

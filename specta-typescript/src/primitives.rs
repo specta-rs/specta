@@ -628,6 +628,7 @@ fn append_jsdoc_properties(
     dt: &DataType,
     indent: &str,
 ) -> Result<(), Error> {
+    let datatype_prefix = format!("{indent}\t*\t");
     match dt {
         DataType::Struct(strct) => match &strct.fields {
             Fields::Unit => {}
@@ -638,7 +639,6 @@ fn append_jsdoc_properties(
                     };
 
                     let mut ty_str = String::new();
-                    let datatype_prefix = format!("{indent}\t*\t");
                     datatype(
                         &mut ty_str,
                         exporter,
@@ -657,7 +657,7 @@ fn append_jsdoc_properties(
                         &idx.to_string(),
                         field.optional,
                         &field.docs,
-                        field.deprecated.as_ref(),
+                        field.deprecated.as_deref(),
                         indent,
                     );
                 }
@@ -669,7 +669,6 @@ fn append_jsdoc_properties(
                     };
 
                     let mut ty_str = String::new();
-                    let datatype_prefix = format!("{indent}\t*\t");
                     datatype(
                         &mut ty_str,
                         exporter,
@@ -688,7 +687,7 @@ fn append_jsdoc_properties(
                         name,
                         field.optional,
                         &field.docs,
-                        field.deprecated.as_ref(),
+                        field.deprecated.as_deref(),
                         indent,
                     );
                 }
@@ -696,10 +695,17 @@ fn append_jsdoc_properties(
         },
         DataType::Enum(enm) => {
             for (variant_name, variant) in enm.variants.iter().filter(|(_, v)| !v.skip) {
-                let mut one_variant_enum = enm.clone();
-                one_variant_enum
+                // Copy only the variants rendered here. Cloning the whole enum
+                // and then dropping the rest copies every variant once per
+                // variant.
+                let mut one_variant_enum = Enum::default();
+                one_variant_enum.attributes = enm.attributes.clone();
+                one_variant_enum.variants = enm
                     .variants
-                    .retain(|(name, _)| name == variant_name);
+                    .iter()
+                    .filter(|(name, _)| name == variant_name)
+                    .cloned()
+                    .collect();
 
                 let mut variant_ty = String::new();
                 enum_dt(
@@ -718,7 +724,7 @@ fn append_jsdoc_properties(
                     variant_name,
                     false,
                     &variant.docs,
-                    variant.deprecated.as_ref(),
+                    variant.deprecated.as_deref(),
                     indent,
                 );
             }
@@ -1004,7 +1010,6 @@ fn datatype_with_inline_attr(
     shallow_inline: bool,
 ) -> Result<(), Error> {
     if shallow_inline {
-        let inline_path = path_string(location);
         return shallow_inline_datatype(
             s,
             exporter,
@@ -1016,7 +1021,9 @@ fn datatype_with_inline_attr(
             prefix,
             generics,
         )
-        .map_err(|err| err.with_inline_trace(inline_named_datatype(types, dt), inline_path));
+        .map_err(|err| {
+            err.with_inline_trace(inline_named_datatype(types, dt), path_string(location))
+        });
     }
 
     datatype(
@@ -1314,9 +1321,9 @@ fn render_datatype(
                     generics: reference_generics,
                     ..ctx
                 };
-                let inline_path = path_string(location);
-                render_datatype(s, child_ctx, ty, location, mode)
-                    .map_err(|err| err.with_inline_trace(ctx.types.get(r), inline_path))?;
+                render_datatype(s, child_ctx, ty, location, mode).map_err(|err| {
+                    err.with_inline_trace(ctx.types.get(r), path_string(location))
+                })?;
             }
             Reference::Opaque(_) => reference_dt(
                 s,
@@ -1735,7 +1742,6 @@ fn inline_datatype(
                 && let Ok(ty) = named_reference_ty(types, r, location)
             {
                 let reference_generics = named_reference_generics(r)?;
-                let inline_path = path_string(location);
                 inline_datatype(
                     s,
                     exporter,
@@ -1748,7 +1754,7 @@ fn inline_datatype(
                     depth + 1,
                     reference_generics,
                 )
-                .map_err(|err| err.with_inline_trace(types.get(r), inline_path))?;
+                .map_err(|err| err.with_inline_trace(types.get(r), path_string(location)))?;
             } else {
                 reference_dt(s, exporter, format, types, r, location, prefix, generics)?;
             }
@@ -2059,7 +2065,7 @@ fn unnamed_fields_datatype(
             )?;
             s.push_str(&inner_comments(
                 exporter,
-                field.deprecated.as_ref(),
+                field.deprecated.as_deref(),
                 &field.docs,
                 v,
                 true,
@@ -2097,7 +2103,7 @@ fn unnamed_fields_datatype(
                 }
                 s.push_str(&inner_comments(
                     exporter,
-                    field.deprecated.as_ref(),
+                    field.deprecated.as_deref(),
                     &field.docs,
                     v,
                     true,
@@ -2210,7 +2216,7 @@ fn struct_dt(
                 push_comments(
                     s,
                     exporter,
-                    field.deprecated.as_ref(),
+                    field.deprecated.as_deref(),
                     &field.docs,
                     false,
                     &field_prefix,
@@ -2540,7 +2546,7 @@ fn enum_variant_datatype(
 
                 regular_fields.push(inner_comments(
                     exporter,
-                    field.deprecated.as_ref(),
+                    field.deprecated.as_deref(),
                     &field.docs,
                     other,
                     true,
@@ -3657,7 +3663,7 @@ fn enum_dt(
         .map(|((_, variant), rendered)| {
             inner_comments(
                 exporter,
-                variant.deprecated.as_ref(),
+                variant.deprecated.as_deref(),
                 &variant.docs,
                 rendered.value,
                 true,
@@ -3791,13 +3797,10 @@ fn reference_dt(
             NamedReferenceType::Reference { .. } => {
                 reference_named_dt(s, exporter, types, r, location, generics)
             }
-            NamedReferenceType::Inline { dt, .. } => {
-                let inline_path = path_string(location);
-                inline_datatype(
-                    s, exporter, format, types, dt, location, None, prefix, 0, generics,
-                )
-                .map_err(|err| err.with_inline_trace(types.get(r), inline_path))
-            }
+            NamedReferenceType::Inline { dt, .. } => inline_datatype(
+                s, exporter, format, types, dt, location, None, prefix, 0, generics,
+            )
+            .map_err(|err| err.with_inline_trace(types.get(r), path_string(location))),
             NamedReferenceType::Recursive(cycle) => Err(Error::infinite_recursive_inline_type(
                 path_string(location),
                 format!("{r:?}"),

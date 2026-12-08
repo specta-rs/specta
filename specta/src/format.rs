@@ -69,6 +69,20 @@ pub trait Format {
         types: &'a Types,
         dt: &'a DataType,
     ) -> std::result::Result<Cow<'a, DataType>, FormatError>;
+
+    /// Whether [`map_types`](Format::map_types) returns every declaration body
+    /// and generic default already in its final shape.
+    ///
+    /// By default [`Types::format`] offers every node of every declaration to
+    /// [`map_type`](Format::map_type) after `map_types` has run, so a format
+    /// that only implements `map_type` still reaches nested datatypes. A format
+    /// whose `map_types` already rewrites the whole graph would only repeat that
+    /// work, so it can return `true` to skip the walk. Roots are still formatted
+    /// with `map_type`, and exporters still call it for datatypes that are not
+    /// part of the graph.
+    fn map_types_formats_declarations(&self) -> bool {
+        false
+    }
 }
 
 impl<T: Format + ?Sized> Format for &T {
@@ -86,6 +100,10 @@ impl<T: Format + ?Sized> Format for &T {
     ) -> std::result::Result<Cow<'a, DataType>, FormatError> {
         (**self).map_type(types, dt)
     }
+
+    fn map_types_formats_declarations(&self) -> bool {
+        (**self).map_types_formats_declarations()
+    }
 }
 
 impl<T: Format + ?Sized> Format for Box<T> {
@@ -102,6 +120,10 @@ impl<T: Format + ?Sized> Format for Box<T> {
         dt: &'a DataType,
     ) -> std::result::Result<Cow<'a, DataType>, FormatError> {
         (**self).map_type(types, dt)
+    }
+
+    fn map_types_formats_declarations(&self) -> bool {
+        (**self).map_types_formats_declarations()
     }
 }
 

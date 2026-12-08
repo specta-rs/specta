@@ -822,7 +822,7 @@ impl<'a> Renderer<'a> {
                                 &mut schema,
                                 None,
                                 &field.docs,
-                                field.deprecated.as_ref(),
+                                field.deprecated.as_deref(),
                             );
                             schema
                         }
@@ -832,7 +832,7 @@ impl<'a> Renderer<'a> {
                         &mut schema,
                         None,
                         &variant.docs,
-                        variant.deprecated.as_ref(),
+                        variant.deprecated.as_deref(),
                     );
                     schemas.push(schema);
                 }
@@ -925,7 +925,12 @@ impl<'a> Renderer<'a> {
 
                     let field_path = format!("{path}.{name}");
                     let mut schema = self.render_datatype(ty, generics, &field_path, depth + 1)?;
-                    self.apply_metadata(&mut schema, None, &field.docs, field.deprecated.as_ref());
+                    self.apply_metadata(
+                        &mut schema,
+                        None,
+                        &field.docs,
+                        field.deprecated.as_deref(),
+                    );
                     // A repeated field name overwrites its property, so its
                     // `required` entry must not repeat either: `required`
                     // demands unique items in every JSON Schema dialect.
@@ -973,7 +978,7 @@ impl<'a> Renderer<'a> {
             .map(|(idx, (field, ty))| -> Result<_, Error> {
                 let mut schema =
                     self.render_datatype(ty, generics, &format!("{path}.{idx}"), depth + 1)?;
-                self.apply_metadata(&mut schema, None, &field.docs, field.deprecated.as_ref());
+                self.apply_metadata(&mut schema, None, &field.docs, field.deprecated.as_deref());
                 Ok(schema)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1180,7 +1185,7 @@ impl<'a> Renderer<'a> {
             &mut schema,
             None,
             &variant.docs,
-            variant.deprecated.as_ref(),
+            variant.deprecated.as_deref(),
         );
         Ok(schema)
     }
