@@ -643,11 +643,26 @@ impl Types {
         build_attributes: Option<BuildAttributes>,
         build_ty: fn(&mut Types) -> DataType,
     ) -> DataType {
+        let (id, version) = NamedId::declaration(marker, label, key);
+
+        // A type with no generic parameters and no inline request produces the
+        // same empty reference every time. Once its declaration is complete,
+        // skip the per-call scaffolding: there is no metadata to build, no
+        // substitution scope to hide, and no body to resolve.
+        if !self.should_inline && self.is_completed(&id, version) {
+            return Reference::Named(NamedReference {
+                id,
+                inner: NamedReferenceType::Reference {
+                    generics: Vec::new(),
+                },
+            })
+            .into();
+        }
+
         let generic_substitution_base = self.generic_substitution_cursor();
         let location = Location::caller().to_owned();
 
         self.with_generic_substitution(&[], |types| {
-            let (id, version) = NamedId::declaration(marker, label, key);
             NamedDataType::init(
                 id,
                 version,
@@ -792,6 +807,18 @@ impl Types {
         )
     }
 
+    /// Whether `id` already has a completed definition at `version` or newer.
+    ///
+    /// A completed definition cannot be replaced by a build at an equal or lower
+    /// version, so a repeated resolution can reuse it. An in-progress
+    /// placeholder deliberately reports `false`: it is the recursion case,
+    /// which still has to hand out a reference from inside the build.
+    fn is_completed(&self, id: &NamedId, version: u32) -> bool {
+        self.types
+            .get(id)
+            .is_some_and(|slot| slot.is_done() && slot.version() >= version)
+    }
+
     /// The shared body of the two instantiation entry points.
     #[allow(clippy::too_many_arguments)]
     fn instantiate_params(
@@ -833,6 +860,29 @@ impl Types {
                 }
                 InstantiationParam::Skipped => self.skip_param_slot(),
             }
+        }
+
+        // A named (not inline, not passthrough) declaration that is already
+        // complete always resolves to the same use-site reference, so skip
+        // building the metadata scaffolding. An inline request in the caller's
+        // context still has to expand the body, so it keeps the full path.
+        if !inline && !passthrough && !self.should_inline && self.is_completed(&id, version) {
+            // `NamedDataType::init` rewinds the substitution scope to the base
+            // before checking the slot and `init_instantiation` restores it to
+            // the position the parameters left. A build that does not run still
+            // performs both rewinds, clearing the consumed flags in that range,
+            // so do the same here.
+            let generic_substitution_after = self.generic_substitution_cursor();
+            self.set_generic_substitution_cursor(generic_substitution_base);
+            self.set_generic_substitution_cursor(generic_substitution_after);
+
+            return Reference::Named(NamedReference {
+                id,
+                inner: NamedReferenceType::Reference {
+                    generics: instantiation_generics,
+                },
+            })
+            .into();
         }
 
         let instantiation = Instantiation {
