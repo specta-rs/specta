@@ -777,3 +777,124 @@ fn jsonschema_renders_a_long_reference_chain_without_overflowing() {
         "integer"
     );
 }
+
+/// A reference to a declaration no collection holds: rendering it reports a
+/// dangling reference at the use site.
+fn dangling_reference() -> specta::datatype::NamedReference {
+    use specta::datatype::NamedDataType;
+
+    let mut scratch = Types::default();
+    scratch.declare(NamedDataType::new("Missing"))
+}
+
+/// `A { a: Zdeep }`, optionally with a second invalid sibling `B`, and a
+/// `Zdeep` whose field dangles.
+fn dangling_graph(extra_invalid_sibling: bool) -> Types {
+    use specta::datatype::{Field, NamedDataType, Struct};
+
+    let missing = dangling_reference();
+    let mut types = Types::default();
+    let zdeep = types.declare(NamedDataType::new("Zdeep"));
+    let a = types.declare(NamedDataType::new("A"));
+    types.get_mut(&a).expect("A").ty = Some(
+        Struct::named()
+            .field("a", Field::new(zdeep.reference(vec![]).into()))
+            .build(),
+    );
+    if extra_invalid_sibling {
+        let b = types.declare(NamedDataType::new("B"));
+        types.get_mut(&b).expect("B").ty = Some(
+            Struct::named()
+                .field("bad", Field::new(missing.reference(vec![]).into()))
+                .build(),
+        );
+    }
+    types.get_mut(&zdeep).expect("Zdeep").ty = Some(
+        Struct::named()
+            .field("bad", Field::new(missing.reference(vec![]).into()))
+            .build(),
+    );
+    types
+}
+
+fn first_export_error(types: &Types, version: SchemaVersion) -> String {
+    JsonSchema::default()
+        .schema_version(version)
+        .export_value(types, NoSerdeAttrs)
+        .expect_err("the dangling reference must be reported")
+        .to_string()
+}
+
+fn assert_first_error(types: &Types, expected_path: &str, label: &str) {
+    for version in [SchemaVersion::Draft7, SchemaVersion::Draft202012] {
+        let path = format!("{}.{}", version.definitions_key(), expected_path);
+        let error = first_export_error(types, version);
+        assert!(
+            error.starts_with(&format!("dangling named reference at {path}:")),
+            "{label} ({}): expected {path}, got: {error}",
+            version.uri()
+        );
+    }
+}
+
+/// A definition reached before a sibling's failing node reports first, at the
+/// path of the *first* reference that reached it.
+#[test]
+fn a_definition_reached_first_reports_at_its_first_use_site() {
+    assert_first_error(&dangling_graph(true), "A.a.bad", "with an invalid sibling");
+}
+
+/// Even with a single failure the path is the reference site, not the
+/// declaration's own name.
+#[test]
+fn a_single_error_reports_at_the_referencing_use_site() {
+    assert_first_error(&dangling_graph(false), "A.a.bad", "single error");
+}
+
+/// The first body that reaches a growing generic instantiation is reported.
+/// `A` reaches it through `X`; `B` also reaches it directly. Rendering `B`
+/// before `X` would report `$defs.B.g.next.next` instead.
+#[test]
+fn an_expanding_recursive_generic_reports_the_first_discovery_path() {
+    use specta::datatype::{
+        Field, Generic, GenericDefinition, List, NamedDataType, Primitive, Struct,
+    };
+
+    let mut types = Types::default();
+    let parameter = Generic::new("T".into());
+
+    let mut grow = NamedDataType::new("G");
+    grow.generics = std::borrow::Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
+    let grow = types.declare(grow);
+    let a = types.declare(NamedDataType::new("A"));
+    let b = types.declare(NamedDataType::new("B"));
+    let x = types.declare(NamedDataType::new("X"));
+
+    let body =
+        |field: &'static str, ty: DataType| Struct::named().field(field, Field::new(ty)).build();
+    let seed = grow.reference(vec![(parameter.clone(), Primitive::u8.into())]);
+    types.get_mut(&x).expect("X").ty = Some(body("g", seed.clone().into()));
+    types.get_mut(&b).expect("B").ty = Some(body("g", seed.into()));
+    types.get_mut(&a).expect("A").ty = Some(body("x", x.reference(vec![]).into()));
+    types.get_mut(&grow).expect("G").ty = Some(body(
+        "next",
+        grow.reference(vec![(
+            parameter.clone(),
+            List::new(parameter.into()).into(),
+        )])
+        .into(),
+    ));
+
+    for version in [SchemaVersion::Draft7, SchemaVersion::Draft202012] {
+        let error = JsonSchema::default()
+            .schema_version(version)
+            .export_value(&types, NoSerdeAttrs)
+            .expect_err("the instantiation set keeps growing")
+            .to_string();
+        let path = format!("{}.A.x.g.next.next", version.definitions_key());
+        assert!(
+            error.starts_with("expanding recursive generic") && error.contains(&path),
+            "expected {path}, got: {error}"
+        );
+    }
+}

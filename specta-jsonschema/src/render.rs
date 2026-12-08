@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashSet},
 };
 
 use serde_json::{Map, Number, Value};
@@ -34,18 +34,31 @@ impl DefinitionSource {
     }
 }
 
-/// A definition reserved by `ensure_definition` and rendered by the driver loop.
+/// A definition reserved by `ensure_definition` and rendered by the stack driver.
 ///
-/// Bodies are rendered from a queue rather than at the referencing site: a long
-/// chain of references would otherwise nest one Rust stack frame per link.
+/// Bodies are rendered from an explicit stack rather than at the referencing
+/// site: a long chain of references would otherwise nest one Rust stack frame
+/// per link. The body is kept here so the driver never has to look it up again.
 struct DefinitionJob<'a> {
     ndt: &'a NamedDataType,
+    ty: &'a DataType,
     key: String,
     generics: Generics,
     /// The reference's path, used for the body's errors.
     path: String,
     /// The entry in `Renderer::definition_frames` this definition was found under.
     frame: usize,
+}
+
+/// One item of the render stack.
+enum Pending<'a> {
+    /// A definition body to render.
+    Body(DefinitionJob<'a>),
+    /// An error found after the bodies below it were queued.
+    ///
+    /// Those bodies were reached before the failing node by the old recursion,
+    /// so their errors are reported first.
+    Error(Error),
 }
 
 /// A definition that can contain references, and the definition it was found
@@ -63,7 +76,7 @@ pub(crate) struct Renderer<'a> {
     types: &'a Types,
     definitions: Map<String, Value>,
     definition_sources: BTreeMap<String, DefinitionSource>,
-    queued_definitions: VecDeque<DefinitionJob<'a>>,
+    pending: Vec<Pending<'a>>,
     queued_keys: HashSet<String>,
     definition_frames: Vec<DefinitionFrame>,
     current_frame: Option<usize>,
@@ -100,7 +113,7 @@ impl<'a> Renderer<'a> {
             types,
             definitions: Map::new(),
             definition_sources: BTreeMap::new(),
-            queued_definitions: VecDeque::new(),
+            pending: Vec::new(),
             queued_keys: HashSet::new(),
             definition_frames: Vec::new(),
             current_frame: None,
@@ -118,12 +131,23 @@ impl<'a> Renderer<'a> {
         let types = self.types;
         let mut rendered_roots = Vec::with_capacity(roots.len());
         for root in roots {
-            rendered_roots.push(self.render_datatype(
-                root,
-                &Generics::new(),
-                "registered root",
-                0,
-            )?);
+            let start = self.pending.len();
+            let rendered = self.render_datatype(root, &Generics::new(), "registered root", 0);
+            self.pending[start..].reverse();
+            match rendered {
+                Ok(value) => {
+                    // Finish the definitions this root reached before the next
+                    // one, as the recursive render did.
+                    self.drain_pending()?;
+                    rendered_roots.push(value);
+                }
+                Err(err) => {
+                    // The definitions below were reached before the failing
+                    // node, so their errors win; otherwise report this one.
+                    self.drain_pending()?;
+                    return Err(err);
+                }
+            }
         }
 
         for ndt in types.iter_sorted() {
@@ -140,17 +164,15 @@ impl<'a> Renderer<'a> {
             let key = self.definition_key(ndt, &generics);
             let path = format!("{}.{}", self.schema_version.definitions_key(), key);
             self.ensure_definition(ndt, key, generics, &path)?;
+            // Finish this declaration and everything it references before the
+            // next declaration.
+            self.drain_pending()?;
         }
-
-        // Definitions found along the way were queued rather than rendered at
-        // their referencing site, so a long reference chain cannot exhaust the
-        // Rust stack.
-        self.render_queued_definitions()?;
 
         Ok((self.definitions, rendered_roots))
     }
 
-    /// Reserves `key` and queues its definition for the driver loop.
+    /// Reserves `key` and pushes its definition onto the render stack.
     ///
     /// The referencing site only needs the key: rendering the body here would
     /// nest one Rust stack frame per reference link, and resetting the inline
@@ -188,7 +210,7 @@ impl<'a> Renderer<'a> {
 
         // The frames are the definitions this reference is nested inside: the
         // chain the old render stack held. A recursive instantiation whose
-        // generic arguments keep growing would queue definitions forever.
+        // generic arguments keep growing would push definitions forever.
         let mut same_type_count = 0;
         let mut maximum_complexity = 0;
         let mut parent = self.current_frame;
@@ -208,10 +230,10 @@ impl<'a> Renderer<'a> {
             });
         }
 
-        if ndt.ty.is_none() {
+        let Some(ty) = ndt.ty.as_ref() else {
             self.definitions.insert(key, Value::Object(Map::new()));
             return Ok(());
-        }
+        };
 
         let frame = self.definition_frames.len();
         self.definition_frames.push(DefinitionFrame {
@@ -219,36 +241,49 @@ impl<'a> Renderer<'a> {
             parent: self.current_frame,
         });
         self.queued_keys.insert(key.clone());
-        self.queued_definitions.push_back(DefinitionJob {
+        self.pending.push(Pending::Body(DefinitionJob {
             ndt,
+            ty,
             key,
             generics,
             path: path.to_string(),
             frame,
-        });
+        }));
         Ok(())
     }
 
-    /// Renders every definition reserved by `ensure_definition`.
-    fn render_queued_definitions(&mut self) -> Result<(), Error> {
-        while let Some(job) = self.queued_definitions.pop_front() {
-            let outer_frame = self.current_frame;
-            self.current_frame = Some(job.frame);
-            let schema = {
-                let ty = job.ndt.ty.as_ref().expect("a queued definition has a body");
-                self.render_datatype(ty, &job.generics, &job.path, 0)
-            };
-            self.current_frame = outer_frame;
+    /// Renders the queued definitions depth-first, without recursing per link.
+    ///
+    /// A body's own error is pushed below the bodies it queued, so a reference
+    /// reached before the failing node reports first, exactly as it did when the
+    /// render was recursive.
+    fn drain_pending(&mut self) -> Result<(), Error> {
+        while let Some(item) = self.pending.pop() {
+            match item {
+                Pending::Error(err) => return Err(err),
+                Pending::Body(job) => {
+                    let outer_frame = self.current_frame;
+                    self.current_frame = Some(job.frame);
+                    let start = self.pending.len();
+                    let rendered = self.render_datatype(job.ty, &job.generics, &job.path, 0);
+                    self.current_frame = outer_frame;
+                    self.pending[start..].reverse();
 
-            let mut schema = schema?;
-            self.apply_metadata(
-                &mut schema,
-                Some(job.ndt.name.as_ref()),
-                &job.ndt.docs,
-                job.ndt.deprecated.as_ref(),
-            );
-            self.definitions.insert(job.key.clone(), schema);
-            self.queued_keys.remove(&job.key);
+                    match rendered {
+                        Ok(mut schema) => {
+                            self.apply_metadata(
+                                &mut schema,
+                                Some(job.ndt.name.as_ref()),
+                                &job.ndt.docs,
+                                job.ndt.deprecated.as_ref(),
+                            );
+                            self.definitions.insert(job.key.clone(), schema);
+                            self.queued_keys.remove(&job.key);
+                        }
+                        Err(err) => self.pending.insert(start, Pending::Error(err)),
+                    }
+                }
+            }
         }
         Ok(())
     }
