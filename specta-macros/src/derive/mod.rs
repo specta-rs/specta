@@ -340,6 +340,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             Ok((container_attrs_apply, enum_attrs_apply))
         };
 
+    // Both builds lower the same attributes, and callers need the declaration's
+    // copy for several decisions before the body is built. Lower each once.
+    let concrete_container_attrs = container_applies(BuildKind::Concrete)?;
+    let declaration_container_attrs = container_applies(BuildKind::Declaration)?;
+
     // `#[specta(type = ..)]` replaces the struct/enum node the container
     // attributes are normally written to, so they are written to the declaration
     // instead, with the same lowering. Which of them still apply to the replaced
@@ -358,7 +363,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // placeholder fast path cannot be used then, because it resolves every user
     // type at the placeholder parameters.
     let container_resolves_user_type = {
-        let (container, enum_) = container_applies(BuildKind::Declaration)?;
+        let (container, enum_) = &declaration_container_attrs;
         container.is_some() || enum_.is_some()
     };
 
@@ -412,7 +417,9 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // The result is wrapped in an invisible group: `wrap_body`, `build_fns` and
     // the final `quote!` each interpolate it again, and each interpolation would
     // otherwise clone every identifier in the datatype.
-    let build_body = |build: BuildKind| -> syn::Result<(TokenStream, bool)> {
+    let build_body = |build: BuildKind,
+                      enum_attrs_apply: &Option<TokenStream>|
+     -> syn::Result<(TokenStream, bool)> {
         let (body, uses_params) = if let Some(container_ty) = &container_attrs.r#type {
             let container_ty = type_with_inferred_lifetimes(container_ty);
             let resolved =
@@ -433,19 +440,16 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     &bounded,
                     build,
                 ),
-                (Data::Enum(data), ContainerItems::Enum(items)) => {
-                    let (_, enum_attrs_apply) = container_applies(build)?;
-                    parse_enum(
-                        &names,
-                        &container_attrs,
-                        data,
-                        items,
-                        used_generic_types,
-                        &bounded,
-                        enum_attrs_apply.as_ref(),
-                        build,
-                    )
-                }
+                (Data::Enum(data), ContainerItems::Enum(items)) => parse_enum(
+                    &names,
+                    &container_attrs,
+                    data,
+                    items,
+                    used_generic_types,
+                    &bounded,
+                    enum_attrs_apply.as_ref(),
+                    build,
+                ),
                 (Data::Union(data), _) => Err(syn::Error::new_spanned(
                     data.union_token,
                     "specta: Union types are not supported by Specta yet!",
@@ -470,40 +474,42 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // what makes the cursor bookkeeping in `definition` dead for such a
     // container: nothing `build` runs can consume a slot of the enclosing scope,
     // so the cursor it observes is the one it leaves behind.
-    let wrap_body = |dt_expr: TokenStream, build: BuildKind| -> syn::Result<TokenStream> {
-        let (container_attrs_apply, _) = container_applies(build)?;
-        let dt_expr = if let Some(apply) = &container_attrs_apply {
-            quote! {{
-                let mut e = #dt_expr;
-                #apply
-                e
-            }}
-        } else {
-            dt_expr
-        };
+    let wrap_body =
+        |dt_expr: TokenStream, container_attrs_apply: &Option<TokenStream>| -> TokenStream {
+            let dt_expr = if let Some(apply) = container_attrs_apply {
+                quote! {{
+                    let mut e = #dt_expr;
+                    #apply
+                    e
+                }}
+            } else {
+                dt_expr
+            };
 
-        // Interpolated again below and by `build_fns`; the group makes those
-        // copies free.
-        let dt_expr = invisible(dt_expr);
+            // Interpolated again below and by `build_fns`; the group makes those
+            // copies free.
+            let dt_expr = invisible(dt_expr);
 
-        Ok(
             if shares_field_isolation(used_generic_types) && !uses_define_named {
                 // The body is an expression, so the closure needs no block of its own.
                 quote!(types.with_generic_substitution_fn(&[], |types| #dt_expr))
             } else {
                 dt_expr
-            },
-        )
-    };
+            }
+        };
 
-    let concrete_dt_expr = wrap_body(build_body(BuildKind::Concrete)?.0, BuildKind::Concrete)?;
+    let concrete_dt_expr = {
+        let (dt_expr, _) = build_body(BuildKind::Concrete, &concrete_container_attrs.1)?;
+        wrap_body(dt_expr, &concrete_container_attrs.0)
+    };
     let (declaration_dt_expr, declaration_uses_params) =
         if needs_declaration && !declaration_from_placeholders {
-            let (dt_expr, uses_params) = build_body(BuildKind::Declaration)?;
+            let (dt_expr, uses_params) =
+                build_body(BuildKind::Declaration, &declaration_container_attrs.1)?;
             // The container's runtime attributes resolve their own `from`/`into`
             // types, which may name a parameter; the declaration build would
             // then name one too.
-            let (container, enum_) = container_applies(BuildKind::Declaration)?;
+            let (container, enum_) = &declaration_container_attrs;
             let uses_params = uses_params
                 || container
                     .as_ref()
@@ -511,10 +517,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                 || enum_
                     .as_ref()
                     .is_some_and(|apply| names_type_param(apply, generics));
-            (
-                Some(wrap_body(dt_expr, BuildKind::Declaration)?),
-                uses_params,
-            )
+            (Some(wrap_body(dt_expr, container)), uses_params)
         } else {
             (None, false)
         };
