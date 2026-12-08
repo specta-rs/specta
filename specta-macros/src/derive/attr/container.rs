@@ -116,7 +116,20 @@ impl ContainerAttr {
         }
 
         if let Some(attr) = attrs.extract("specta", "remote") {
-            result.remote = Some(attr.parse_path()?.to_token_stream());
+            let path = attr.parse_path()?;
+            // The generated impl appends the derive input's own parameters, so a
+            // path that already has arguments produced `Remote<T><T>`.
+            if path
+                .segments
+                .iter()
+                .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
+            {
+                return Err(syn::Error::new(
+                    attr.value_span(),
+                    "specta: `remote` must be a path without generic arguments; the derive input's parameters are applied automatically",
+                ));
+            }
+            result.remote = Some(path.to_token_stream());
         }
 
         if let Some(attr) = attrs.extract("specta", "collect") {

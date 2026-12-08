@@ -1255,4 +1255,22 @@ mod tests {
 
         expand_tokens(input).expect("a skipped container attribute should not be parsed");
     }
+
+    /// The impl appends the input's parameters to the remote path, so a path
+    /// with its own arguments used to emit `Remote<T><T>`.
+    #[test]
+    fn remote_rejects_generic_arguments() {
+        let input = quote! {
+            #[specta(remote = some::Remote<T>)]
+            struct Local<T> {
+                a: T,
+            }
+        };
+
+        let err = expand_tokens(input).expect_err("remote arguments should be rejected");
+        assert!(
+            err.to_string().contains("without generic arguments"),
+            "{err}"
+        );
+    }
 }
