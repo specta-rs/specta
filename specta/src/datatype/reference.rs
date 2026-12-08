@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     Types,
-    datatype::{Generic, Map, NamedDataType, Primitive, named_type_path},
+    datatype::{Generic, Map, Primitive, named_type_path},
 };
 
 use super::DataType;
@@ -136,40 +136,18 @@ impl fmt::Debug for RecursiveInlineType {
 }
 
 impl RecursiveInlineFrame {
-    pub(crate) fn new(
-        types: &Types,
-        ndt: &NamedDataType,
-        generics: &[(Generic, DataType)],
-    ) -> Self {
-        Self::new_inner(types, named_type_path(ndt), generics)
-    }
-
-    pub(crate) fn from_type_path(
-        types: &Types,
-        type_name: Cow<'static, str>,
-        generics: &[(Generic, DataType)],
-    ) -> Self {
-        Self::new_inner(types, type_name, generics)
-    }
-
     /// Describes the `id` use site with `generics`.
     ///
     /// This is only called when a cycle is actually reported, so the (allocating)
     /// path rendering and generic formatting stay off the common resolution path.
     pub(crate) fn describe(types: &Types, id: &NamedId, generics: &[(Generic, DataType)]) -> Self {
-        match types.types.get(id).and_then(|slot| slot.ndt()) {
-            Some(ndt) => Self::new(types, ndt, generics),
+        let type_name = match types.types.get(id).and_then(|slot| slot.ndt()) {
+            Some(ndt) => named_type_path(ndt),
             // The entry can only disappear if the definition is being rebuilt
             // after a panic; fall back to the identity itself.
-            None => Self::from_type_path(types, id.display(), generics),
-        }
-    }
+            None => id.display(),
+        };
 
-    fn new_inner(
-        types: &Types,
-        type_name: Cow<'static, str>,
-        generics: &[(Generic, DataType)],
-    ) -> Self {
         Self {
             type_name,
             generics: generics
