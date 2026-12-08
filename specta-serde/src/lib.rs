@@ -228,7 +228,7 @@ impl specta::Format for Format {
         types: &'a Types,
         dt: &'a DataType,
     ) -> Result<Cow<'a, DataType>, FormatError> {
-        if unchanged_by_map_type(dt, types) {
+        if unchanged_by_map_type(dt, types) || types.is_declaration_body(dt) {
             return Ok(Cow::Borrowed(dt));
         }
 
@@ -379,9 +379,18 @@ impl specta::Format for PhasesFormat {
             }
         }
 
-        for (key, generated_types_for_phase) in &generated {
-            let serialize = out.declare(generated_types_for_phase.serialize.clone());
-            let deserialize = out.declare((*generated_types_for_phase.deserialize).clone());
+        // The twins are declared without a body: the pass below only needs
+        // their handles, and each body is moved in once it is final rather than
+        // cloned here and again afterwards.
+        let declare_shell = |out: &mut Types, ndt: &mut NamedDataType| {
+            let ty = ndt.ty.take();
+            let reference = out.declare(ndt.clone());
+            ndt.ty = ty;
+            reference
+        };
+        for (key, generated_types_for_phase) in &mut generated {
+            let serialize = declare_shell(&mut out, &mut generated_types_for_phase.serialize);
+            let deserialize = declare_shell(&mut out, &mut generated_types_for_phase.deserialize);
 
             registered.insert(
                 key.clone(),
@@ -419,17 +428,20 @@ impl specta::Format for PhasesFormat {
         // Update the registered generated entries by identity. Matching their
         // display names previously copied one module's body into every type
         // that happened to share the generated phase name.
-        for (key, generated_types_for_phase) in &generated {
+        for (key, generated_types_for_phase) in generated {
             let SplitHandles {
                 serialize,
                 deserialize,
-            } = &registered[key];
-            for (reference, generated) in [
-                (serialize, &generated_types_for_phase.serialize),
-                (deserialize, generated_types_for_phase.deserialize.as_ref()),
-            ] {
+            } = &registered[&key];
+            let SplitGeneratedTypes {
+                serialize: serialize_ndt,
+                deserialize: deserialize_ndt,
+            } = generated_types_for_phase;
+            for (reference, generated) in
+                [(serialize, serialize_ndt), (deserialize, *deserialize_ndt)]
+            {
                 if let Some(registered) = out.get_mut(reference) {
-                    registered.ty = generated.ty.clone();
+                    registered.ty = generated.ty;
                 }
             }
         }
@@ -531,6 +543,13 @@ impl specta::Format for PhasesFormat {
         types: &'a Types,
         dt: &'a DataType,
     ) -> Result<Cow<'a, DataType>, FormatError> {
+        // A declaration body in a graph from `map_types` is already formatted,
+        // which `prefer_registered_definition` would conclude only after
+        // running the whole pipeline on it and discarding the result.
+        if types.is_declaration_body(dt) {
+            return Ok(Cow::Borrowed(dt));
+        }
+
         // Phase wrappers only exist as split declaration bodies built by
         // `map_types`, so under the `Format` contract one reaching here is
         // registered and `prefer_registered_definition` would return it as is.
@@ -653,21 +672,20 @@ pub(crate) fn unchanged_by_map_type(dt: &DataType, types: &Types) -> bool {
 }
 /// Whether `dt` is one of the declarations' bodies.
 ///
-/// Exporters usually pass a declaration's body straight out of `types`, so the
-/// pointer pass is expected to hit and runs first; the value comparison only
-/// runs when it does not, for a body that was copied.
+/// Exporters usually pass a declaration's body straight out of `types`, which
+/// the indexed address check answers in constant time; the value comparison
+/// only runs when it misses, for a body that was copied.
 ///
-/// This runs only for a node whose mapping *changed* or failed, so a whole-graph
-/// export does not reach it: every body in a mapped graph is a fixpoint of
-/// `map_type` and returns before the check. It is reached for a node that
-/// `map_types` did not rewrite - a root referencing a split type, or a
-/// single-datatype fragment whose top-level node is one - at about 2.6 ns per
-/// declaration (5 us at 2,000 declarations). Merging the two passes was measured
-/// and is slower: every body before the pointer hit then pays a value comparison
-/// of the body-shaped input.
+/// This runs only for a node whose mapping *changed* or failed and that is not
+/// a body by address, so a whole-graph export does not reach it. It is reached
+/// for a node that `map_types` did not rewrite - a root referencing a split
+/// type, or a single-datatype fragment whose top-level node is one.
 fn datatype_is_registered_definition(types: &Types, dt: &DataType) -> bool {
-    let bodies = || types.iter_unsorted().filter_map(|ndt| ndt.ty.as_ref());
-    bodies().any(|ty| std::ptr::eq(ty, dt)) || bodies().any(|ty| ty == dt)
+    types.is_declaration_body(dt)
+        || types
+            .iter_unsorted()
+            .filter_map(|ndt| ndt.ty.as_ref())
+            .any(|ty| ty == dt)
 }
 /// Rewrites a [`DataType`] to the requested directional shape for [`PhasesFormat`].
 ///
@@ -2213,7 +2231,7 @@ fn collect_field_keys_inner(
                 .flatten();
             keys.exact.insert(
                 phase_field_key(name, attrs.as_ref(), rename_all_rule, mode)
-                    .unwrap_or_else(|_| name.to_string()),
+                    .map_or_else(|_| name.to_string(), Cow::into_owned),
             );
         }
     }
@@ -2736,7 +2754,7 @@ fn rewrite_fields_for_phase(
                 let key =
                     phase_field_key(name.as_ref(), serde_attrs.as_ref(), rename_all_rule, mode)?;
                 if key != name.as_ref() {
-                    *name = Cow::Owned(key);
+                    *name = Cow::Owned(key.into_owned());
                 }
 
                 rewrite_field_for_phase(
@@ -2760,12 +2778,12 @@ fn rewrite_fields_for_phase(
 /// name. This is the single source of truth for field keys — unified-mode
 /// validation compares the `Serialize` and `Deserialize` results of this
 /// same function, so validation and rewriting cannot drift.
-pub(crate) fn phase_field_key(
-    field_name: &str,
-    serde_attrs: Option<&SerdeFieldAttrs>,
+pub(crate) fn phase_field_key<'a>(
+    field_name: &'a str,
+    serde_attrs: Option<&'a SerdeFieldAttrs>,
     rename_all_rule: Option<RenameRule>,
     mode: PhaseRewrite,
-) -> Result<String, Error> {
+) -> Result<Cow<'a, str>, Error> {
     if let Some(attrs) = serde_attrs
         && let Some(rename) = select_phase_string(
             mode,
@@ -2775,12 +2793,12 @@ pub(crate) fn phase_field_key(
             field_name,
         )?
     {
-        return Ok(rename.to_string());
+        return Ok(Cow::Borrowed(rename));
     }
 
     Ok(match rename_all_rule {
-        Some(rule) => rule.apply_to_field(field_name),
-        None => field_name.to_string(),
+        Some(rule) => Cow::Owned(rule.apply_to_field(field_name)),
+        None => Cow::Borrowed(field_name),
     })
 }
 
@@ -2846,8 +2864,8 @@ fn rewrite_field_for_phase(
         }
     }
 
-    if let Some(ty) = field.ty.clone()
-        && let Some(resolved) = resolve_phased_type(&ty, mode, "field")?
+    if let Some(ty) = field.ty.as_ref()
+        && let Some(resolved) = resolve_phased_type(ty, mode, "field")?
     {
         field.ty = Some(resolved);
     }
@@ -3012,14 +3030,12 @@ fn should_skip_field_for_mode(field: &Field, mode: PhaseRewrite) -> Result<bool,
     {
         return Ok(false);
     }
-    let Some(attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)? else {
-        return Ok(false);
-    };
+    let (skip_serializing, skip_deserializing) = SerdeFieldAttrs::skip_flags(&field.attributes);
 
     Ok(match mode {
-        PhaseRewrite::Serialize => attrs.skip_serializing,
-        PhaseRewrite::Deserialize => attrs.skip_deserializing,
-        PhaseRewrite::Unified => attrs.skip_serializing || attrs.skip_deserializing,
+        PhaseRewrite::Serialize => skip_serializing,
+        PhaseRewrite::Deserialize => skip_deserializing,
+        PhaseRewrite::Unified => skip_serializing || skip_deserializing,
     })
 }
 
@@ -3740,7 +3756,7 @@ fn transform_adjacent_variant(
         // `Option` payload even without any skip attrs -- `{"t":"V"}`
         // deserializes to `V(None)` while the serializer always emits
         // `content`. Deserialize-facing shapes therefore keep `content`
-        // optional, mirroring `field_is_optional_for_mode`'s treatment of
+        // optional, mirroring `apply_field_attrs`'s treatment of
         // missing-input-allowed (`#[serde(default)]`) fields: optional in
         // the deserialize and unified phases, required in serialize.
         if matches!(mode, PhaseRewrite::Deserialize | PhaseRewrite::Unified)
@@ -5924,31 +5940,17 @@ fn apply_field_attrs(
     {
         return Ok(());
     }
-    let mut optional = field.optional;
-    if let Some(attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)? {
-        if field_is_optional_for_mode(Some(&attrs), container_default, mode) {
-            optional = true;
-        }
-    } else if field_is_optional_for_mode(None, container_default, mode) {
-        optional = true;
-    }
-    field.optional = optional;
-
-    Ok(())
-}
-
-fn field_is_optional_for_mode(
-    attrs: Option<&SerdeFieldAttrs>,
-    container_default: bool,
-    mode: PhaseRewrite,
-) -> bool {
-    match mode {
+    // Only two flags decide this, so probe them instead of parsing (and
+    // cloning the strings of) every serde attribute on the field.
+    let optional = match mode {
         PhaseRewrite::Serialize => false,
         PhaseRewrite::Deserialize | PhaseRewrite::Unified => {
-            container_default
-                || attrs.is_some_and(|attrs| attrs.default || attrs.skip_deserializing)
+            container_default || SerdeFieldAttrs::defaults_on_deserialize(&field.attributes)
         }
-    }
+    };
+    field.optional |= optional;
+
+    Ok(())
 }
 
 #[cfg(test)]

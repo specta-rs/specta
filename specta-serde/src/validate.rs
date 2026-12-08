@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     hash::{BuildHasherDefault, Hasher},
 };
@@ -262,7 +263,18 @@ impl ValidationVisits {
             completed.extend(self.candidates.drain(..));
         }
         self.candidates.clear();
-        self.active_root.clear();
+        // Clearing touches every bucket, and the table keeps the capacity of
+        // the largest root it ever held, so a root that visited nothing (or
+        // little) must not pay for the largest one each time.
+        if !self.active_root.is_empty() {
+            if self.active_root.capacity() > 64
+                && self.active_root.len() * 8 < self.active_root.capacity()
+            {
+                self.active_root = ValidationSet::default();
+            } else {
+                self.active_root.clear();
+            }
+        }
         self.inexact_key = false;
     }
 }
@@ -1298,13 +1310,23 @@ fn validate_named_field_keys(
         return Ok(());
     }
 
-    let mut occupied_deserialize_keys = HashMap::new();
+    let mut parsed = Vec::with_capacity(named.fields.len());
     for (name, field) in &named.fields {
         if !field_has_live_key(field)? {
             continue;
         }
 
         let serde_attrs = SerdeFieldAttrs::from_attributes(&field.attributes)?;
+        // The same rule and the same rename in both directions produce the same
+        // key, so there is nothing to compare.
+        if rule_serialize == rule_deserialize
+            && serde_attrs
+                .as_ref()
+                .is_none_or(|attrs| attrs.rename_serialize == attrs.rename_deserialize)
+        {
+            parsed.push((name.as_ref(), serde_attrs));
+            continue;
+        }
         let serialize_key = phase_field_key(
             name.as_ref(),
             serde_attrs.as_ref(),
@@ -1322,25 +1344,41 @@ fn validate_named_field_keys(
             return Err(Error::incompatible_rename(
                 "field key",
                 format!("{path}.{name}"),
-                Some(serialize_key),
-                Some(deserialize_key),
+                Some(serialize_key.into_owned()),
+                Some(deserialize_key.into_owned()),
             ));
         }
 
-        occupied_deserialize_keys.insert(deserialize_key, name.as_ref());
+        parsed.push((name.as_ref(), serde_attrs));
     }
 
-    for (name, field) in &named.fields {
-        if !field_has_live_key(field)? {
-            continue;
-        }
+    // Aliases are the only thing that can collide with another field's key, so
+    // the occupied-key table is only built when a field declares one.
+    if parsed
+        .iter()
+        .all(|(_, attrs)| attrs.as_ref().is_none_or(|attrs| attrs.aliases.is_empty()))
+    {
+        return Ok(());
+    }
 
-        let Some(attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)? else {
+    let mut occupied_deserialize_keys = HashMap::with_capacity(parsed.len());
+    for (name, serde_attrs) in &parsed {
+        let key = phase_field_key(
+            name,
+            serde_attrs.as_ref(),
+            rule_deserialize,
+            PhaseRewrite::Deserialize,
+        )?;
+        occupied_deserialize_keys.insert(key, *name);
+    }
+
+    for (name, attrs) in &parsed {
+        let Some(attrs) = attrs else {
             continue;
         };
-        for alias in attrs.aliases {
+        for alias in &attrs.aliases {
             if let Some(owner) = occupied_deserialize_keys.get(alias.as_str())
-                && *owner != name.as_ref()
+                && owner != name
             {
                 return Err(Error::invalid_phased_type_usage(
                     format!("{path}.{name}"),
@@ -1349,7 +1387,7 @@ fn validate_named_field_keys(
                     ),
                 ));
             }
-            occupied_deserialize_keys.insert(alias, name.as_ref());
+            occupied_deserialize_keys.insert(Cow::Borrowed(alias), name);
         }
     }
 
