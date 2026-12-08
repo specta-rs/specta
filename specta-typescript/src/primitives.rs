@@ -372,7 +372,9 @@ pub(crate) fn deprecated_details(typ: &Deprecated) -> Option<String> {
 ///  - Handling multiple type with overlapping names
 ///  - Transforming the type for your serialization format (Eg. Serde)
 ///
-/// We recommend passing in your types in bulk instead of doing individual calls as it leaves formatting to us and also allows us to merge the JSDoc types into a single large comment.
+/// We recommend passing in your types in bulk instead of doing individual calls as it leaves
+/// formatting to us. JSDoc exports group non-generic typedefs into as few comments as possible;
+/// each generic typedef gets its own comment.
 ///
 /// If you are using a custom format such as `serde::format` with the high-level exporter,
 /// these primitive helpers do not apply that mapping automatically. Standalone primitive usage
@@ -420,25 +422,47 @@ pub(crate) fn export_internal<'a>(
     let mut alias_cycles = AliasCycles::default();
 
     if exporter.jsdoc {
-        let mut ndts = ndts.peekable();
-        if ndts.peek().is_none() {
-            return Ok(());
-        }
+        // A comment's `@template` tags bind to its first `@typedef` only, so a
+        // generic typedef sharing a block would either take a neighbour's
+        // parameters or leave its own unbound. Give every generic typedef its
+        // own block; non-generic typedefs share blocks to keep the output
+        // compact.
+        let mut blocks: Vec<Vec<&NamedDataType>> = Vec::new();
+        let mut pending: Vec<&NamedDataType> = Vec::new();
 
-        s.push_str(indent);
-        s.push_str("/**\n");
-
-        for (index, ndt) in ndts.enumerate() {
-            if index != 0 {
-                s.push_str(indent);
-                s.push_str("\t*\n");
+        for ndt in ndts {
+            if ndt.generics.is_empty() {
+                pending.push(ndt);
+                continue;
             }
 
-            append_typedef_body(s, exporter, format, types, ndt, indent, &mut alias_cycles)?;
+            if !pending.is_empty() {
+                blocks.push(std::mem::take(&mut pending));
+            }
+
+            blocks.push(vec![ndt]);
         }
 
-        s.push_str(indent);
-        s.push_str("\t*/\n");
+        if !pending.is_empty() {
+            blocks.push(pending);
+        }
+
+        for (index, block) in blocks.iter().enumerate() {
+            if index != 0 {
+                s.push('\n');
+            }
+
+            write_jsdoc_typedef_block(
+                s,
+                exporter,
+                format,
+                types,
+                block,
+                indent,
+                &mut alias_cycles,
+            )?;
+        }
+
         return Ok(());
     }
 
@@ -449,6 +473,33 @@ pub(crate) fn export_internal<'a>(
 
         export_single_internal(s, exporter, format, types, ndt, indent, &mut alias_cycles)?;
     }
+
+    Ok(())
+}
+
+fn write_jsdoc_typedef_block(
+    s: &mut String,
+    exporter: &Exporter,
+    format: Option<&dyn Format>,
+    types: &Types,
+    ndts: &[&NamedDataType],
+    indent: &str,
+    alias_cycles: &mut AliasCycles,
+) -> Result<(), Error> {
+    s.push_str(indent);
+    s.push_str("/**\n");
+
+    for (index, ndt) in ndts.iter().enumerate() {
+        if index != 0 {
+            s.push_str(indent);
+            s.push_str("\t*\n");
+        }
+
+        append_typedef_body(s, exporter, format, types, ndt, indent, alias_cycles)?;
+    }
+
+    s.push_str(indent);
+    s.push_str("\t*/\n");
 
     Ok(())
 }
@@ -753,14 +804,6 @@ fn append_typedef_body(
     let raw_name = exported_type_name(exporter, dt);
     let name =
         sanitise_type_name(dt, raw_name.as_ref()).map_err(|err| err.with_named_datatype(dt))?;
-    let mut type_name = String::from(name);
-    write_generic_parameters(
-        &mut type_name,
-        exporter,
-        types,
-        Location::named(dt),
-        &dt.generics,
-    )?;
 
     let mut typedef_ty = String::new();
     let datatype_prefix = format!("{indent}\t*\t");
@@ -799,11 +842,36 @@ fn append_typedef_body(
         s.push('\n');
     }
 
+    for generic in dt.generics.iter() {
+        s.push_str(indent);
+        s.push_str("\t* @template ");
+
+        let has_default = generic.default.is_some();
+        if has_default {
+            s.push('[');
+        }
+        s.push_str(generic.name.as_ref());
+
+        if has_default {
+            s.push('=');
+            // A default can render across multiple lines (inline structs do),
+            // so buffer it and let `push_jsdoc_type` prefix the continuation
+            // lines. Writing it straight into the comment would end the
+            // comment at the first unprefixed line.
+            let mut default = String::new();
+            write_generic_default(&mut default, exporter, types, Location::named(dt), generic)?;
+            push_jsdoc_type(s, &default, indent);
+            s.push(']');
+        }
+
+        s.push('\n');
+    }
+
     s.push_str(indent);
     s.push_str("\t* @typedef {");
     push_jsdoc_type(s, &typedef_ty, indent);
     s.push_str("} ");
-    s.push_str(&type_name);
+    s.push_str(name);
     s.push('\n');
 
     if let Some(ty) = &dt.ty {
@@ -833,28 +901,40 @@ fn write_generic_parameters(
 
         s.push_str(generic.name.as_ref());
 
-        if let Some(default) = &generic.default {
-            let mut rendered_default = String::new();
-            let default_segment = format!("<generic {} default>", generic.name);
-            let default_location = parent_location.field(&default_segment);
-            shallow_inline_datatype(
-                &mut rendered_default,
-                exporter,
-                None,
-                types,
-                default,
-                default_location,
-                None,
-                "",
-                Default::default(),
-            )?;
+        if generic.default.is_some() {
             s.push_str(" = ");
-            s.push_str(&rendered_default);
+            write_generic_default(s, exporter, types, parent_location, generic)?;
         }
     }
     s.push('>');
 
     Ok(())
+}
+
+fn write_generic_default(
+    s: &mut String,
+    exporter: &Exporter,
+    types: &Types,
+    parent_location: Location<'_>,
+    generic: &GenericDefinition,
+) -> Result<(), Error> {
+    let Some(default) = &generic.default else {
+        return Ok(());
+    };
+
+    let default_segment = format!("<generic {} default>", generic.name);
+    let default_location = parent_location.field(&default_segment);
+    shallow_inline_datatype(
+        s,
+        exporter,
+        None,
+        types,
+        default,
+        default_location,
+        None,
+        "",
+        Default::default(),
+    )
 }
 
 fn jsdoc_description(docs: &str, deprecated: Option<&Deprecated>) -> Option<String> {

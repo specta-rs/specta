@@ -201,10 +201,11 @@ jobs:
         working-directory: tests/effect-typecheck
         run: bun run test
 
-  # `tests/tests/typescript_precedence.rs` shells out to a TypeScript compiler
-  # to assert assignability of the generated types. It skips when no compiler
-  # is installed, so this job installs one and pins `SPECTA_TSC` to make a
-  # missing compiler a hard failure rather than a silent skip.
+  # `tests/tests/typescript_precedence.rs` and `tests/tests/jsdoc_typecheck.rs`
+  # shell out to a TypeScript compiler to assert assignability of the generated
+  # types. They skip when no compiler is installed, so this job installs one
+  # and pins `SPECTA_TSC` to make a missing compiler a hard failure rather than
+  # a silent skip.
   typescript-precedence:
     runs-on: ubuntu-latest
     env:
@@ -220,6 +221,8 @@ jobs:
         run: bun install --global typescript@5.9.3
       - name: Typecheck generated TypeScript
         run: cargo test -p specta-tests --test test typescript_precedence
+      - name: Typecheck generated JSDoc
+        run: cargo test -p specta-tests --test test jsdoc_typecheck
 
   # `tests/kotlin-typecheck` compiles the generated Kotlin with `kotlinc -Werror` and
   # round-trips the Serde JSON samples. Nothing in `cargo test` needs Kotlin, so the
