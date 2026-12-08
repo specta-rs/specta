@@ -2117,7 +2117,14 @@ pub(crate) fn exported_type_name(exporter: &Zod, ndt: &NamedDataType) -> Cow<'st
     match exporter.layout {
         Layout::Namespaces | Layout::FlatFile | Layout::Files => ndt.name.clone(),
         Layout::ModulePrefixedName => {
-            let mut s = ndt.module_path.split("::").collect::<Vec<_>>().join("_");
+            // `module_path!()` keeps the `r#` prefix of a raw identifier, which
+            // is not a valid TypeScript identifier.
+            let mut s = ndt
+                .module_path
+                .split("::")
+                .map(|segment| segment.strip_prefix("r#").unwrap_or(segment))
+                .collect::<Vec<_>>()
+                .join("_");
             if !s.is_empty() {
                 s.push('_');
             }
