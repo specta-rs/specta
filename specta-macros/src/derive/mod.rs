@@ -165,7 +165,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     let raw_attrs = attrs; // Preserve raw attrs before parse_attrs shadows the variable
     let allow_deprecated = allows_deprecated(&parsed).then(|| quote!(#[allow(deprecated)]));
     let (attrs, container_attrs) = {
-        let mut attrs = parse_attrs(attrs)?;
+        // The skip list is a container attribute itself, but it has to be known
+        // before the container attributes are decoded: a skipped attribute may
+        // use syntax the shared metadata parser cannot represent.
+        let skip_attrs = skip_attr_names(attrs)?;
+        let mut attrs = parse_attrs_with_filter(attrs, &skip_attrs)?;
         let container_attrs = ContainerAttr::from_attrs(&mut attrs)?;
         (attrs, container_attrs)
     };
@@ -1230,4 +1234,25 @@ fn bounded_params<'a>(
             inline || where_clause || custom
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quote::quote;
+
+    /// A skipped attribute is filtered before the full list is decoded, so its
+    /// syntax only has to be valid for whatever registered it.
+    #[test]
+    fn container_skip_attr_filters_before_parsing() {
+        let input = quote! {
+            #[specta(skip_attr = "custom")]
+            #[custom(flag = %value)]
+            struct Skipped {
+                a: String,
+            }
+        };
+
+        expand_tokens(input).expect("a skipped container attribute should not be parsed");
+    }
 }
