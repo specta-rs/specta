@@ -517,12 +517,12 @@ OptionalOnTransparentNamedField: /**
 	*/
 
 OptionalInEnum: /**
-	* @typedef {({ A?: string | null }) & { B?: never; C?: never } | ({ B: {
+	* @typedef {({ A: string | null }) & { B?: never; C?: never } | ({ B: {
 	* 	a?: string | null,
 	* } }) & { A?: never; C?: never } | ({ C: {
 	* 	a?: string | null,
 	* } }) & { A?: never; B?: never }} OptionalInEnum
-	* @property {{ A?: string | null }} A
+	* @property {{ A: string | null }} A
 	* @property {{ B: {
 	* 	a?: string | null,
 	* } }} B

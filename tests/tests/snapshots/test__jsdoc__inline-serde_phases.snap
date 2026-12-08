@@ -254,7 +254,7 @@ OptionalOnNamedField: string | null
 OptionalOnTransparentNamedField: {
 	b: string | null,
 }
-OptionalInEnum: ({ A?: string | null }) & { B?: never; C?: never } | ({ B: {
+OptionalInEnum: ({ A: string | null }) & { B?: never; C?: never } | ({ B: {
 	a: string | null,
 } }) & { A?: never; C?: never } | ({ C: {
 	a?: string | null,

@@ -658,13 +658,13 @@ export type Optional = Optional_Serialize | Optional_Deserialize;
 
 export type OptionalInEnum = OptionalInEnum_Serialize | OptionalInEnum_Deserialize;
 
-export type OptionalInEnum_Deserialize = ({ A?: string | null }) & { B?: never; C?: never } | ({ B: {
+export type OptionalInEnum_Deserialize = ({ A: string | null }) & { B?: never; C?: never } | ({ B: {
 	a?: string | null,
 } }) & { A?: never; C?: never } | ({ C: {
 	a?: string | null,
 } }) & { A?: never; B?: never };
 
-export type OptionalInEnum_Serialize = ({ A?: string | null }) & { B?: never; C?: never } | ({ B: {
+export type OptionalInEnum_Serialize = ({ A: string | null }) & { B?: never; C?: never } | ({ B: {
 	a: string | null,
 } }) & { A?: never; C?: never } | ({ C: {
 	a?: string | null,

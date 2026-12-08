@@ -4072,6 +4072,9 @@ expression: "JsonSchema::default().export(&phased, specta_serde::PhasesFormat).u
               ]
             }
           },
+          "required": [
+            "A"
+          ],
           "type": "object"
         },
         {
@@ -4143,6 +4146,9 @@ expression: "JsonSchema::default().export(&phased, specta_serde::PhasesFormat).u
               ]
             }
           },
+          "required": [
+            "A"
+          ],
           "type": "object"
         },
         {

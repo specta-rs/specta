@@ -3257,6 +3257,9 @@ expression: "JsonSchema::default().export(&types, specta_serde::Format).unwrap()
               ]
             }
           },
+          "required": [
+            "A"
+          ],
           "type": "object"
         },
         {

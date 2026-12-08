@@ -69,6 +69,7 @@ mod serde_validate_recursion;
 mod serde_validation_cache;
 mod serde_validation_order;
 mod serde_validation_paths;
+mod serde_variant_payload_keys;
 mod swift;
 mod types;
 mod typescript;

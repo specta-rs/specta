@@ -2832,6 +2832,9 @@ fn rewrite_fields_for_phase(
                 // required.
                 if mode != PhaseRewrite::Serialize
                     && field.attributes.contains_key("specta:nullable")
+                    && !field
+                        .attributes
+                        .contains_key("specta_serde:variant_payload_key")
                     && !serde_attrs
                         .as_ref()
                         .is_some_and(|attrs| attrs.has_deserialize_with || attrs.has_with)
@@ -3790,6 +3793,14 @@ fn transform_external_variant(
             if deny_unknown_fields {
                 close_named_payload(&mut payload);
             }
+            // The variant key is always required on the wire, even when the
+            // payload field was defaulted or skipped on deserialize: serde
+            // only applies those attributes to the payload *value*, never to
+            // the key that names the variant.
+            payload.optional = false;
+            payload
+                .attributes
+                .insert("specta_serde:variant_payload_key", true);
 
             clone_variant_with_named_fields(variant, vec![(Cow::Owned(serialized_name), payload)])
         }
@@ -3836,14 +3847,14 @@ fn transform_adjacent_variant(
         // `Option` payload even without any skip attrs -- `{"t":"V"}`
         // deserializes to `V(None)` while the serializer always emits
         // `content`. Deserialize-facing shapes therefore keep `content`
-        // optional, mirroring `apply_field_attrs`'s treatment of
-        // missing-input-allowed (`#[serde(default)]`) fields: optional in
-        // the deserialize and unified phases, required in serialize.
-        if matches!(mode, PhaseRewrite::Deserialize | PhaseRewrite::Unified)
-            && sole_live_field_is_nullable(variant)
-        {
-            payload.optional = true;
-        }
+        // optional in exactly that case. A field-level `#[serde(default)]`
+        // or `skip_deserializing` does *not* make the key omittable, so it
+        // must not leak in from the payload field's own `optional` flag.
+        payload.optional = matches!(mode, PhaseRewrite::Deserialize | PhaseRewrite::Unified)
+            && sole_live_field_is_nullable(variant);
+        payload
+            .attributes
+            .insert("specta_serde:variant_payload_key", true);
         fields.push((Cow::Owned(content.to_string()), payload));
     } else if !matches!(variant.fields, Fields::Unit) && sole_field_is_serde_skipped(variant, mode)?
     {
@@ -6001,6 +6012,16 @@ fn apply_field_attrs(
     if field
         .attributes
         .contains_key("specta:serde_newtype_skip_ignored")
+    {
+        return Ok(());
+    }
+    // A tagged variant's payload key is a synthesized object key, not a
+    // declared struct field. Its optionality follows the tagging
+    // representation (set where the wrapper is built), never the payload
+    // field's `default`/`skip_deserializing`/`Option` attributes.
+    if field
+        .attributes
+        .contains_key("specta_serde:variant_payload_key")
     {
         return Ok(());
     }
