@@ -170,6 +170,44 @@ fn the_formatter_runs_once_per_node() {
     assert_eq!(records.calls.get(), 3, "{:?}", records.nodes.borrow());
 }
 
+/// A format whose `map_types` finishes declarations is only offered the roots:
+/// walking declaration bodies again would repeat work it already did.
+#[test]
+fn declarations_are_not_walked_when_map_types_formats_them() {
+    struct Finished(Records);
+
+    impl Format for Finished {
+        fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, FormatError> {
+            self.0.map_types(types)
+        }
+
+        fn map_type<'a>(
+            &'a self,
+            types: &'a Types,
+            dt: &'a DataType,
+        ) -> Result<Cow<'a, DataType>, FormatError> {
+            self.0.map_type(types, dt)
+        }
+
+        fn map_types_formats_declarations(&self) -> bool {
+            true
+        }
+    }
+
+    let types = Types::default().register::<Item>();
+    let format = Finished(Records {
+        nodes: RefCell::default(),
+        calls: Cell::new(0),
+    });
+    let _ = types.format(&format).expect("formatting succeeds");
+
+    // Only the root reference: not the Item declaration body or its field.
+    assert_eq!(format.0.calls.get(), 1, "{:?}", format.0.nodes.borrow());
+    // The flag reaches the walk through a reference too.
+    let _ = types.format(&&format).expect("formatting succeeds");
+    assert_eq!(format.0.calls.get(), 2, "{:?}", format.0.nodes.borrow());
+}
+
 #[derive(Type)]
 #[specta(collect = false)]
 struct Leaves {
