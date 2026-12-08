@@ -2884,7 +2884,14 @@ expression: "JsonSchema::default().export(&phased, specta_serde::PhasesFormat).u
         },
         {
           "additionalProperties": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "const": "A"
+              }
+            ]
           },
           "type": "object"
         }

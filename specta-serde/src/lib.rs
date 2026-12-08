@@ -4128,14 +4128,13 @@ fn transform_internal_variant(
     widen_tag: bool,
     mode: PhaseRewrite,
 ) -> Result<Variant, Error> {
-    let mut fields: Vec<(Cow<'static, str>, Field)> = vec![(
-        Cow::Owned(tag.to_string()),
-        Field::new(if widen_tag {
-            DataType::Primitive(Primitive::str)
-        } else {
-            string_literal_datatype(serialized_name.clone())
-        }),
-    )];
+    let tag_ty = if widen_tag {
+        DataType::Primitive(Primitive::str)
+    } else {
+        string_literal_datatype(serialized_name.clone())
+    };
+    let mut fields: Vec<(Cow<'static, str>, Field)> =
+        vec![(Cow::Owned(tag.to_string()), Field::new(tag_ty.clone()))];
 
     match &variant.fields {
         Fields::Unit => {}
@@ -4321,6 +4320,21 @@ fn transform_internal_variant(
                 } else {
                     payload.replacement.unwrap_or(payload_ty)
                 };
+                // Serde writes the tag as a sibling entry of a map payload, so
+                // an index signature whose keys may include the tag would
+                // demand that entry's value be both the tag literal and the
+                // map's value type. Widen the values instead; see
+                // `widen_internal_tag_map_payload`.
+                if let Some(widened) = widen_internal_tag_map_payload(
+                    &payload_ty,
+                    tag,
+                    &tag_ty,
+                    original_types,
+                    mode,
+                    &mut HashSet::new(),
+                )? {
+                    payload_ty = widened;
+                }
                 let surrounding_keys = FlattenedKeys {
                     exact: fields.iter().map(|(name, _)| name.to_string()).collect(),
                     any: false,
@@ -4339,6 +4353,259 @@ fn transform_internal_variant(
     }
 
     Ok(clone_variant_with_named_fields(variant, fields))
+}
+
+/// Widens a map payload's value type so it also accepts the internal tag's
+/// literal, making `{ tag: "Variant" } & { [key in string]: V }` inhabitable.
+///
+/// Serde's internally tagged serializer writes the tag as one more entry of
+/// the payload map (`{"t":"Variant","k1":v1}`). When the map's keys can be
+/// the tag name, the tag entry's value is the tag literal, not `V`, so the
+/// exported index signature must accept both. Widening the value type keeps
+/// the tag's literal type (unlike widening the tag field, which would lose
+/// discriminant narrowing) and leaves every non-tag key's type untouched.
+///
+/// The payload is resolved through newtype/transparent structs and named
+/// references so a wrapper around the map is widened at this use site. A
+/// reference's declaration is shared, so it is inlined here rather than
+/// mutated: only the map spine is copied, and its key/value types keep
+/// whatever references they had.
+///
+/// Returns `None` when the payload is not a map whose keys can include the
+/// tag, leaving the existing lowering untouched.
+fn widen_internal_tag_map_payload(
+    ty: &DataType,
+    tag: &str,
+    tag_ty: &DataType,
+    original_types: &Types,
+    mode: PhaseRewrite,
+    seen: &mut HashSet<Reference>,
+) -> Result<Option<DataType>, Error> {
+    if let Some(converted) = conversion_datatype_for_mode(ty, mode)?
+        && converted != *ty
+    {
+        return widen_internal_tag_map_payload(&converted, tag, tag_ty, original_types, mode, seen);
+    }
+
+    match ty {
+        DataType::Map(map)
+            if map_key_can_be_tag(map.key_ty(), tag, original_types, mode, seen)? =>
+        {
+            let mut map = map.clone();
+            map.set_value_ty(widen_map_value_for_tag(
+                map.value_ty().clone(),
+                tag_ty.clone(),
+            ));
+            Ok(Some(DataType::Map(map)))
+        }
+        DataType::Reference(Reference::Named(reference)) => {
+            let Some(body) = resolved_reference_payload(reference, original_types) else {
+                return Ok(None);
+            };
+            let key = Reference::Named(reference.clone());
+            if !seen.insert(key.clone()) {
+                return Ok(None);
+            }
+            let widened =
+                widen_internal_tag_map_payload(&body, tag, tag_ty, original_types, mode, seen)?;
+            seen.remove(&key);
+            Ok(widened)
+        }
+        DataType::Struct(strct) => {
+            let Some(inner_ty) = single_wire_payload(strct, mode)? else {
+                return Ok(None);
+            };
+            widen_internal_tag_map_payload(inner_ty, tag, tag_ty, original_types, mode, seen)
+        }
+        DataType::Intersection(parts) => {
+            let mut widened = Vec::with_capacity(parts.len());
+            let mut changed = false;
+            for part in parts {
+                match widen_internal_tag_map_payload(part, tag, tag_ty, original_types, mode, seen)?
+                {
+                    Some(part) => {
+                        changed = true;
+                        widened.push(part);
+                    }
+                    None => widened.push(part.clone()),
+                }
+            }
+            Ok(changed.then_some(DataType::Intersection(widened)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The declaration body a named reference points at, with its use-site
+/// generic arguments substituted. Inline references carry their own body.
+fn resolved_reference_payload(reference: &NamedReference, types: &Types) -> Option<DataType> {
+    match &reference.inner {
+        NamedReferenceType::Inline { dt, .. } => Some((**dt).clone()),
+        NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => {
+            let mut body = types.get(reference)?.ty.clone()?;
+            substitute_generics(&mut body, named_reference_generics(reference));
+            Some(body)
+        }
+    }
+}
+
+/// The payload a newtype or `#[serde(transparent)]` struct writes in place of
+/// itself, when every other field is genuinely absent from the wire.
+fn single_wire_payload(strct: &Struct, mode: PhaseRewrite) -> Result<Option<&DataType>, Error> {
+    let transparent = SerdeContainerAttrs::from_attributes(&strct.attributes)?
+        .is_some_and(|attrs| attrs.transparent);
+    match &strct.fields {
+        Fields::Unit => Ok(None),
+        Fields::Unnamed(unnamed) if transparent || unnamed.fields.len() == 1 => {
+            sole_live_payload(unnamed.fields.iter(), mode)
+        }
+        Fields::Named(named) if transparent => {
+            sole_live_payload(named.fields.iter().map(|(_, field)| field), mode)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn sole_live_payload<'a>(
+    fields: impl Iterator<Item = &'a Field>,
+    mode: PhaseRewrite,
+) -> Result<Option<&'a DataType>, Error> {
+    let mut payload = None;
+    for field in fields {
+        match &field.ty {
+            Some(_) if payload.is_some() => return Ok(None),
+            Some(ty) => payload = Some(ty),
+            None if !should_skip_field_for_mode(field, mode)? => return Ok(None),
+            None => {}
+        }
+    }
+
+    Ok(payload)
+}
+
+/// Whether a map key type can serialize to the internal tag's name.
+///
+/// String-like keys can be any string. A unit-only enum key is a finite set of
+/// literals, so it only collides when the tag is one of them. Anything whose
+/// key set isn't statically known is treated as colliding: widening a value
+/// type that didn't need it is harmless, while missing a collision exports an
+/// uninhabitable type.
+fn map_key_can_be_tag(
+    key: &DataType,
+    tag: &str,
+    original_types: &Types,
+    mode: PhaseRewrite,
+    seen: &mut HashSet<Reference>,
+) -> Result<bool, Error> {
+    match key {
+        DataType::Primitive(Primitive::str | Primitive::char) => Ok(true),
+        DataType::Primitive(_) => Ok(false),
+        DataType::Generic(_) | DataType::Reference(Reference::Opaque(_)) => Ok(true),
+        DataType::Enum(enm) => enum_key_can_be_tag(enm, tag, mode),
+        DataType::Reference(Reference::Named(reference)) => {
+            let Some(body) = resolved_reference_payload(reference, original_types) else {
+                return Ok(true);
+            };
+            let key = Reference::Named(reference.clone());
+            if !seen.insert(key.clone()) {
+                return Ok(true);
+            }
+            let can_be_tag = map_key_can_be_tag(&body, tag, original_types, mode, seen)?;
+            seen.remove(&key);
+            Ok(can_be_tag)
+        }
+        DataType::Struct(strct) => match single_wire_payload(strct, mode)? {
+            Some(inner_ty) => map_key_can_be_tag(inner_ty, tag, original_types, mode, seen),
+            None => Ok(true),
+        },
+        DataType::Intersection(parts) => {
+            for part in parts {
+                if !map_key_can_be_tag(part, tag, original_types, mode, seen)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        DataType::List(_) | DataType::Map(_) | DataType::Nullable(_) | DataType::Tuple(_) => {
+            Ok(false)
+        }
+    }
+}
+
+/// Whether a unit-only enum key serializes to the tag name. The declaration
+/// carries source names, so serde renames are applied here for the phase
+/// being lowered (a map key that deserializes from an alias collides too).
+fn enum_key_can_be_tag(enm: &Enum, tag: &str, mode: PhaseRewrite) -> Result<bool, Error> {
+    if !matches!(
+        EnumRepr::from_attrs(&enm.attributes),
+        Ok(EnumRepr::External)
+    ) {
+        return Ok(true);
+    }
+
+    let container_attrs = SerdeContainerAttrs::from_attributes(&enm.attributes)?;
+    for (name, variant) in &enm.variants {
+        if !matches!(variant.fields, Fields::Unit) {
+            return Ok(true);
+        }
+
+        let variant_attrs = SerdeVariantAttrs::from_attributes(&variant.attributes)?;
+        if let Some(attrs) = &variant_attrs {
+            if variant_is_skipped_for_mode(attrs, mode) {
+                continue;
+            }
+            if attrs.other {
+                return Ok(true);
+            }
+        }
+
+        // Check each direction separately rather than asking for the
+        // unified name: a conflicting serialize/deserialize rename is not an
+        // error here, it just means the key has two possible wire names.
+        let directions: &[PhaseRewrite] = match mode {
+            PhaseRewrite::Serialize => &[PhaseRewrite::Serialize],
+            PhaseRewrite::Deserialize => &[PhaseRewrite::Deserialize],
+            PhaseRewrite::Unified => &[PhaseRewrite::Serialize, PhaseRewrite::Deserialize],
+        };
+        for direction in directions {
+            if serialized_variant_name(name, variant, &container_attrs, *direction)? == tag {
+                return Ok(true);
+            }
+        }
+
+        let aliases_collide = !matches!(mode, PhaseRewrite::Serialize)
+            && variant_attrs
+                .as_ref()
+                .is_some_and(|attrs| attrs.aliases.iter().any(|alias| alias == tag));
+        if aliases_collide {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+fn widen_map_value_for_tag(value: DataType, tag_ty: DataType) -> DataType {
+    if value == tag_ty {
+        return value;
+    }
+
+    let mut union = Enum::default();
+    for ty in [value, tag_ty] {
+        union.variants.push((
+            Cow::Borrowed(""),
+            Variant::unnamed().field(Field::new(ty)).build(),
+        ));
+    }
+    // This synthetic union is already in its final exported shape; see
+    // `specta_serde:enum_repr_rewritten`.
+    union
+        .attributes
+        .insert("specta_serde:enum_repr_rewritten", true);
+    union
+        .attributes
+        .insert("specta_serde:internal_tag_map_value", true);
+    DataType::Enum(union)
 }
 
 fn named_fields_datatype(fields: Vec<(Cow<'static, str>, Field)>) -> DataType {

@@ -734,10 +734,10 @@ expression: output
 	*
 	* @typedef {{
 	* 	type: "A",
-	* } & { [key in string]: string }} InternallyTaggedD
+	* } & { [key in string]: string | "A" }} InternallyTaggedD
 	* @property {{
 	* 	type: "A",
-	* } & { [key in string]: string }} A
+	* } & { [key in string]: string | "A" }} A
 	*
 	* @typedef {{ type: "A" }} InternallyTaggedE
 	* @property {{ type: "A" }} A

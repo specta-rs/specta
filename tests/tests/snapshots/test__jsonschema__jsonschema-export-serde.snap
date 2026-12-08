@@ -2416,7 +2416,14 @@ expression: "JsonSchema::default().export(&types, specta_serde::Format).unwrap()
         },
         {
           "additionalProperties": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "const": "A"
+              }
+            ]
           },
           "type": "object"
         }

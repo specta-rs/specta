@@ -992,10 +992,10 @@ Issue221External: /**
 InternallyTaggedD: /**
 	* @typedef {{
 	* 	type: "A",
-	* } & { [key in string]: string }} InternallyTaggedD
+	* } & { [key in string]: string | "A" }} InternallyTaggedD
 	* @property {{
 	* 	type: "A",
-	* } & { [key in string]: string }} A
+	* } & { [key in string]: string | "A" }} A
 	*/
 
 InternallyTaggedE: /**

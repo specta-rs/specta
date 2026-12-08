@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 use specta::{Format as _, Type, Types, datatype::DataType};
+use specta_typescript::Typescript;
+use std::collections::HashMap;
 
 #[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
 #[specta(collect = false)]
@@ -1690,5 +1692,153 @@ fn find_external_reference(ty: &DataType) -> Option<&specta::datatype::NamedRefe
         DataType::Primitive(_)
         | DataType::Reference(specta::datatype::Reference::Opaque(_))
         | DataType::Generic(_) => None,
+    }
+}
+
+// Serde writes the internal tag as a sibling of the payload map's entries:
+// `Variant(HashMap<String, i32>)` serializes to `{"t":"Variant","k1":1}`. The
+// map's value type therefore has to accept the tag literal too, or the
+// exported `{t: "Variant"} & {[key in string]: i32}` is uninhabitable.
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalTagMapPayload {
+    Variant(HashMap<String, i32>),
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct TransparentMapPayload(HashMap<String, i32>);
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalTagTransparentMapPayload {
+    Variant(TransparentMapPayload),
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize, Hash, Eq)]
+#[specta(collect = false)]
+enum LiteralMapKey {
+    A,
+    B,
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize, Hash, Eq)]
+#[specta(collect = false)]
+enum MapKeyWithTag {
+    A,
+    #[serde(rename = "t")]
+    T,
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalTagLiteralKeyMapPayload {
+    Variant(HashMap<LiteralMapKey, i32>),
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalTagRenamedKeyMapPayload {
+    Variant(HashMap<MapKeyWithTag, i32>),
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize, Hash, Eq)]
+#[specta(collect = false)]
+#[allow(non_camel_case_types)]
+enum PlainMapKeyWithTag {
+    A,
+    t,
+}
+
+#[derive(Debug, PartialEq, Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(tag = "t")]
+enum InternalTagPlainKeyMapPayload {
+    Variant(HashMap<PlainMapKeyWithTag, i32>),
+}
+
+fn normalize_internal_tag_ts(rendered: &str) -> String {
+    rendered
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(", }", " }")
+}
+
+fn export_internal_tag_ts<T: Type>() -> String {
+    let rendered = Typescript::default()
+        .export(&Types::default().register::<T>(), specta_serde::Format)
+        .expect("typescript export should succeed");
+    normalize_internal_tag_ts(&rendered)
+}
+
+#[test]
+fn internally_tagged_map_payload_widens_values_to_accept_the_tag() {
+    let value = InternalTagMapPayload::Variant(HashMap::from([("k1".to_string(), 1)]));
+    let json = serde_json::to_value(&value).unwrap();
+    assert_eq!(json, serde_json::json!({ "t": "Variant", "k1": 1 }));
+    assert_eq!(
+        serde_json::from_value::<InternalTagMapPayload>(json).unwrap(),
+        value
+    );
+
+    let rendered = export_internal_tag_ts::<InternalTagMapPayload>();
+    assert!(
+        rendered.contains("t: \"Variant\""),
+        "the internal tag must keep its literal type: {rendered}"
+    );
+    assert!(
+        rendered.contains("{ [key in string]: number | \"Variant\" }"),
+        "the map values must also accept the tag literal: {rendered}"
+    );
+}
+
+#[test]
+fn internally_tagged_map_payload_widens_through_a_transparent_wrapper() {
+    let value =
+        InternalTagTransparentMapPayload::Variant(TransparentMapPayload(HashMap::from([(
+            "k1".to_string(),
+            1,
+        )])));
+    let json = serde_json::to_value(&value).unwrap();
+    assert_eq!(json, serde_json::json!({ "t": "Variant", "k1": 1 }));
+    assert_eq!(
+        serde_json::from_value::<InternalTagTransparentMapPayload>(json).unwrap(),
+        value
+    );
+
+    let rendered = export_internal_tag_ts::<InternalTagTransparentMapPayload>();
+    assert!(
+        rendered.contains("{ [key in string]: number | \"Variant\" }"),
+        "a map reached through a transparent wrapper must be widened at the \
+         variant: {rendered}"
+    );
+    assert!(
+        rendered.contains("export type TransparentMapPayload = { [key in string]: number };"),
+        "the shared wrapper declaration must not be widened for one variant: {rendered}"
+    );
+}
+
+#[test]
+fn internally_tagged_map_payload_only_widens_when_a_key_can_be_the_tag() {
+    let literal = export_internal_tag_ts::<InternalTagLiteralKeyMapPayload>();
+    assert!(
+        !literal.contains("| \"Variant\""),
+        "a literal key set that cannot contain `t` needs no widening: {literal}"
+    );
+
+    for rendered in [
+        export_internal_tag_ts::<InternalTagRenamedKeyMapPayload>(),
+        export_internal_tag_ts::<InternalTagPlainKeyMapPayload>(),
+    ] {
+        assert!(
+            rendered.contains("number | \"Variant\""),
+            "a key named `t` collides with the tag and must be widened: {rendered}"
+        );
     }
 }

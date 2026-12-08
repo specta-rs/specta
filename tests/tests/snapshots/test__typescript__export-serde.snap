@@ -554,7 +554,7 @@ Issue221External: export type Issue221External = ({ A: {
 
 InternallyTaggedD: export type InternallyTaggedD = {
 	type: "A",
-} & { [key in string]: string };
+} & { [key in string]: string | "A" };
 
 InternallyTaggedE: export type InternallyTaggedE = { type: "A" };
 
