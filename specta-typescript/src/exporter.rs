@@ -1316,7 +1316,7 @@ fn cleanup_stale_files(
     Ok(())
 }
 
-fn exported_type_name(exporter: &Exporter, ndt: &NamedDataType) -> Cow<'static, str> {
+fn exported_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<'a, str> {
     match exporter.layout {
         Layout::ModulePrefixedName => {
             let mut s = ndt.module_path.split("::").collect::<Vec<_>>().join("_");
@@ -1326,7 +1326,7 @@ fn exported_type_name(exporter: &Exporter, ndt: &NamedDataType) -> Cow<'static, 
             s.push_str(&ndt.name);
             Cow::Owned(s)
         }
-        _ => ndt.name.clone(),
+        _ => Cow::Borrowed(ndt.name.as_ref()),
     }
 }
 

@@ -113,7 +113,9 @@ fn module_prefixed_type_name(ndt: &NamedDataType) -> String {
 fn exported_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<'a, str> {
     match exporter.layout {
         Layout::ModulePrefixedName => Cow::Owned(module_prefixed_type_name(ndt)),
-        _ => ndt.name.clone(),
+        // Borrow the name: it lives as long as the graph, so cloning it here
+        // copies a `String` that the caller only reads.
+        _ => Cow::Borrowed(ndt.name.as_ref()),
     }
 }
 
@@ -122,7 +124,7 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
         Layout::ModulePrefixedName => Cow::Owned(module_prefixed_type_name(ndt)),
         Layout::Namespaces => {
             if ndt.module_path.is_empty() {
-                ndt.name.clone()
+                Cow::Borrowed(ndt.name.as_ref())
             } else {
                 let mut path =
                     ndt.module_path
@@ -140,7 +142,7 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
             let current_module_path = crate::references::current_module_path().unwrap_or_default();
 
             if ndt.module_path == current_module_path {
-                ndt.name.clone()
+                Cow::Borrowed(ndt.name.as_ref())
             } else {
                 let mut path = crate::exporter::module_alias(&ndt.module_path);
                 path.push('.');
@@ -148,7 +150,7 @@ fn referenced_type_name<'a>(exporter: &Exporter, ndt: &'a NamedDataType) -> Cow<
                 Cow::Owned(path)
             }
         }
-        _ => ndt.name.clone(),
+        _ => Cow::Borrowed(ndt.name.as_ref()),
     }
 }
 
