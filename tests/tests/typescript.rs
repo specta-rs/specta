@@ -1219,6 +1219,52 @@ fn module_path_segments_are_normalised_for_identifiers() {
 }
 
 #[test]
+fn files_layout_escapes_a_top_level_index_module() {
+    // The root `index.ts` holds the root types and framework runtime. A Rust
+    // module named `index` used to write its file to the same path, and was
+    // then silently overwritten by the root file, leaving its references
+    // dangling.
+    use specta::datatype::Struct;
+
+    let mut types = Types::default();
+    let mut inner = NamedDataType::new("Inner");
+    inner.module_path = "index".into();
+    inner.ty = Some(
+        Struct::named()
+            .field("a", DataType::Primitive(Primitive::str))
+            .build(),
+    );
+    let inner = types.declare(inner);
+
+    let mut root = NamedDataType::new("Root");
+    root.module_path = "".into();
+    root.ty = Some(
+        Struct::named()
+            .field("inner", DataType::Reference(Reference::Named(inner)))
+            .build(),
+    );
+    types.declare(root);
+
+    let temp = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let temp = TempDir::new_in(temp).unwrap();
+    let path = temp.path().join("files");
+    Typescript::default()
+        .layout(Layout::Files)
+        .export_to(&path, &types, specta_serde::Format)
+        .unwrap();
+    let files = fs_to_string(&path).unwrap();
+
+    assert!(files.contains("$index.ts ("), "{files}");
+    assert!(
+        files.contains("import type * as index from \"./$index\";"),
+        "{files}"
+    );
+    assert!(files.contains("inner: index.Inner"), "{files}");
+    temp.close().unwrap();
+}
+
+#[test]
 fn typescript_module_prefixed_root_has_no_empty_prefix() {
     let mut types = Types::default();
     {

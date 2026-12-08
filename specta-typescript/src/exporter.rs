@@ -360,7 +360,15 @@ impl Exporter {
                         continue;
                     }
 
-                    let mut path = path.join(name);
+                    // `index.ts` at the root is reserved for the root types and
+                    // framework runtime, so a top-level Rust `index` module must
+                    // not write over it.
+                    let file_name = if module.module_path == "index" {
+                        "$index"
+                    } else {
+                        *name
+                    };
+                    let mut path = path.join(file_name);
                     let mut out = render_file_header(exporter)?;
 
                     let has_types =
@@ -1417,11 +1425,21 @@ fn module_import_block(
 }
 
 fn module_import_path(from_module_path: &str, to_module_path: &str) -> String {
-    fn module_file_segments(module_path: &str) -> Vec<&str> {
+    fn module_file_segments(module_path: &str) -> Vec<Cow<'_, str>> {
         if module_path.is_empty() {
-            vec!["index"]
+            vec![Cow::Borrowed("index")]
         } else {
-            module_path.split("::").collect()
+            module_path
+                .split("::")
+                .enumerate()
+                .map(|(index, segment)| match (index, segment) {
+                    // A top-level `index` module is written to `$index.ts`
+                    // (see `export_to`), because the root `index.ts` holds the
+                    // root types and runtime.
+                    (0, "index") => Cow::Borrowed("$index"),
+                    _ => Cow::Borrowed(segment),
+                })
+                .collect()
         }
     }
 
@@ -1437,16 +1455,18 @@ fn module_import_path(from_module_path: &str, to_module_path: &str) -> String {
 
     let mut relative_parts = Vec::new();
     relative_parts.extend(std::iter::repeat_n(
-        "..",
+        "..".to_string(),
         from_dir_segments.len().saturating_sub(shared),
     ));
-    relative_parts.extend(to_file_segments.iter().skip(shared).copied());
+    relative_parts.extend(
+        to_file_segments
+            .iter()
+            .skip(shared)
+            .map(|segment| segment.to_string()),
+    );
 
-    if relative_parts
-        .first()
-        .is_none_or(|v| *v != "." && *v != "..")
-    {
-        relative_parts.insert(0, ".");
+    if relative_parts.first().is_none_or(|v| v != "." && v != "..") {
+        relative_parts.insert(0, ".".to_string());
     }
 
     relative_parts.join("/")
