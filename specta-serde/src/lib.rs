@@ -563,7 +563,7 @@ impl specta::Format for PhasesFormat {
             return Ok(Cow::Borrowed(dt));
         }
 
-        let mapped = prefer_registered_definition(types, dt, || {
+        let map = || {
             let mut selected = select_phase_datatype(dt, types, Phase::Serialize);
 
             // Only the serialize phase is selected and rewritten here, so
@@ -586,9 +586,22 @@ impl specta::Format for PhasesFormat {
                 None,
             )?;
             Ok(selected)
-        })?;
+        };
 
-        Ok(Cow::Owned(mapped))
+        // A plain reference that reaches here targets a phase wrapper (see
+        // `unchanged_by_map_type`), and no declaration body is one: a body that
+        // is not split references only declarations that are not split, a twin
+        // references twins, and a wrapper is an enum. The body scan in
+        // `prefer_registered_definition` therefore cannot match. Each root an
+        // app registers is such a reference once its type splits, so skipping
+        // the scan keeps a root from being compared with every body.
+        if let DataType::Reference(Reference::Named(reference)) = dt
+            && matches!(reference.inner, NamedReferenceType::Reference { .. })
+        {
+            return Ok(Cow::Owned(map()?));
+        }
+
+        Ok(Cow::Owned(prefer_registered_definition(types, dt, map)?))
     }
 }
 
@@ -678,8 +691,9 @@ pub(crate) fn unchanged_by_map_type(dt: &DataType, types: &Types) -> bool {
 ///
 /// This runs only for a node whose mapping *changed* or failed and that is not
 /// a body by address, so a whole-graph export does not reach it. It is reached
-/// for a node that `map_types` did not rewrite - a root referencing a split
-/// type, or a single-datatype fragment whose top-level node is one.
+/// for a single-datatype fragment whose top-level node is a body copy. A root
+/// referencing a split type never reaches it: `PhasesFormat::map_type` maps a
+/// plain reference without the scan.
 fn datatype_is_registered_definition(types: &Types, dt: &DataType) -> bool {
     types.is_declaration_body(dt)
         || types
