@@ -135,17 +135,17 @@ pub(crate) fn lower_runtime_attributes<'a>(
     generics: Option<crate::derive::GenericsContext<'_>>,
 ) -> Result<Option<TokenStream>> {
     Ok(match scope {
-        Scope::Container => parse_container_attrs(raw_attrs)?.map(|attrs| {
+        Scope::Container => parse_container_attrs(raw_attrs)?.and_then(|attrs| {
             write(
                 &target,
                 container_entries(type_trait, attrs, Conversions::Resolve(generics)),
             )
         }),
         Scope::Variant => {
-            parse_variant_attrs(raw_attrs)?.map(|attrs| write(&target, variant_entries(attrs)))
+            parse_variant_attrs(raw_attrs)?.and_then(|attrs| write(&target, variant_entries(attrs)))
         }
         Scope::Field => {
-            parse_field_attrs(raw_attrs)?.map(|attrs| write(&target, field_entries(attrs)))
+            parse_field_attrs(raw_attrs)?.and_then(|attrs| write(&target, field_entries(attrs)))
         }
     })
 }
@@ -162,7 +162,7 @@ pub(crate) fn lower_declaration_attributes<'a>(
     target: AttributeTarget,
     raw_attrs: impl Iterator<Item = &'a Attribute>,
 ) -> Result<Option<TokenStream>> {
-    Ok(parse_container_attrs(raw_attrs)?.map(|attrs| {
+    Ok(parse_container_attrs(raw_attrs)?.and_then(|attrs| {
         write(
             &target,
             container_entries(type_trait, attrs, Conversions::SourceOnly),
@@ -180,14 +180,24 @@ enum Conversions<'a> {
 }
 
 /// Writes `entries` to `target`, as statements or as chained calls.
-fn write(target: &AttributeTarget, entries: Vec<AttributeEntry>) -> TokenStream {
+///
+/// Returns `None` when there is nothing to write. An attribute list that only
+/// carries keys Specta does not lower — `#[serde(bound = "..")]`,
+/// `#[serde(crate = "..")]` or an unknown one — would otherwise still produce an
+/// empty `Some`, which makes callers emit an empty block and take the slow path
+/// around `Field`.
+fn write(target: &AttributeTarget, entries: Vec<AttributeEntry>) -> Option<TokenStream> {
+    if entries.is_empty() {
+        return None;
+    }
+
     let keys = entries.iter().map(|(key, _)| key);
     let values = entries.iter().map(|(_, value)| value);
 
     // Each entry is one token template rather than a `quote!` of its own that is
     // then copied into this one: the values carry a string literal and a method
     // call each, so the second pass doubled the cost of the common case.
-    match target {
+    Some(match target {
         AttributeTarget::Statements(target) => {
             // A place expression like `e.attributes`, already a group so that
             // interpolating it once per entry does not copy its tokens each time.
@@ -195,7 +205,7 @@ fn write(target: &AttributeTarget, entries: Vec<AttributeEntry>) -> TokenStream 
             quote!(#( #target.insert(#keys, #values); )*)
         }
         AttributeTarget::Chain => quote!(#( .attribute(#keys, #values) )*),
-    }
+    })
 }
 
 fn parse_container_attrs<'a>(
