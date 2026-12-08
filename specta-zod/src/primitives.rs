@@ -1060,6 +1060,18 @@ fn datatype(
     Ok(())
 }
 
+/// A Rust `String` is always valid UTF-8, so it can never contain a lone
+/// UTF-16 surrogate. JavaScript strings can, so both string schemas reject
+/// them. With the `u` flag the character class only matches unpaired
+/// surrogates, not the halves of a surrogate pair.
+const STR_SCHEMA: &str = r"z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))";
+
+/// A Rust `char` is one Unicode scalar value, so it is never a lone surrogate
+/// and never an empty string. `[...value].length` counts code points, so it
+/// alone accepts a single lone surrogate; the extra check rejects it.
+const CHAR_SCHEMA: &str =
+    r"z.string().refine((value) => [...value].length === 1 && !/[\uD800-\uDFFF]/u.test(value))";
+
 fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'static str, Error> {
     use Primitive::*;
 
@@ -1076,8 +1088,8 @@ fn primitive_dt(p: &Primitive, location: Vec<Cow<'static, str>>) -> Result<&'sta
             return Err(Error::bigint_forbidden(location.join(".")));
         }
         Primitive::bool => "z.boolean()",
-        str => "z.string()",
-        char => "z.string().refine((value) => [...value].length === 1)",
+        str => STR_SCHEMA,
+        char => CHAR_SCHEMA,
     })
 }
 
@@ -1223,10 +1235,8 @@ fn map_key_datatype(
     type_render_stack: &mut TypeRenderStack,
 ) -> Result<(), Error> {
     match dt {
-        DataType::Primitive(Primitive::str) => s.push_str("z.string()"),
-        DataType::Primitive(Primitive::char) => {
-            s.push_str("z.string().refine((value) => [...value].length === 1)")
-        }
+        DataType::Primitive(Primitive::str) => s.push_str(STR_SCHEMA),
+        DataType::Primitive(Primitive::char) => s.push_str(CHAR_SCHEMA),
         DataType::Primitive(Primitive::bool) => s.push_str(r#"z.enum(["true", "false"])"#),
         DataType::Primitive(Primitive::i8) => s.push_str(
             r"z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -128 && Number(value) <= 127)",

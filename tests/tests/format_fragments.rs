@@ -158,7 +158,7 @@ fn zod_framework_inline() {
                 .export(&Types::default(), Contract)
                 .map_err(|err| err.to_string())
         },
-        "z.string()",
+        r"z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))",
         "z.int()",
     );
 }
@@ -450,7 +450,7 @@ fn zod_framework_inline_borrowed_replacement() {
                 .export(&Types::default(), format)
                 .map_err(|err| err.to_string())
         },
-        "z.string()",
+        r"z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value))",
         "z.int()",
     );
 }

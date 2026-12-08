@@ -305,9 +305,13 @@ fn zod_define_map_key_uses_a_valid_typescript_property_key() {
         out.contains("values: Partial<{ [key in string]: string }>"),
         "unexpected export: {out}"
     );
-    assert!(out.contains("values: z.record(z.string(), z.string())"));
+    assert!(out.contains(
+        r"values: z.record(z.string(), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"
+    ));
     assert!(out.contains("named: Partial<{ [key in string]: string }>"));
-    assert!(out.contains("named: z.record(z.string(), z.string())"));
+    assert!(out.contains(
+        r"named: z.record(z.string(), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"
+    ));
     assert!(!out.contains("[key in unknown]"));
 }
 
@@ -1203,14 +1207,52 @@ struct ZodWireTypes {
 #[test]
 fn zod_char_and_json_map_key_wire_schemas() {
     let rendered = export_for::<ZodWireTypes>().unwrap();
-    assert!(rendered.contains("[...value].length === 1"));
     assert!(rendered.contains(
-        r"z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string())"
+        r"character: z.string().refine((value) => [...value].length === 1 && !/[\uD800-\uDFFF]/u.test(value))"
     ));
-    assert!(rendered.contains(r#"z.partialRecord(z.enum(["true", "false"]), z.string())"#));
     assert!(rendered.contains(
-        r#"z.partialRecord(z.union([z.literal("First"), z.literal("Second")]), z.string())"#
+        r"z.record(z.string().regex(/^-?\d+$/).refine((value) => Number(value) >= -2147483648 && Number(value) <= 2147483647), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"
     ));
+    assert!(rendered.contains(
+        r#"z.partialRecord(z.enum(["true", "false"]), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"#
+    ));
+    assert!(rendered.contains(
+        r#"z.partialRecord(z.union([z.literal("First"), z.literal("Second")]), z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)))"#
+    ));
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct ZodStringSurrogates {
+    text: String,
+    character: char,
+    keys: HashMap<String, String>,
+}
+
+#[test]
+fn zod_strings_reject_lone_surrogates() {
+    // A Rust `String` is always valid UTF-8 and a `char` is always one Unicode
+    // scalar value, so neither can hold a lone UTF-16 surrogate. JavaScript
+    // strings can, so the schemas must reject one; Valibot and Effect already
+    // do.
+    let rendered = export_for::<ZodStringSurrogates>().unwrap();
+    let reject = r"!/[\uD800-\uDFFF]/u.test(value)";
+    assert!(
+        rendered.contains(&format!("text: z.string().refine((value) => {reject})")),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "character: z.string().refine((value) => [...value].length === 1 && {reject})"
+        )),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "keys: z.record(z.string().refine((value) => {reject}), z.string().refine((value) => {reject}))"
+        )),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -1402,7 +1444,9 @@ fn zod_datatype_generics_comments_and_escaping() {
         "export function ZodGenericDefaultsSchema<T extends z.ZodType, U extends z.ZodType>(T: T, U: U): z.ZodType<ZodGenericDefaults<z.output<T>, z.output<U>>>;"
     ));
     assert!(rendered.contains("z.array(z.number().nullable())"));
-    assert!(rendered.contains("z.record(z.string(), z.int().min(0).max(65535))"));
+    assert!(rendered.contains(
+        r"z.record(z.string().refine((value) => !/[\uD800-\uDFFF]/u.test(value)), z.int().min(0).max(65535))"
+    ));
     assert!(rendered.contains("z.lazy(() => ZLaterReferenceSchema)"));
     assert!(rendered.contains("ZodFlattenOuterSchema"));
     assert!(rendered.contains(".and("));

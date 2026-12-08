@@ -43,6 +43,8 @@ enum FiniteKey {
 #[derive(Type, Serialize, Deserialize)]
 struct WireTypes {
     character: char,
+    optional_text: Option<String>,
+    char_keys: HashMap<char, String>,
     integer_keys: HashMap<i32, String>,
     boolean_keys: HashMap<bool, String>,
     newtype_keys: HashMap<IntegerKey, String>,
