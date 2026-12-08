@@ -385,44 +385,80 @@ fn validate_member_names(exporter: &Swift, types: &Types) -> Result<(), Error> {
             continue;
         };
 
-        let members = match ty {
-            DataType::Struct(strct) => match &strct.fields {
-                Fields::Named(fields) => fields
-                    .fields
-                    .iter()
-                    .filter(|(_, field)| field.ty.is_some())
-                    .map(|(name, _)| (exporter.naming.convert_field(name), name.as_ref()))
-                    .collect::<Vec<_>>(),
-                Fields::Unit | Fields::Unnamed(_) => continue,
-            },
-            DataType::Enum(enm) => enm
-                .variants
-                .iter()
-                .filter(|(_, variant)| !variant.skip)
-                .map(|(name, _)| (exporter.naming.convert_enum_case(name), name.as_ref()))
-                .collect::<Vec<_>>(),
-            _ => continue,
-        };
+        match ty {
+            DataType::Struct(strct) => {
+                let Fields::Named(fields) = &strct.fields else {
+                    continue;
+                };
+                validate_members(
+                    fields
+                        .fields
+                        .iter()
+                        .filter(|(_, field)| field.ty.is_some())
+                        .map(|(name, _)| (exporter.naming.convert_field(name), name.as_ref())),
+                    &ndt.name,
+                )?;
+            }
+            DataType::Enum(enm) => {
+                validate_members(
+                    enm.variants
+                        .iter()
+                        .filter(|(_, variant)| !variant.skip)
+                        .map(|(name, _)| (exporter.naming.convert_enum_case(name), name.as_ref())),
+                    &ndt.name,
+                )?;
 
-        let mut seen = HashMap::<String, String>::new();
-        for (swift_name, wire_name) in members {
-            if !is_valid_swift_identifier(&swift_name) {
-                return Err(Error::InvalidIdentifier(format!(
-                    "member {wire_name:?} of {:?} renders as Swift identifier {swift_name:?}",
-                    ndt.name
-                )));
+                // A named-field variant becomes a wrapper struct whose fields
+                // are properties of their own, so they need the same checks.
+                // `wrapper_fields` returns the fields the wrapper actually
+                // declares: a serde-lowered external variant keeps its payload
+                // in a nested struct, not in the variant's own field list.
+                for (variant_name, variant) in &enm.variants {
+                    if variant.skip {
+                        continue;
+                    }
+                    let Some(fields) =
+                        crate::primitives::wrapper_fields(enm, variant_name, variant)
+                    else {
+                        continue;
+                    };
+                    validate_members(
+                        fields
+                            .into_iter()
+                            .filter(|(_, field)| field.ty.is_some())
+                            .map(|(name, _)| (exporter.naming.convert_field(name), name)),
+                        &format!("{}::{variant_name}", ndt.name),
+                    )?;
+                }
             }
-            if let Some(first) = seen.insert(swift_name.clone(), wire_name.to_string()) {
-                return Err(Error::DuplicateMemberName {
-                    type_name: ndt.name.to_string(),
-                    name: swift_name,
-                    first,
-                    second: wire_name.to_string(),
-                });
-            }
+            _ => continue,
         }
     }
 
+    Ok(())
+}
+
+/// Validate the Swift identifiers a set of members renders as.
+fn validate_members<'a>(
+    members: impl Iterator<Item = (String, &'a str)>,
+    owner: &str,
+) -> Result<(), Error> {
+    let mut seen = HashMap::<String, String>::new();
+    for (swift_name, wire_name) in members {
+        if !is_valid_swift_identifier(&swift_name) {
+            return Err(Error::InvalidIdentifier(format!(
+                "member {wire_name:?} of {owner:?} renders as Swift identifier {swift_name:?}"
+            )));
+        }
+        if let Some(first) = seen.insert(swift_name.clone(), wire_name.to_string()) {
+            return Err(Error::DuplicateMemberName {
+                type_name: owner.to_string(),
+                name: swift_name,
+                first,
+                second: wire_name.to_string(),
+            });
+        }
+    }
     Ok(())
 }
 

@@ -3021,6 +3021,60 @@ fn swift_escapes_keyword_type_names() {
     assert!(output.contains("public let keyword: `class`"), "{output}");
 }
 
+/// Fields of a named-field variant are emitted as a generated wrapper struct's
+/// properties, so they need the same identifier and duplicate checks as a plain
+/// struct's fields.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+enum InvalidVariantField {
+    Value {
+        #[serde(rename = "a\"b")]
+        quoted: u8,
+    },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+enum DuplicateVariantFields {
+    Value {
+        #[serde(rename = "foo")]
+        first: u8,
+        #[serde(rename = "Foo")]
+        second: u8,
+    },
+}
+
+#[test]
+fn swift_variant_wrapper_fields_are_validated() {
+    let invalid = Swift::default()
+        .export(
+            &Types::default().register::<InvalidVariantField>(),
+            specta_serde::Format,
+        )
+        .expect_err("a variant field renders as an invalid Swift property");
+    assert!(
+        invalid.to_string().contains("Invalid identifier"),
+        "{invalid}"
+    );
+    assert!(
+        invalid.to_string().contains("InvalidVariantField::Value"),
+        "{invalid}"
+    );
+
+    let duplicate = Swift::default()
+        .export(
+            &Types::default().register::<DuplicateVariantFields>(),
+            specta_serde::Format,
+        )
+        .expect_err("two variant fields render as the same Swift property");
+    assert!(
+        duplicate
+            .to_string()
+            .contains("Duplicate Swift member name"),
+        "{duplicate}"
+    );
+}
+
 #[test]
 fn swift_generated_variant_wrapper_names_are_validated() {
     let error = Swift::default()

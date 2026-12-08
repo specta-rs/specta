@@ -295,7 +295,7 @@ pub(crate) fn variant_wrapper_names(
 ///
 /// Returns `None` when the variant is not represented by a wrapper struct (its
 /// case carries the payload type directly, or it is a unit case).
-fn wrapper_fields<'a>(
+pub(crate) fn wrapper_fields<'a>(
     e: &Enum,
     variant_name: &str,
     variant: &'a Variant,
