@@ -71,7 +71,14 @@ impl Attributes {
     fn insert_value(&mut self, key: Cow<'static, str>, value: Arc<dyn DynAttributeValue>) {
         match self.0.iter_mut().find(|(k, _)| *k == key) {
             Some((_, slot)) => *slot = value,
-            None => self.0.push((key, value)),
+            None => {
+                // A container or field carries one or two attributes, and a
+                // vector grown by `push` reserves room for four. Growing one
+                // entry at a time keeps a typical collection at its exact size;
+                // the copies that costs stay small because collections do too.
+                self.0.reserve_exact(1);
+                self.0.push((key, value));
+            }
         }
     }
 
