@@ -2433,6 +2433,115 @@ fn a_rename_that_collides_after_sanitising_takes_a_suffix() {
     }
 }
 
+/// A custom format that projects `RenamedByFormat` onto the name `Bar`, as
+/// a format mapping a Rust type onto its wire name would.
+struct RenameToBar;
+
+impl Format for RenameToBar {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        let mut types = types.clone();
+        types.for_each_named_mut(|ndt| {
+            if ndt.name == "RenamedByFormat" {
+                ndt.name = "Bar".into();
+            }
+        });
+        Ok(std::borrow::Cow::Owned(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(dt))
+    }
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct RenamedByFormat {
+    #[allow(dead_code)]
+    value: u64,
+}
+
+/// An inline body whose Rust type is named what the format above renames a
+/// declaration to. Its module differs so the exporter would qualify both, not
+/// reject them as one key.
+mod inline_renamed {
+    use serde::{Deserialize, Serialize};
+    use specta::Type;
+
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false, inline)]
+    pub struct Bar {
+        #[allow(dead_code)]
+        pub other: u32,
+    }
+}
+
+fn assert_renamed_component_survives(document: &serde_json::Value) {
+    assert_eq!(
+        component_names(document),
+        ["Bar"],
+        "the temporary must not take the renamed component's name: {document}"
+    );
+    assert_eq!(
+        document["paths"]["/renamed"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+            ["$ref"],
+        "#/components/schemas/Bar",
+        "the user's component must keep its unqualified key: {document}"
+    );
+    let request = &document["paths"]["/renamed"]["post"]["requestBody"]["content"]["application/json"]
+        ["schema"];
+    assert!(
+        request.get("$ref").is_none(),
+        "the inline body stays in place: {request}"
+    );
+    assert_eq!(
+        request["properties"]["other"]["type"], "integer",
+        "{request}"
+    );
+}
+
+/// A format's `map_types` rename is what the components are keyed by, so a
+/// temporary declaration must avoid the renamed name, not the Rust one.
+#[test]
+fn a_format_rename_is_reserved_from_a_temporary_declaration() {
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/renamed")
+                .request_body::<inline_renamed::Bar>()
+                .response::<RenamedByFormat>(200, "Created"),
+        )
+        .export_document(&Types::default().register::<RenamedByFormat>(), RenameToBar)
+        .expect("export should succeed");
+
+    assert_renamed_component_survives(&document);
+}
+
+/// The same rename on a declaration with no module path: it keeps the
+/// unqualified key, so a temporary that took the renamed name would make the
+/// cleanup delete the user's component as if it were the temporary.
+#[test]
+fn an_unqualified_renamed_component_is_not_deleted_as_a_temporary() {
+    let mut types = Types::default().register::<RenamedByFormat>();
+    types.for_each_named_mut(|ndt| ndt.module_path = String::new().into());
+
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/renamed")
+                .request_body::<inline_renamed::Bar>()
+                .response::<RenamedByFormat>(200, "Created"),
+        )
+        .export_document(&types, RenameToBar)
+        .expect("export should succeed");
+
+    assert_renamed_component_survives(&document);
+}
+
 /// A chain of `len` declarations, each referring to the next with a plain
 /// `$ref`.
 fn reference_chain(len: usize) -> Types {

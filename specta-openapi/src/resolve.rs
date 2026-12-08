@@ -113,11 +113,22 @@ pub(crate) fn resolve(
     let request_bodies = operation_bodies(operations, types, Operation::request_bodies)?;
     let response_bodies = operation_bodies(operations, types, Operation::response_bodies)?;
 
+    // The names the rendered components will use, so a temporary cannot take
+    // one. They are read from the formatted graph rather than the input: a
+    // format's `map_types` can rename a declaration, and the renamed name is
+    // what the components are keyed by. Reserving the input names lets a
+    // temporary take a name a rename produced, which makes the exporter
+    // module-qualify both: the user's component is renamed, and the temporary
+    // is no longer matched by `remove_synthetic_components` (or, when the
+    // renamed declaration has an empty module path, it keeps the unqualified
+    // key and is deleted as if it were the temporary).
+    let mut mapped = types.format(&format)?;
+    let mut names = visible_names(&mapped);
+
     // `Types::format` only walks declarations, so an inline body has to be
     // declared before formatting for the formatter to see it. The declarations
     // are dropped from the components again below.
     let mut probe_types = types.clone();
-    let mut names = visible_names(types);
     let mut synthetic = HashMap::<DataType, NamedReference>::new();
     for body in request_bodies.iter().chain(&response_bodies) {
         if is_component_datatype(&body.dt) || synthetic.contains_key(&body.dt) {
@@ -134,7 +145,11 @@ pub(crate) fn resolve(
         synthetic.insert(body.dt.clone(), reference);
     }
 
-    let mapped = probe_types.format(&format)?;
+    // A graph with nothing inline still has to be formatted once, and the
+    // names above already describe that result.
+    if !synthetic.is_empty() {
+        mapped = probe_types.format(&format)?;
+    }
 
     // (declared type, datatype to render) per side.
     let mut request = Vec::new();
@@ -452,39 +467,28 @@ fn is_component_datatype(dt: &DataType) -> bool {
     matches!(dt, DataType::Reference(Reference::Named(reference)) if is_component(reference))
 }
 
-/// The names the graph can export, so a generated declaration cannot take one.
+/// The names a formatted graph can export, so a generated declaration cannot
+/// take one.
 ///
-/// Container renames are read from the declaration and from a struct or enum
-/// body, matching `specta_serde`'s lookup, and the phase suffixes a split
-/// generates are reserved too.
+/// Container renames and phase splits have already been applied, so this is
+/// the names the components will be keyed by. The phase suffixes a split
+/// generates are reserved too, because a temporary declaration is formatted
+/// with the same formatter and may be split the same way.
 fn visible_names(types: &Types) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for ndt in types.iter_sorted() {
-        let attributes = match &ndt.ty {
-            Some(DataType::Struct(strct)) => &strct.attributes,
-            Some(DataType::Enum(enm)) => &enm.attributes,
-            _ => &ndt.attributes,
-        };
-        let mut visible = vec![ndt.name.to_string()];
-        for key in [
-            "serde:container:rename_serialize",
-            "serde:container:rename_deserialize",
-        ] {
-            if let Some(name) = attributes.get_as::<String>(key) {
-                visible.push(name.clone());
-            }
-        }
-        for name in visible {
+    types
+        .iter_sorted()
+        .flat_map(|ndt| {
             // Components are keyed by a sanitised name, so two declarations can
             // collide even when their Rust names differ ("my-type" and
             // "my_type"). Reserve the keys the exporter will actually use.
-            let name = component_name(&name);
-            names.insert(format!("{name}_Serialize"));
-            names.insert(format!("{name}_Deserialize"));
-            names.insert(name);
-        }
-    }
-    names
+            let name = component_name(&ndt.name);
+            [
+                name.clone(),
+                format!("{name}_Serialize"),
+                format!("{name}_Deserialize"),
+            ]
+        })
+        .collect()
 }
 
 /// A name no visible declaration uses, reserved in `names`.
