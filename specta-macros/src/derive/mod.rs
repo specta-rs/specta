@@ -606,8 +606,8 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         // The declaration attributes are written by a `fn` item, which the
         // registration call takes as a `fn` pointer like the builds. Its values
         // never name a parameter, so it is compiled once per container.
-        let (attributes_fn, attributes_arg, attributes_stmt) = match &declaration_attributes {
-            None => (None, quote!(::core::option::Option::None), None),
+        let (attributes_fn, attributes_arg) = match &declaration_attributes {
+            None => (None, quote!(::core::option::Option::None)),
             Some(body) => (
                 Some(quote! {
                     fn __attributes(_: &mut #types, attributes: &mut #dt::Attributes) {
@@ -615,7 +615,6 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     }
                 }),
                 quote!(::core::option::Option::Some(__attributes)),
-                Some(quote!(__attributes(types, &mut ndt.attributes);)),
             ),
         };
 
@@ -767,7 +766,6 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         // A parameter default can name another parameter (`U = T`), so its
         // declarations are resolved at runtime and cannot live in the `static` spec
         // the other instantiations use.
-        let uses_instantiation = !instantiation_params.is_empty();
         let docs_arg = &container_attrs.common.doc;
         let instantiation_generic_identities = if erase_generics {
             Vec::new()
@@ -787,6 +785,20 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             deprecated
                 .map(|deprecated| deprecated_as_tokens(dt, deprecated))
                 .unwrap_or_else(|| quote!(None))
+        };
+        // The entry points that take a borrow point at a `static`, so no
+        // monomorphised `definition` needs a drop flag or a cleanup path for an
+        // owned `Option<Deprecated>`. `Into::into` is not callable in a const
+        // context, hence the separate const form.
+        let (deprecated_static, deprecated_borrowed_arg) = match deprecated {
+            Some(deprecated) => {
+                let tokens = deprecated_as_const_tokens(dt, deprecated);
+                (
+                    invisible(quote!(static __SPECTA_DEPRECATED: #dt::Deprecated = #tokens;)),
+                    invisible(quote!(Some(&__SPECTA_DEPRECATED))),
+                )
+            }
+            None => (TokenStream::new(), quote!(None)),
         };
 
         // The nested functions that build the datatype. A container with used type
@@ -909,52 +921,34 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     )
                 }
             } else if instantiation_params.is_empty() {
-                let docs = (!container_attrs.common.doc.is_empty()).then(|| {
-                    let docs = &container_attrs.common.doc;
-                    quote! {
-                        ndt.docs = #docs.into();
-                    }
-                });
-                let generics = (!generics_for_ndt.is_empty()).then(|| {
-                    if has_generic_default {
-                        quote! {
-                            ndt.generics = ::std::vec::Vec::from([#(#generics_for_ndt),*]).into();
-                        }
-                    } else {
-                        quote! {
-                            static GENERICS: &[#dt::GenericDefinition] = &[#(#generics_for_ndt),*];
-                            ndt.generics = GENERICS.into();
-                        }
-                    }
-                });
-                let deprecated_stmt = deprecated.map(|deprecated| {
-                    let tokens = deprecated_as_tokens(dt, deprecated);
-                    quote!(ndt.deprecated = #tokens;)
-                });
-                let ndt_ty =
-                    (!container_attrs.inline).then(|| quote!(ndt.ty = Some(#build_fn(types));));
-
+                // A const parameter or `#[specta(inline)]` keeps the container off
+                // `define_named`, but it declares no type parameters: an unused
+                // parameter would have pushed a `Skipped` entry above, so the
+                // generic list and the parameter table are both empty here. The
+                // metadata builder, the parameter resolution and the inline
+                // wrapping then live in `specta` instead of being assembled here.
+                let inline = container_attrs.inline;
                 quote! {
-                    #dt::NamedDataType::init_with_sentinel(
-                        #identity,
-                        &[],
-                        &[],
-                        #has_const_param,
-                        false,
-                        types.generic_substitution_cursor(),
-                        types,
-                        |types, ndt| {
-                            ndt.name = #name.into();
-                            ndt.module_path = module_path!().into();
-                            #generics
-                            #docs
-                            #deprecated_stmt
-                            #attributes_stmt
+                    {
+                        #deprecated_static
 
-                            #ndt_ty
-                        },
-                        #build_ty_arg
-                    ).into()
+                        types.define_instantiation_params(
+                            #identity,
+                            #name,
+                            module_path!(),
+                            &[] as &[#dt::GenericDefinition],
+                            #docs_arg,
+                            #deprecated_borrowed_arg,
+                            #attributes_arg,
+                            &[],
+                            &[],
+                            #has_const_param,
+                            #inline,
+                            false,
+                            #build_ty_arg,
+                            #build_reference_arg,
+                        )
+                    }
                 }
             } else {
                 let inline = container_attrs.inline;
@@ -1010,24 +1004,6 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                             __SPECTA_GENERICS
                         })
                     });
-                    // The same value in a `static`, which this path points at: an
-                    // owned `Option<Deprecated>` argument is a temporary that every
-                    // monomorphised `definition` would need a drop flag and cleanup
-                    // path for. `Into::into` is not callable in a const context,
-                    // hence the separate const form.
-                    let (deprecated_static, deprecated_borrowed_arg) = match deprecated {
-                        Some(deprecated) => {
-                            let tokens = deprecated_as_const_tokens(dt, deprecated);
-                            (
-                                invisible(
-                                    quote!(static __SPECTA_DEPRECATED: #dt::Deprecated = #tokens;),
-                                ),
-                                invisible(quote!(Some(&__SPECTA_DEPRECATED))),
-                            )
-                        }
-                        None => (TokenStream::new(), quote!(None)),
-                    };
-
                     quote! {
                         {
                             #deprecated_static
@@ -1054,11 +1030,9 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             }
         };
 
-        let definition = invisible(if container_attrs.inline && !uses_instantiation {
-            quote!(#dt::inline(types, |types| #definition))
-        } else {
-            definition
-        });
+        // Every non-`define_named` entry point above takes the inline flag and
+        // enters the wrapper itself, so the definition is the expression as built.
+        let definition = invisible(definition);
 
         (
             definition,
