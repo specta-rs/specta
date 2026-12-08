@@ -2432,3 +2432,52 @@ fn a_rename_that_collides_after_sanitising_takes_a_suffix() {
         );
     }
 }
+
+/// A chain of `len` declarations, each referring to the next with a plain
+/// `$ref`.
+fn reference_chain(len: usize) -> Types {
+    use specta::datatype::{Field, NamedDataType, Primitive, Struct};
+
+    let mut types = Types::default();
+    let declarations = (0..len)
+        .map(|index| types.declare(NamedDataType::new(format!("Chain{index:04}"))))
+        .collect::<Vec<_>>();
+    for (index, declaration) in declarations.iter().enumerate() {
+        let body = match declarations.get(index + 1) {
+            Some(next) => Struct::named()
+                .field("next", Field::new(next.reference(vec![]).into()))
+                .build(),
+            None => Struct::named()
+                .field("value", Field::new(Primitive::u32.into()))
+                .build(),
+        };
+        types
+            .get_mut(declaration)
+            .expect("the declaration was just made")
+            .ty = Some(body);
+    }
+    types
+}
+
+/// OpenAPI renders the same definitions through the JSON Schema exporter, so a
+/// long reference chain must not overflow there either.
+#[test]
+fn openapi_renders_a_long_reference_chain_without_overflowing() {
+    const LEN: usize = 3_000;
+    let types = reference_chain(LEN);
+    let document = OpenApi::default()
+        .export_document(&types, NoSerdeAttrs)
+        .expect("a long reference chain exports");
+    let schemas = document["components"]["schemas"]
+        .as_object()
+        .expect("schemas");
+    assert_eq!(schemas.len(), LEN);
+    assert_eq!(
+        schemas["Chain0000"]["properties"]["next"]["$ref"],
+        "#/components/schemas/Chain0001"
+    );
+    assert_eq!(
+        schemas["Chain2999"]["properties"]["value"]["type"],
+        "integer"
+    );
+}

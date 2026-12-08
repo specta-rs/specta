@@ -730,3 +730,50 @@ fn an_inline_builtin_does_not_qualify_a_same_named_component() {
             .expect("the graph exports")
     );
 }
+
+/// A chain of `len` declarations, each referring to the next with a plain
+/// `$ref`.
+fn reference_chain(len: usize) -> Types {
+    use specta::datatype::{Field, NamedDataType, Primitive, Struct};
+
+    let mut types = Types::default();
+    let declarations = (0..len)
+        .map(|index| types.declare(NamedDataType::new(format!("Chain{index:04}"))))
+        .collect::<Vec<_>>();
+    for (index, declaration) in declarations.iter().enumerate() {
+        let body = match declarations.get(index + 1) {
+            Some(next) => Struct::named()
+                .field("next", Field::new(next.reference(vec![]).into()))
+                .build(),
+            None => Struct::named()
+                .field("value", Field::new(Primitive::u32.into()))
+                .build(),
+        };
+        types
+            .get_mut(declaration)
+            .expect("the declaration was just made")
+            .ty = Some(body);
+    }
+    types
+}
+
+/// Referenced definitions are rendered from a queue, so a long chain of plain
+/// references cannot overflow the Rust stack.
+#[test]
+fn jsonschema_renders_a_long_reference_chain_without_overflowing() {
+    const LEN: usize = 3_000;
+    let types = reference_chain(LEN);
+    let value = JsonSchema::default()
+        .export_value(&types, NoSerdeAttrs)
+        .expect("a long reference chain exports");
+    let definitions = value["$defs"].as_object().expect("definitions");
+    assert_eq!(definitions.len(), LEN);
+    assert_eq!(
+        definitions["Chain0000"]["properties"]["next"]["$ref"],
+        "#/$defs/Chain0001"
+    );
+    assert_eq!(
+        definitions["Chain2999"]["properties"]["value"]["type"],
+        "integer"
+    );
+}

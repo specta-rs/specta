@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
 };
 
 use serde_json::{Map, Number, Value};
@@ -34,13 +34,39 @@ impl DefinitionSource {
     }
 }
 
+/// A definition reserved by `ensure_definition` and rendered by the driver loop.
+///
+/// Bodies are rendered from a queue rather than at the referencing site: a long
+/// chain of references would otherwise nest one Rust stack frame per link.
+struct DefinitionJob<'a> {
+    ndt: &'a NamedDataType,
+    key: String,
+    generics: Generics,
+    /// The reference's path, used for the body's errors.
+    path: String,
+    /// The entry in `Renderer::definition_frames` this definition was found under.
+    frame: usize,
+}
+
+/// A definition that can contain references, and the definition it was found
+/// under.
+///
+/// The chain replaces the old render stack for `ExpandingRecursiveGeneric`:
+/// it records which declarations a reference is nested inside.
+struct DefinitionFrame {
+    source: DefinitionSource,
+    parent: Option<usize>,
+}
+
 pub(crate) struct Renderer<'a> {
     schema_version: SchemaVersion,
     types: &'a Types,
     definitions: Map<String, Value>,
     definition_sources: BTreeMap<String, DefinitionSource>,
-    in_progress: Vec<String>,
-    in_progress_types: Vec<DefinitionSource>,
+    queued_definitions: VecDeque<DefinitionJob<'a>>,
+    queued_keys: HashSet<String>,
+    definition_frames: Vec<DefinitionFrame>,
+    current_frame: Option<usize>,
     name_counts: BTreeMap<Cow<'static, str>, usize>,
     allow_additional_properties: bool,
     number_formats: bool,
@@ -74,8 +100,10 @@ impl<'a> Renderer<'a> {
             types,
             definitions: Map::new(),
             definition_sources: BTreeMap::new(),
-            in_progress: Vec::new(),
-            in_progress_types: Vec::new(),
+            queued_definitions: VecDeque::new(),
+            queued_keys: HashSet::new(),
+            definition_frames: Vec::new(),
+            current_frame: None,
             name_counts,
             allow_additional_properties,
             number_formats,
@@ -87,6 +115,7 @@ impl<'a> Renderer<'a> {
         mut self,
         roots: &[DataType],
     ) -> Result<(Map<String, Value>, Vec<Value>), Error> {
+        let types = self.types;
         let mut rendered_roots = Vec::with_capacity(roots.len());
         for root in roots {
             rendered_roots.push(self.render_datatype(
@@ -97,7 +126,7 @@ impl<'a> Renderer<'a> {
             )?);
         }
 
-        for ndt in self.types.iter_sorted() {
+        for ndt in types.iter_sorted() {
             if ndt.ty.is_none() {
                 continue;
             }
@@ -113,12 +142,22 @@ impl<'a> Renderer<'a> {
             self.ensure_definition(ndt, key, generics, &path)?;
         }
 
+        // Definitions found along the way were queued rather than rendered at
+        // their referencing site, so a long reference chain cannot exhaust the
+        // Rust stack.
+        self.render_queued_definitions()?;
+
         Ok((self.definitions, rendered_roots))
     }
 
+    /// Reserves `key` and queues its definition for the driver loop.
+    ///
+    /// The referencing site only needs the key: rendering the body here would
+    /// nest one Rust stack frame per reference link, and resetting the inline
+    /// depth per definition also hid those links from the recursion limit.
     fn ensure_definition(
         &mut self,
-        ndt: &NamedDataType,
+        ndt: &'a NamedDataType,
         key: String,
         generics: Generics,
         path: &str,
@@ -143,17 +182,25 @@ impl<'a> Renderer<'a> {
             self.definition_sources.insert(key.clone(), source.clone());
         }
 
-        if self.definitions.contains_key(&key) || self.in_progress.contains(&key) {
+        if self.definitions.contains_key(&key) || self.queued_keys.contains(&key) {
             return Ok(());
         }
 
-        let (same_type_count, maximum_complexity) = self
-            .in_progress_types
-            .iter()
-            .filter(|candidate| candidate.is_same_type_as(&source))
-            .fold((0, 0), |(count, maximum), source| {
-                (count + 1, maximum.max(generic_complexity(&source.generics)))
-            });
+        // The frames are the definitions this reference is nested inside: the
+        // chain the old render stack held. A recursive instantiation whose
+        // generic arguments keep growing would queue definitions forever.
+        let mut same_type_count = 0;
+        let mut maximum_complexity = 0;
+        let mut parent = self.current_frame;
+        while let Some(index) = parent {
+            let frame = &self.definition_frames[index];
+            if frame.source.is_same_type_as(&source) {
+                same_type_count += 1;
+                maximum_complexity =
+                    maximum_complexity.max(generic_complexity(&frame.source.generics));
+            }
+            parent = frame.parent;
+        }
         if same_type_count >= 2 && generic_complexity(&source.generics) > maximum_complexity {
             return Err(Error::ExpandingRecursiveGeneric {
                 path: path.to_string(),
@@ -161,24 +208,48 @@ impl<'a> Renderer<'a> {
             });
         }
 
-        let Some(ty) = &ndt.ty else {
+        if ndt.ty.is_none() {
             self.definitions.insert(key, Value::Object(Map::new()));
             return Ok(());
-        };
+        }
 
-        self.in_progress.push(key.clone());
-        self.in_progress_types.push(source);
-        let schema = self.render_datatype(ty, &generics, path, 0);
-        self.in_progress_types.pop();
-        self.in_progress.pop();
-        let mut schema = schema?;
-        self.apply_metadata(
-            &mut schema,
-            Some(ndt.name.as_ref()),
-            &ndt.docs,
-            ndt.deprecated.as_ref(),
-        );
-        self.definitions.insert(key, schema);
+        let frame = self.definition_frames.len();
+        self.definition_frames.push(DefinitionFrame {
+            source,
+            parent: self.current_frame,
+        });
+        self.queued_keys.insert(key.clone());
+        self.queued_definitions.push_back(DefinitionJob {
+            ndt,
+            key,
+            generics,
+            path: path.to_string(),
+            frame,
+        });
+        Ok(())
+    }
+
+    /// Renders every definition reserved by `ensure_definition`.
+    fn render_queued_definitions(&mut self) -> Result<(), Error> {
+        while let Some(job) = self.queued_definitions.pop_front() {
+            let outer_frame = self.current_frame;
+            self.current_frame = Some(job.frame);
+            let schema = {
+                let ty = job.ndt.ty.as_ref().expect("a queued definition has a body");
+                self.render_datatype(ty, &job.generics, &job.path, 0)
+            };
+            self.current_frame = outer_frame;
+
+            let mut schema = schema?;
+            self.apply_metadata(
+                &mut schema,
+                Some(job.ndt.name.as_ref()),
+                &job.ndt.docs,
+                job.ndt.deprecated.as_ref(),
+            );
+            self.definitions.insert(job.key.clone(), schema);
+            self.queued_keys.remove(&job.key);
+        }
         Ok(())
     }
 
