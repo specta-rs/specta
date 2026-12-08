@@ -174,3 +174,57 @@ fn repeated_generic_resolution_keeps_the_fields_aligned() {
         assert_eq!(resolved::<Pair<User, UserId>>(&mut types), first);
     }
 }
+
+#[derive(Type)]
+#[specta(inline)]
+struct RecursiveInline {
+    next: Option<Box<RecursiveInline>>,
+}
+
+#[derive(Type)]
+#[specta(inline)]
+struct MutualA {
+    b: Option<Box<MutualB>>,
+}
+
+#[derive(Type)]
+#[specta(inline)]
+struct MutualB {
+    a: Option<Box<MutualA>>,
+}
+
+/// An inline expansion that reports a cycle must never be cached as
+/// non-recursive: the recursive reference is part of the datatype it returns.
+#[test]
+fn recursive_inline_resolution_is_stable() {
+    let mut types = Types::default();
+
+    let first = resolved::<RecursiveInline>(&mut types);
+    for _ in 0..5 {
+        assert_eq!(resolved::<RecursiveInline>(&mut types), first);
+    }
+
+    // The cycle is still reported, not silently unrolled.
+    assert!(
+        format!("{first:?}").contains("Recursive"),
+        "expected a recursive reference, got {first:?}"
+    );
+}
+
+/// A mutual cycle is only detected in the nested build. The enclosing build
+/// must not cache its own use site as non-recursive, or a later expansion
+/// would omit a frame the cycle description needs.
+#[test]
+fn mutual_inline_resolution_is_stable() {
+    let mut types = Types::default();
+
+    let first_a = resolved::<MutualA>(&mut types);
+    let first_b = resolved::<MutualB>(&mut types);
+    for _ in 0..5 {
+        assert_eq!(resolved::<MutualA>(&mut types), first_a);
+        assert_eq!(resolved::<MutualB>(&mut types), first_b);
+    }
+
+    assert!(format!("{first_a:?}").contains("Recursive"));
+    assert!(format!("{first_b:?}").contains("Recursive"));
+}

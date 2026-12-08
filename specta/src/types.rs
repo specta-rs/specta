@@ -2,7 +2,7 @@ use std::{
     any::TypeId,
     borrow::Cow,
     collections::hash_map,
-    fmt,
+    fmt, mem,
     ops::{Deref, DerefMut, Range},
     panic::{self, AssertUnwindSafe, Location},
     sync::OnceLock,
@@ -269,6 +269,25 @@ pub struct Types {
     /// gives the user a way to assert the specific use site is correct.
     pub(crate) has_const_params: bool,
 
+    /// Inline use sites whose expansion completed without recursion.
+    ///
+    /// Keyed by declaration identity, then by the concrete generic-argument
+    /// identities and the inline context of the use site. A recorded site can
+    /// skip rebuilding its generic arguments and resolution frame on a repeat:
+    /// it cannot recurse, because the expansion that recorded it reached the
+    /// end without reporting a cycle. A recursive use site is never recorded
+    /// and always takes the full path, so cycle detection and its diagnostic
+    /// frames stay exactly as they were.
+    pub(crate) inline_expansions: FastHashMap<NamedId, Vec<InlineExpansion>>,
+
+    /// Number of recursive inline expansions reported so far.
+    ///
+    /// A build compares this before and after its expansion; a change means a
+    /// cycle was reported somewhere inside it, so the build must not record its
+    /// use site as non-recursive (an enclosing type in a mutual cycle is not
+    /// non-recursive either).
+    pub(crate) inline_cycles: usize,
+
     /// Active generic-parameter substitutions, innermost scope last.
     ///
     /// While `#[derive(Type)]` builds the canonical declaration for a generic
@@ -366,6 +385,26 @@ impl GenericSubstitutionSlot {
     }
 }
 
+/// One inline use site that expanded without recursion.
+#[derive(Debug, Clone)]
+pub(crate) struct InlineExpansion {
+    /// The implementation version that produced the expansion.
+    ///
+    /// Keyed declarations can replace one implementation with another, and two
+    /// versions may differ in recursion. A record only describes the
+    /// implementation whose build function ran, so a repeat of a different
+    /// version must not reuse it.
+    version: u32,
+    /// The concrete generic-argument identities of the use site.
+    identities: Box<[&'static str]>,
+    /// Whether the expansion inlined the named types it reached.
+    ///
+    /// A passthrough container resolves its children differently depending on
+    /// the caller's inline request, so a non-recursive expansion in one context
+    /// does not prove the other context is non-recursive.
+    inlined_children: bool,
+}
+
 /// One entry on the inline resolution stack.
 ///
 /// Only the identity of the use site is stored. The human-readable description
@@ -389,7 +428,11 @@ pub(crate) struct InlineResolutionFrame {
     /// [`DataType`] arguments and both have to be compared. The caller
     /// already owns this vector when it enters the frame, so moving it in
     /// avoids cloning the (potentially deep) datatypes.
-    generics: Vec<(Generic, DataType)>,
+    ///
+    /// `None` marks a use site already known not to recurse. Such a frame is
+    /// only a safety net: if the site unexpectedly reaches itself, the identity
+    /// match still ends the expansion instead of overflowing the stack.
+    generics: Option<Vec<(Generic, DataType)>>,
 }
 
 impl InlineResolutionFrame {
@@ -409,12 +452,21 @@ impl InlineResolutionFrame {
         // Cheapest comparisons first; the datatypes are the expensive part.
         self.id == *id
             && types.stack_identities[self.identities.clone()] == *generic_identities
-            && self.generics == *generics
+            && match &self.generics {
+                Some(known) => known == generics,
+                // The identities already distinguish every instantiation, so a
+                // frame that did not record its datatypes still matches.
+                None => true,
+            }
     }
 
     /// Renders this frame's description for a reported cycle.
     pub(crate) fn describe(&self, types: &Types) -> RecursiveInlineFrame {
-        RecursiveInlineFrame::describe(types, &self.id, &self.generics)
+        RecursiveInlineFrame::describe(
+            types,
+            &self.id,
+            self.generics.as_deref().unwrap_or_default(),
+        )
     }
 }
 
@@ -814,6 +866,57 @@ impl Types {
             .is_some_and(|slot| slot.is_done() && slot.version() >= version)
     }
 
+    /// Re-resolves an inline use site whose expansion is known not to recurse.
+    ///
+    /// This reproduces the inline branch of [`NamedDataType::init`]: it enters
+    /// the same context, records the same frame and builds the same datatype.
+    /// It skips the step that makes a repeat expensive — resolving the concrete
+    /// generic arguments — because the recorded expansion proves they cannot
+    /// recurse and are therefore not needed for cycle detection. The frame has
+    /// no datatypes, so it also needs no allocation; it is only a safety net in
+    /// case a site unexpectedly reaches itself.
+    #[allow(clippy::too_many_arguments)]
+    fn repeat_inline_expansion(
+        &mut self,
+        id: NamedId,
+        identities: &[&'static str],
+        caller_inline: bool,
+        child_inline: bool,
+        passthrough: bool,
+        wrap_inline: bool,
+        build_ty: fn(&mut Types) -> DataType,
+    ) -> DataType {
+        let expand = |types: &mut Types| {
+            let prev_inline = (types.should_inline != child_inline)
+                .then(|| mem::replace(&mut types.should_inline, child_inline));
+            types.push_inline_frame(id.clone(), identities, None);
+            let result = panic::catch_unwind(AssertUnwindSafe(|| build_ty(types)));
+            if let Some(prev_inline) = prev_inline {
+                types.should_inline = prev_inline;
+            }
+            types.pop_inline_frame();
+
+            let dt = match result {
+                Ok(DataType::Reference(reference)) if passthrough && !caller_inline => {
+                    return reference;
+                }
+                Ok(dt) => Box::new(dt),
+                Err(payload) => panic::resume_unwind(payload),
+            };
+            Reference::Named(NamedReference {
+                id,
+                inner: NamedReferenceType::Inline { dt },
+            })
+        };
+
+        let reference = if wrap_inline {
+            datatype::inline(self, expand)
+        } else {
+            expand(self)
+        };
+        DataType::Reference(reference)
+    }
+
     /// The shared body of the two instantiation entry points.
     #[allow(clippy::too_many_arguments)]
     fn instantiate_params(
@@ -834,6 +937,35 @@ impl Types {
         build_ty: fn(&mut Types) -> DataType,
         build_reference_ty: fn(&mut Types) -> DataType,
     ) -> DataType {
+        // An inline use site that already expanded without recursion can reuse
+        // that fact: it does not need its concrete arguments for cycle
+        // detection, so it can skip resolving them and pushing a full frame.
+        // A substitution scope changes how the arguments resolve, so it keeps
+        // the full path.
+        if (inline || passthrough) && self.generic_substitutions.is_empty() {
+            let caller_inline = if inline { true } else { self.should_inline };
+            let child_inline = passthrough && caller_inline;
+            if self.is_completed(&id, version)
+                && self.is_known_non_recursive(
+                    &id,
+                    version,
+                    instantiation_generic_identities,
+                    child_inline,
+                )
+                && !self.stack.iter().any(|frame| frame.id == id)
+            {
+                return self.repeat_inline_expansion(
+                    id,
+                    instantiation_generic_identities,
+                    caller_inline,
+                    child_inline,
+                    passthrough,
+                    inline,
+                    build_ty,
+                );
+            }
+        }
+
         let generic_substitution_base = self.generic_substitution_cursor();
         let mut instantiation_generics = Vec::with_capacity(params.len());
 
@@ -1176,13 +1308,59 @@ impl Types {
         }
     }
 
+    /// Records that an inline use site expanded to the end without recursion.
+    ///
+    /// Later resolutions of the same identity, concrete arguments and inline
+    /// context can skip rebuilding the arguments and frame: the recorded
+    /// expansion proves there is no cycle to break. A site whose expansion
+    /// reported a cycle is never recorded, so recursive types keep taking the
+    /// full path.
+    pub(crate) fn record_inline_expansion(
+        &mut self,
+        id: &NamedId,
+        version: u32,
+        identities: &[&'static str],
+        inlined_children: bool,
+    ) {
+        let sites = self.inline_expansions.entry(id.clone()).or_default();
+        if sites.iter().any(|site| {
+            site.version == version
+                && site.inlined_children == inlined_children
+                && site.identities.as_ref() == identities
+        }) {
+            return;
+        }
+        sites.push(InlineExpansion {
+            version,
+            identities: identities.into(),
+            inlined_children,
+        });
+    }
+
+    /// Whether this use site is known to expand without recursion.
+    pub(crate) fn is_known_non_recursive(
+        &self,
+        id: &NamedId,
+        version: u32,
+        identities: &[&'static str],
+        inlined_children: bool,
+    ) -> bool {
+        self.inline_expansions.get(id).is_some_and(|sites| {
+            sites.iter().any(|site| {
+                site.version == version
+                    && site.inlined_children == inlined_children
+                    && site.identities.as_ref() == identities
+            })
+        })
+    }
+
     /// Records `id` with its generic arguments as an inline use site that is
     /// currently being expanded.
     pub(crate) fn push_inline_frame(
         &mut self,
         id: NamedId,
         generic_identities: &[&'static str],
-        generics: Vec<(Generic, DataType)>,
+        generics: Option<Vec<(Generic, DataType)>>,
     ) {
         let identities = self.stack_identities.len();
         self.stack_identities.extend_from_slice(generic_identities);
@@ -2016,7 +2194,7 @@ mod tests {
             DataType::Primitive(Primitive::u32),
         )];
 
-        types.push_inline_frame(outer.clone(), &["u32"], arguments.to_vec());
+        types.push_inline_frame(outer.clone(), &["u32"], Some(arguments.to_vec()));
 
         // A use site is identified by its identity and its concrete arguments,
         // so a different instantiation of the same type is not a cycle.
@@ -2029,7 +2207,7 @@ mod tests {
             None
         );
 
-        types.push_inline_frame(inner.clone(), &["u32"], arguments.to_vec());
+        types.push_inline_frame(inner.clone(), &["u32"], Some(arguments.to_vec()));
         assert_eq!(
             types.inline_cycle_start(&inner, &["u32"], &arguments),
             Some(1)
