@@ -367,7 +367,7 @@ fn render_struct(
             for (index, field) in fields.fields.iter().enumerate() {
                 let Some(ty) = &field.ty else { continue };
                 render_docs(out, &field.docs, depth + 1);
-                render_deprecated(out, field.deprecated.as_ref(), depth + 1);
+                render_deprecated(out, field.deprecated.as_deref(), depth + 1);
                 let path = format!("{}.{index}", rust_path(ndt));
                 let ty = render_field_type(exporter, format, types, field, ty, &path)?;
                 line(out, depth + 1, &format!("pub {ty},"));
@@ -379,7 +379,7 @@ fn render_struct(
             for (field_name, field) in &fields.fields {
                 let Some(ty) = &field.ty else { continue };
                 render_docs(out, &field.docs, depth + 1);
-                render_deprecated(out, field.deprecated.as_ref(), depth + 1);
+                render_deprecated(out, field.deprecated.as_deref(), depth + 1);
                 render_serde_member(
                     out,
                     exporter,
@@ -420,7 +420,7 @@ fn render_enum(
         let variant_path = format!("{}.{}", rust_path(ndt), variant_name);
         let variant_name = identifier(variant_name, &variant_path)?;
         render_docs(out, &variant.docs, depth + 1);
-        render_deprecated(out, variant.deprecated.as_ref(), depth + 1);
+        render_deprecated(out, variant.deprecated.as_deref(), depth + 1);
         render_serde_member(
             out,
             exporter,
@@ -443,7 +443,7 @@ fn render_enum(
                 for (index, field) in fields.fields.iter().enumerate() {
                     let Some(ty) = &field.ty else { continue };
                     render_docs(out, &field.docs, depth + 2);
-                    render_deprecated(out, field.deprecated.as_ref(), depth + 2);
+                    render_deprecated(out, field.deprecated.as_deref(), depth + 2);
                     let ty = render_field_type(
                         exporter,
                         format,
@@ -461,7 +461,7 @@ fn render_enum(
                 for (field_name, field) in &fields.fields {
                     let Some(ty) = &field.ty else { continue };
                     render_docs(out, &field.docs, depth + 2);
-                    render_deprecated(out, field.deprecated.as_ref(), depth + 2);
+                    render_deprecated(out, field.deprecated.as_deref(), depth + 2);
                     let path = format!("{variant_path}.{field_name}");
                     render_serde_member(
                         out,

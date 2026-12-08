@@ -273,7 +273,7 @@ fn render_string_enum(
             "\t",
             Some(&constant),
             &metadata.docs,
-            metadata.deprecated.as_ref(),
+            metadata.deprecated.as_deref(),
         );
         if !comments.is_empty() {
             push_aligned_rows(out, &mut rows);
@@ -434,7 +434,7 @@ fn render_struct(
                     "\t",
                     Some(&field_name),
                     &field.docs,
-                    field.deprecated.as_ref(),
+                    field.deprecated.as_deref(),
                 );
                 path.push(json_name.to_string());
                 let mut field_type =

@@ -597,7 +597,7 @@ fn push_field_metadata(out: &mut String, field: &Field, names_deprecated: bool) 
     push_deprecated(
         out,
         "    ",
-        field.deprecated.as_ref(),
+        field.deprecated.as_deref(),
         "This field is deprecated",
     );
     out.push_str(silence_deprecations(names_deprecated));
@@ -2170,7 +2170,7 @@ fn enum_to_swift(
             push_deprecated(
                 &mut result,
                 "    ",
-                variant.deprecated.as_ref(),
+                variant.deprecated.as_deref(),
                 "This variant is deprecated",
             );
             // A case carrying a wrapper struct names the wrapper, whose own

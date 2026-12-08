@@ -31,7 +31,10 @@ pub struct Field {
     /// `#[specta(optional)]`.
     pub optional: bool,
     /// Deprecated attribute for the field.
-    pub deprecated: Option<Deprecated>,
+    ///
+    /// Boxed because few fields are deprecated: inline, the metadata would
+    /// make every field 40 bytes larger. Read it with `as_deref`.
+    pub deprecated: Option<Box<Deprecated>>,
     /// Documentation comments for the field.
     pub docs: Cow<'static, str>,
     /// Runtime attributes for this field.
@@ -75,8 +78,10 @@ impl Field {
     }
 
     /// Sets `Field::deprecated`, the consuming form of the assignment.
-    pub fn deprecated(mut self, deprecated: Option<Deprecated>) -> Self {
-        self.deprecated = deprecated;
+    ///
+    /// Takes a `Deprecated` or an `Option<Deprecated>` and boxes it.
+    pub fn deprecated(mut self, deprecated: impl Into<Option<Deprecated>>) -> Self {
+        self.deprecated = deprecated.into().map(Box::new);
         self
     }
 

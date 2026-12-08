@@ -458,7 +458,7 @@ fn render_named_fields(
                 return Err(Error::DuplicateRecordLabel(name.to_string()));
             }
             let ty_str = datatype_to_rescript(types, scope, ty)?;
-            let mut out = render_docs(&field.docs, field.deprecated.as_ref(), "  ");
+            let mut out = render_docs(&field.docs, field.deprecated.as_deref(), "  ");
             let optional = if field.optional { "?" } else { "" };
             out.push_str(&format!("  {name}{optional}: {ty_str}"));
             Ok(out)
@@ -540,7 +540,7 @@ fn render_enum_variants(
             return Err(Error::InvalidVariantConstructor(variant_name.to_string()));
         }
 
-        let prefix = render_docs(&variant.docs, variant.deprecated.as_ref(), "  ");
+        let prefix = render_docs(&variant.docs, variant.deprecated.as_deref(), "  ");
 
         let line = match &variant.fields {
             Fields::Unit => variant_name.to_string(),
@@ -648,7 +648,7 @@ pub fn export_type(types: &Types, dt: &NamedDataType) -> Result<String> {
                     for (name, variant) in e.variants.iter().filter(|(_, variant)| !variant.skip) {
                         out.push_str(&render_docs(
                             &variant.docs,
-                            variant.deprecated.as_ref(),
+                            variant.deprecated.as_deref(),
                             "  ",
                         ));
                         out.push_str(&format!("  | #{}\n", name));

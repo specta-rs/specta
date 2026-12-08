@@ -657,7 +657,7 @@ fn append_jsdoc_properties(
                         &idx.to_string(),
                         field.optional,
                         &field.docs,
-                        field.deprecated.as_ref(),
+                        field.deprecated.as_deref(),
                         indent,
                     );
                 }
@@ -687,7 +687,7 @@ fn append_jsdoc_properties(
                         name,
                         field.optional,
                         &field.docs,
-                        field.deprecated.as_ref(),
+                        field.deprecated.as_deref(),
                         indent,
                     );
                 }
@@ -724,7 +724,7 @@ fn append_jsdoc_properties(
                     variant_name,
                     false,
                     &variant.docs,
-                    variant.deprecated.as_ref(),
+                    variant.deprecated.as_deref(),
                     indent,
                 );
             }
@@ -2065,7 +2065,7 @@ fn unnamed_fields_datatype(
             )?;
             s.push_str(&inner_comments(
                 exporter,
-                field.deprecated.as_ref(),
+                field.deprecated.as_deref(),
                 &field.docs,
                 v,
                 true,
@@ -2103,7 +2103,7 @@ fn unnamed_fields_datatype(
                 }
                 s.push_str(&inner_comments(
                     exporter,
-                    field.deprecated.as_ref(),
+                    field.deprecated.as_deref(),
                     &field.docs,
                     v,
                     true,
@@ -2216,7 +2216,7 @@ fn struct_dt(
                 push_comments(
                     s,
                     exporter,
-                    field.deprecated.as_ref(),
+                    field.deprecated.as_deref(),
                     &field.docs,
                     false,
                     &field_prefix,
@@ -2546,7 +2546,7 @@ fn enum_variant_datatype(
 
                 regular_fields.push(inner_comments(
                     exporter,
-                    field.deprecated.as_ref(),
+                    field.deprecated.as_deref(),
                     &field.docs,
                     other,
                     true,
@@ -3663,7 +3663,7 @@ fn enum_dt(
         .map(|((_, variant), rendered)| {
             inner_comments(
                 exporter,
-                variant.deprecated.as_ref(),
+                variant.deprecated.as_deref(),
                 &variant.docs,
                 rendered.value,
                 true,

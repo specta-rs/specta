@@ -194,7 +194,7 @@ fn export_named_inner(
                 &mut out,
                 &field_indent,
                 &field.docs,
-                field.deprecated.as_ref(),
+                field.deprecated.as_deref(),
             );
             out.push_str(&field_indent);
             out.push_str(field_name);

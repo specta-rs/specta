@@ -349,7 +349,7 @@ fn render_unit_enum(
         backing_name.push('_');
     }
     for (index, (variant_name, variant)) in variants.iter().enumerate() {
-        javadoc(out, &variant.docs, variant.deprecated.as_ref(), 1);
+        javadoc(out, &variant.docs, variant.deprecated.as_deref(), 1);
         if variant.deprecated.is_some() {
             out.push_str("    @Deprecated\n");
         }
@@ -455,7 +455,7 @@ fn render_tagged_enum(
         if index != 0 || ctx.java.java_version == JavaVersion::Java11 {
             out.push('\n');
         }
-        javadoc(out, &variant.docs, variant.deprecated.as_ref(), 1);
+        javadoc(out, &variant.docs, variant.deprecated.as_deref(), 1);
         if variant.deprecated.is_some() {
             out.push_str("    @Deprecated\n");
         }
@@ -711,7 +711,7 @@ fn fields<'a>(
                     ty: optional_field_type(ctx.java, field, ty),
                     name,
                     docs: &field.docs,
-                    deprecated: field.deprecated.as_ref(),
+                    deprecated: field.deprecated.as_deref(),
                     nested,
                 })
             })
@@ -761,7 +761,7 @@ fn rendered_field<'a>(
         name: java_name,
         ty: optional_field_type(ctx.java, field, ty),
         docs: &field.docs,
-        deprecated: field.deprecated.as_ref(),
+        deprecated: field.deprecated.as_deref(),
         nested,
     })
 }
