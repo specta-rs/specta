@@ -212,7 +212,12 @@ impl specta::Format for Format {
             return Err(Box::new(err));
         }
 
+        specialise_optional_flattened_references(&mut out);
         Ok(Cow::Owned(out))
+    }
+
+    fn map_types_formats_declarations(&self) -> bool {
+        true
     }
 
     /// A container or a plain reference is returned as it is: this formatter
@@ -559,7 +564,12 @@ impl specta::Format for PhasesFormat {
             }
         }
 
+        specialise_optional_flattened_references(&mut out);
         Ok(Cow::Owned(out))
+    }
+
+    fn map_types_formats_declarations(&self) -> bool {
+        true
     }
 
     /// A container or a plain reference is returned as it is: this formatter
@@ -2319,6 +2329,167 @@ fn specialise_optional_flattened_reference(
         *ty = specialised;
     }
     changed
+}
+
+/// Applies [`specialise_optional_flattened_reference`] throughout every
+/// declaration body and generic default of a graph `map_types` produced.
+///
+/// `map_type` specialises the reference it is given, which is how a node
+/// inside a declaration used to get it: [`Types::format`] offered each one
+/// to `map_type`. The formats now finish declarations in `map_types` and
+/// opt out of that walk, so this does the same at every reference, reading
+/// the bodies from the unchanged graph just as the walk did. Only a reference
+/// with a nullable generic argument can be specialised, so a graph without one
+/// is scanned and never cloned.
+fn specialise_optional_flattened_references(types: &mut Types) {
+    let mut changes = Vec::new();
+    for (reference, ndt) in types.iter_references() {
+        let mut defaults = Vec::new();
+        for (index, generic) in ndt.generics.iter().enumerate() {
+            if let Some(default) = generic.default.as_ref()
+                && has_nullable_generic_argument(default)
+            {
+                let mut default = default.clone();
+                if specialise_nested_optional_flattened_references(&mut default, types) {
+                    defaults.push((index, default));
+                }
+            }
+        }
+
+        let body = ndt
+            .ty
+            .as_ref()
+            .filter(|ty| has_nullable_generic_argument(ty))
+            .and_then(|ty| {
+                let mut ty = ty.clone();
+                specialise_nested_optional_flattened_references(&mut ty, types).then_some(ty)
+            });
+
+        if body.is_some() || !defaults.is_empty() {
+            changes.push((reference, body, defaults));
+        }
+    }
+
+    for (reference, body, defaults) in changes {
+        let Some(ndt) = types.get_mut(&reference) else {
+            continue;
+        };
+        for (index, default) in defaults {
+            if let Some(generic) = ndt.generics.to_mut().get_mut(index) {
+                generic.default = Some(default);
+            }
+        }
+        if let Some(body) = body {
+            ndt.ty = Some(body);
+        }
+    }
+}
+
+/// Specialises `ty` if it is a candidate reference, and otherwise its children,
+/// in the order [`Types::format`] visits them: a node that changed owns its
+/// subtree, so nothing below it is visited again.
+fn specialise_nested_optional_flattened_references(ty: &mut DataType, types: &Types) -> bool {
+    if specialise_optional_flattened_reference(ty, types, &mut HashSet::new()) {
+        return true;
+    }
+
+    let mut changed = false;
+    let mut walk = |ty: &mut DataType| {
+        changed |= specialise_nested_optional_flattened_references(ty, types);
+    };
+    match ty {
+        DataType::Primitive(_)
+        | DataType::Generic(_)
+        | DataType::Reference(Reference::Opaque(_)) => {}
+        DataType::List(list) => walk(&mut list.ty),
+        DataType::Map(map) => {
+            walk(map.key_ty_mut());
+            walk(map.value_ty_mut());
+        }
+        DataType::Nullable(inner) => walk(inner),
+        DataType::Tuple(tuple) => tuple.elements.iter_mut().for_each(walk),
+        DataType::Intersection(parts) => parts.iter_mut().for_each(walk),
+        DataType::Struct(strct) => field_types_mut(&mut strct.fields).for_each(walk),
+        DataType::Enum(enm) => enm
+            .variants
+            .iter_mut()
+            .flat_map(|(_, variant)| field_types_mut(&mut variant.fields))
+            .for_each(walk),
+        DataType::Reference(Reference::Named(reference)) => match &mut reference.inner {
+            NamedReferenceType::Inline { dt, .. } => walk(dt),
+            NamedReferenceType::Reference { generics, .. } => {
+                generics.iter_mut().for_each(|(_, ty)| walk(ty));
+            }
+            NamedReferenceType::Recursive(_) => {}
+        },
+    }
+    changed
+}
+
+/// The types of the fields in `fields` that are not skipped.
+fn field_types_mut(fields: &mut Fields) -> Box<dyn Iterator<Item = &mut DataType> + '_> {
+    match fields {
+        Fields::Unit => Box::new(std::iter::empty()),
+        Fields::Unnamed(unnamed) => Box::new(
+            unnamed
+                .fields
+                .iter_mut()
+                .filter_map(|field| field.ty.as_mut()),
+        ),
+        Fields::Named(named) => Box::new(
+            named
+                .fields
+                .iter_mut()
+                .filter_map(|(_, field)| field.ty.as_mut()),
+        ),
+    }
+}
+
+/// Whether `ty` holds a named reference with a nullable generic argument, the
+/// only shape [`specialise_optional_flattened_reference`] rewrites.
+fn has_nullable_generic_argument(ty: &DataType) -> bool {
+    let fields_have = |fields: &Fields| match fields {
+        Fields::Unit => false,
+        Fields::Unnamed(unnamed) => unnamed
+            .fields
+            .iter()
+            .filter_map(|field| field.ty.as_ref())
+            .any(has_nullable_generic_argument),
+        Fields::Named(named) => named
+            .fields
+            .iter()
+            .filter_map(|(_, field)| field.ty.as_ref())
+            .any(has_nullable_generic_argument),
+    };
+
+    match ty {
+        DataType::Primitive(_)
+        | DataType::Generic(_)
+        | DataType::Reference(Reference::Opaque(_)) => false,
+        DataType::List(list) => has_nullable_generic_argument(&list.ty),
+        DataType::Map(map) => {
+            has_nullable_generic_argument(map.key_ty())
+                || has_nullable_generic_argument(map.value_ty())
+        }
+        DataType::Nullable(inner) => has_nullable_generic_argument(inner),
+        DataType::Tuple(tuple) => tuple.elements.iter().any(has_nullable_generic_argument),
+        DataType::Intersection(parts) => parts.iter().any(has_nullable_generic_argument),
+        DataType::Struct(strct) => fields_have(&strct.fields),
+        DataType::Enum(enm) => enm
+            .variants
+            .iter()
+            .any(|(_, variant)| fields_have(&variant.fields)),
+        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+            NamedReferenceType::Inline { dt, .. } => has_nullable_generic_argument(dt),
+            NamedReferenceType::Reference { generics, .. } => {
+                generics.iter().any(|(_, argument)| {
+                    matches!(argument, DataType::Nullable(_))
+                        || has_nullable_generic_argument(argument)
+                })
+            }
+            NamedReferenceType::Recursive(_) => false,
+        },
+    }
 }
 
 /// Moves a `Nullable` that a generic substitution dropped into a flattened

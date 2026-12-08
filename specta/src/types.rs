@@ -1445,7 +1445,9 @@ impl Types {
     ///   left unchanged (an equal result, borrowed or owned): list elements,
     ///   map keys and values, tuple elements, intersections, struct and enum
     ///   fields, inline payloads, and the generic arguments of a named
-    ///   reference.
+    ///   reference. Declaration bodies and generic defaults are skipped when
+    ///   [`Format::map_types_formats_declarations`] returns `true`, because
+    ///   `map_types` already produced them in their final shape.
     /// - A result that differs from the node it replaced, owned or borrowed, is
     ///   used as-is and its subtree is not visited again. A formatter that
     ///   rewrites a whole subtree therefore owns it, and its result is not
@@ -1504,7 +1506,11 @@ impl Types {
         // `map_type` receives, so a formatter can recognise a declaration body
         // by address instead of comparing it with every declaration.
         let mut bodies = Vec::new();
-        for (reference, ndt) in source.iter_references() {
+        let declarations = (!format.map_types_formats_declarations())
+            .then(|| source.iter_references())
+            .into_iter()
+            .flatten();
+        for (reference, ndt) in declarations {
             let mut defaults = Vec::new();
             for (index, generic) in ndt.generics.iter().enumerate() {
                 let Some(default) = generic.default.as_ref() else {
