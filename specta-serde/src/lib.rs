@@ -2789,9 +2789,11 @@ fn rewrite_fields_for_phase(
                 }
 
                 apply_field_attrs(field, mode, container_default)?;
+                let serde_attrs = SerdeFieldAttrs::from_attributes(&field.attributes)?;
                 rewrite_field_for_phase(
                     field,
                     mode,
+                    serde_attrs.as_ref(),
                     original_types,
                     registered,
                     conditional_omission_applies,
@@ -2845,6 +2847,7 @@ fn rewrite_fields_for_phase(
                 rewrite_field_for_phase(
                     field,
                     mode,
+                    serde_attrs.as_ref(),
                     original_types,
                     registered,
                     conditional_omission_applies,
@@ -2889,11 +2892,13 @@ pub(crate) fn phase_field_key<'a>(
 fn rewrite_field_for_phase(
     field: &mut Field,
     mode: PhaseRewrite,
+    // Parsed by the caller, which needs the same attributes for the field key.
+    serde_attrs: Option<&SerdeFieldAttrs>,
     original_types: &Types,
     registered: &HashMap<NamedReference, SplitHandles>,
     conditional_omission_applies: bool,
 ) -> Result<(), Error> {
-    if let Some(attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)?
+    if let Some(attrs) = serde_attrs
         && attrs.skip_serializing_if.is_some()
     {
         if conditional_omission_applies
