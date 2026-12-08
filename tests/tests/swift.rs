@@ -7,7 +7,7 @@ use specta::{
     Format, Type, Types,
     datatype::{DataType, Enum, Field, NamedDataType, Struct},
 };
-use specta_swift::{GenericStyle, Swift};
+use specta_swift::{GenericStyle, NamingConvention, Swift};
 use tempfile::TempDir;
 
 struct IdentityFormat;
@@ -2977,6 +2977,48 @@ struct EVData {
 #[specta(collect = false)]
 enum E {
     V { x: u8 },
+}
+
+/// A naming convention can turn an ordinary name into a Swift keyword. Type
+/// declarations, references, extensions and conformance lists then all need the
+/// backticked spelling.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct ClassStruct {
+    value: u8,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+enum Class {
+    One { x: u8 },
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct UsesClass {
+    nested: ClassStruct,
+    keyword: Class,
+}
+
+#[test]
+fn swift_escapes_keyword_type_names() {
+    let output = Swift::default()
+        .naming(NamingConvention::CamelCase)
+        .export(
+            &Types::default()
+                .register::<UsesClass>()
+                .register::<Class>()
+                .register::<ClassStruct>(),
+            specta_serde::Format,
+        )
+        .expect("keyword type names should export with backticks");
+    assert!(
+        output.contains("public enum `class`: Sendable {"),
+        "{output}"
+    );
+    assert!(output.contains("extension `class`: Codable {"), "{output}");
+    assert!(output.contains("public let keyword: `class`"), "{output}");
 }
 
 #[test]

@@ -12,7 +12,7 @@ use specta::{
 
 use crate::error::Error;
 use crate::recursion::Recursion;
-use crate::swift::{GenericStyle, Swift};
+use crate::swift::{GenericStyle, Swift, escape_swift_keyword};
 
 fn string_literal_raw_value(dt: &DataType) -> Option<&str> {
     let DataType::Enum(literal_enum) = dt else {
@@ -970,7 +970,7 @@ pub(crate) fn export_type(
             protocols.extend(sendable);
             result.push_str(&format!(
                 "public struct {}{}: {}{} {{\n",
-                name,
+                escape_swift_keyword(&name),
                 generics,
                 swift.conformance_list(&protocols),
                 generic_where
@@ -995,7 +995,7 @@ pub(crate) fn export_type(
                 protocols.extend(sendable);
                 result.push_str(&format!(
                     "public enum {}{}{}{} {{\n",
-                    name,
+                    escape_swift_keyword(&name),
                     generics,
                     if protocols.is_empty() {
                         String::new()
@@ -1051,7 +1051,10 @@ pub(crate) fn export_type(
 
             result.push_str(&format!(
                 "public enum {}{}{}{} {{\n",
-                name, generics, protocol_part, generic_where
+                escape_swift_keyword(&name),
+                generics,
+                protocol_part,
+                generic_where
             ));
             let mut enum_body = enum_to_swift(swift, types, e, generic_scope.clone(), Some(owner))?;
             // The catch-all only makes sense where a custom `Codable` reads the
@@ -1130,6 +1133,7 @@ struct CodecAttributes<'a> {
 
 /// The opening of an enum's generated `Codable` extension.
 fn codable_extension_header(enum_name: &str, attributes: CodecAttributes<'_>) -> String {
+    let enum_name = escape_swift_keyword(enum_name);
     format!(
         "\n// MARK: - {enum_name} Codable Implementation\n{}extension {enum_name}: Codable {{\n",
         attributes.deprecation
@@ -1226,6 +1230,7 @@ fn sendable_conditional_conformance(
         .collect::<Vec<_>>()
         .join(", ");
 
+    let name = escape_swift_keyword(name);
     format!("\n\n{deprecation}extension {name}: Sendable where {constraints} {{}}")
 }
 
@@ -1876,6 +1881,7 @@ fn unit_struct_body(struct_name: &str) -> String {
 /// parameters: the conformance holds whatever they are, since the type has no
 /// values to encode.
 fn uninhabited_enum_codable(type_name: &str, deprecation: &str) -> String {
+    let type_name = escape_swift_keyword(type_name);
     let mut extension = String::new();
     extension.push_str(&format!(
         "\n{deprecation}extension {type_name}: Codable {{\n"
@@ -2451,7 +2457,9 @@ fn reference_to_swift(
                     && !is_duration_struct(strct)
                 {
                     return match &ndt.ty {
-                        Some(_) if ndt.generics.is_empty() => Ok(swift.naming.convert(&ndt.name)),
+                        Some(_) if ndt.generics.is_empty() => {
+                            Ok(escape_swift_keyword(&swift.naming.convert(&ndt.name)))
+                        }
                         _ => Err(Error::UnsupportedType(format!(
                             "`#[specta(inline)]` struct `{}` has no Swift declaration to \
                              inline, as Swift has no anonymous struct types",
@@ -2467,7 +2475,7 @@ fn reference_to_swift(
                 NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => &[],
             };
 
-            let name = swift.naming.convert(&ndt.name);
+            let name = escape_swift_keyword(&swift.naming.convert(&ndt.name));
 
             if ndt.name.as_ref() == "String" {
                 return Ok("String".to_string());

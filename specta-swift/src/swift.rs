@@ -611,7 +611,7 @@ const SWIFT_KEYWORDS: &[&str] = &[
 
 /// Wrap a generated identifier in backticks when it collides with a Swift
 /// keyword, which would otherwise be a syntax error.
-fn escape_swift_keyword(name: &str) -> String {
+pub(crate) fn escape_swift_keyword(name: &str) -> String {
     if SWIFT_KEYWORDS.contains(&name) {
         format!("`{name}`")
     } else {
