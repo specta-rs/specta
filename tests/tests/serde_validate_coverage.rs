@@ -478,57 +478,89 @@ fn flatten_of_one_side_skipped_vec_is_rejected() {
     );
 }
 
-/// Renders `T`'s inline (non-reference) datatype through `map_type`, the
-/// per-phase entry exporters use for inline/function datatypes. For
-/// `PhasesFormat` this renders the *serialize* shape only.
-fn phases_map_type_inline<T: Type>() -> Result<(), specta::FormatError> {
-    use specta::Format as _;
-    use specta::datatype::{DataType, Reference};
+/// The offending struct as a standalone, anonymous datatype: it is not a
+/// registered declaration, so `map_types` never visits it and only
+/// `map_type`'s own pipeline (or a walk reaching it) can reject it.
+/// `SKIP_SERIALIZING` picks which direction drops the flattened field.
+fn inline_flatten_datatype(
+    types: &mut Types,
+    skip_serializing: bool,
+) -> specta::datatype::DataType {
+    use specta::datatype::{Field, Struct};
 
-    let mut types = Types::default();
-    let dt = T::definition(&mut types);
-    let DataType::Reference(Reference::Named(reference)) = &dt else {
-        panic!("expected a named reference");
-    };
-    let ty = types
-        .get(reference)
-        .and_then(|ndt| ndt.ty.clone())
-        .expect("definition should be registered");
+    let mut v = Field::new(<Vec<u8> as Type>::definition(types));
+    v.attributes.insert("serde:field:flatten", true);
+    v.attributes.insert("serde:field:default", true);
+    v.attributes.insert(
+        if skip_serializing {
+            "serde:field:skip_serializing"
+        } else {
+            "serde:field:skip_deserializing"
+        },
+        true,
+    );
 
-    // Wrap the struct so the datatype is anonymous rather than structurally
-    // equal to the registered definition (which `map_type` intentionally
-    // skips - registered definitions are validated by `map_types`). This
-    // models an inline/function datatype containing the struct's shape.
-    specta_serde::PhasesFormat
-        .map_type(&types, &DataType::Nullable(Box::new(ty)))
-        .map(|_| ())
+    Struct::named()
+        .field("a", Field::new(<i32 as Type>::definition(types)))
+        .field("v", v)
+        .build()
 }
 
-#[test]
-fn phases_map_type_serialize_phase_ignores_deserialize_only_flatten() {
-    // `PhasesFormat::map_type` selects and rewrites the *serialize* phase
-    // only; a `#[serde(flatten, skip_serializing)]` field is dropped by that
-    // rewrite, so its deserialize-only Vec shape is unreachable in this
-    // rendering and must not be rejected. (The whole-graph export still
-    // rejects the construct - `flatten_of_one_side_skipped_vec_is_rejected`
-    // above - because the deserialize phase is rendered there too.)
-    phases_map_type_inline::<FlattenSkipSerializingVecInvalid>()
-        .expect("the serialize-phase mapping never renders the deserialize-only flattened Vec");
+/// A root that models an inline/function datatype: a nullable container around
+/// the anonymous struct above, so a whole-graph format has to reach the struct
+/// through the walk.
+struct InlineFlattenSkipDeserializing;
+
+impl Type for InlineFlattenSkipDeserializing {
+    fn definition(types: &mut Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Nullable(Box::new(inline_flatten_datatype(types, false)))
+    }
 }
 
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
-struct FlattenSkipDeserializingVecInvalid {
-    a: i32,
-    #[serde(flatten, skip_deserializing, default)]
-    v: Vec<u8>,
+struct AsymmetricFieldName {
+    #[serde(rename(serialize = "serialized", deserialize = "deserialized"))]
+    value: i32,
+}
+
+/// A root that wraps a *reference* to a type `PhasesFormat` splits, so the walk
+/// has to descend into the container to select the serialize twin.
+struct InlineSplitReference;
+
+impl Type for InlineSplitReference {
+    fn definition(types: &mut Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Nullable(Box::new(<AsymmetricFieldName as Type>::definition(
+            types,
+        )))
+    }
 }
 
 #[test]
-fn phases_map_type_serialize_phase_still_rejects_live_flatten() {
-    // Control: with the skip on the *deserialize* side, the Vec is live in
-    // the serialize phase that `map_type` renders, so it must still error.
-    let err = phases_map_type_inline::<FlattenSkipDeserializingVecInvalid>()
+fn phases_map_type_validates_inline_struct_for_serialize_phase() {
+    use specta::Format as _;
+
+    let mut types = Types::default();
+    let dt = inline_flatten_datatype(&mut types, true);
+
+    // A `#[serde(flatten, skip_serializing)]` field is dropped by the serialize
+    // phase before it is validated, so its deserialize-only `Vec` shape is
+    // unreachable here and must not be rejected. (The whole-graph export still
+    // rejects the construct - `flatten_of_one_side_skipped_vec_is_rejected`
+    // above - because `map_types` validates both directions.)
+    specta_serde::PhasesFormat
+        .map_type(&types, &dt)
+        .expect("the serialize-phase mapping never renders the deserialize-only flattened Vec");
+}
+
+#[test]
+fn phases_format_walk_still_rejects_live_flatten() {
+    // Control: with the skip on the *deserialize* side, the Vec is live in the
+    // serialize phase, so it must still error even though the formatter leaves
+    // the nullable container around it unchanged.
+    let err = Types::default()
+        .register::<InlineFlattenSkipDeserializing>()
+        .format(&specta_serde::PhasesFormat)
         .expect_err("the flattened Vec is live in the serialize phase");
 
     assert!(
@@ -537,6 +569,32 @@ fn phases_map_type_serialize_phase_still_rejects_live_flatten() {
     );
 }
 
+#[test]
+fn phases_format_walk_descends_into_unchanged_containers() {
+    use specta::datatype::{DataType, NamedReferenceType, Reference};
+
+    let formatted = Types::default()
+        .register::<InlineSplitReference>()
+        .format(&specta_serde::PhasesFormat)
+        .expect("the graph formats");
+
+    let Some(DataType::Nullable(inner)) = formatted.roots().next() else {
+        panic!("expected the nullable root to survive formatting");
+    };
+    let DataType::Reference(Reference::Named(reference)) = inner.as_ref() else {
+        panic!("expected a named reference, got {inner:?}");
+    };
+    let NamedReferenceType::Reference { .. } = reference.inner else {
+        panic!("expected an ordinary reference");
+    };
+
+    // `PhasesFormat::map_type` leaves the nullable node unchanged; the walk is
+    // what descends into it and selects the serialize twin.
+    assert_eq!(
+        formatted.get(reference).map(|ndt| ndt.name.as_ref()),
+        Some("AsymmetricFieldName_Serialize"),
+    );
+}
 #[test]
 fn flatten_of_one_side_skipped_vec_under_unified_format_errors_on_the_skip() {
     // Since #518, unified `Format` rejects one-sided skips outright instead

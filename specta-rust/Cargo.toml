@@ -4,6 +4,7 @@ description = "Export your Rust types to Rust"
 version = "0.0.3"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/specta-rs/specta"
 documentation = "https://docs.rs/specta-rust/latest/specta-rust"

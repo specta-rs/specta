@@ -83,7 +83,7 @@ struct Graph<'a> {
 impl<'a> Graph<'a> {
     fn new(types: &'a Types) -> Self {
         let nodes = types
-            .into_sorted_iter()
+            .iter_sorted()
             .filter_map(|ndt| {
                 let (is_enum, slots) = match ndt.ty.as_ref()? {
                     DataType::Struct(strct) => (false, field_slots(&strct.fields)),

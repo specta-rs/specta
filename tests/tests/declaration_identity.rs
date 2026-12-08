@@ -39,10 +39,7 @@ fn one_declaration_per_generic_type() {
     // Hidden inline entries (such as `String`) count towards `len` but are not
     // declarations.
     assert_eq!(
-        types
-            .into_unsorted_iter()
-            .filter(|ndt| ndt.ty.is_some())
-            .count(),
+        types.iter_unsorted().filter(|ndt| ndt.ty.is_some()).count(),
         1
     );
     assert_ne!(a, b);
@@ -79,7 +76,7 @@ fn macro_twins_are_distinct_declarations() {
     let mut types = Types::default();
     let twins = twin_types(&mut types);
     assert_eq!(twins.len(), 2);
-    assert_eq!(types.len(), 2);
+    assert_eq!(types.named_len(), 2);
 
     let names = twins
         .into_iter()
@@ -91,7 +88,7 @@ fn macro_twins_are_distinct_declarations() {
     // The shapes differ, proving the second declaration was not replaced by the
     // first.
     let bodies = types
-        .into_sorted_iter()
+        .iter_sorted()
         .filter_map(|ndt| ndt.ty.as_ref())
         .collect::<Vec<_>>();
     assert_ne!(bodies[0], bodies[1]);
@@ -132,7 +129,7 @@ fn highest_keyed_version_wins_in_both_orders() {
     for order in [true, false] {
         let (types, v1, v2) = register_keyed(order);
 
-        assert_eq!(types.len(), 1);
+        assert_eq!(types.named_len(), 1);
         assert_eq!(exported_name(&types, &v2), "KeyV2");
         // References from the older implementation converge on the winner.
         assert_eq!(exported_name(&types, &v1), "KeyV2");
@@ -175,7 +172,7 @@ fn equal_keyed_versions_keep_the_first_registration() {
         };
 
         let expected = if order { "TieFirst" } else { "TieSecond" };
-        assert_eq!(types.len(), 1);
+        assert_eq!(types.named_len(), 1);
         assert_eq!(exported_name(&types, &first), expected);
         assert_eq!(exported_name(&types, &second), expected);
     }
@@ -198,7 +195,7 @@ fn a_newer_version_registered_mid_build_replaces_the_result() {
     let mut types = Types::default();
     let old = named_reference(ChainV1::definition(&mut types));
 
-    assert_eq!(types.len(), 1);
+    assert_eq!(types.named_len(), 1);
     assert_eq!(exported_name(&types, &old), "ChainV2");
     assert!(matches!(
         types.get(&old).and_then(|ndt| ndt.ty.as_ref()),
@@ -232,7 +229,7 @@ fn an_older_version_after_the_winner_is_not_built() {
     let _ = SkipV2::definition(&mut types);
     let old = named_reference(SkipV1::definition(&mut types));
 
-    assert_eq!(types.len(), 1);
+    assert_eq!(types.named_len(), 1);
     assert_eq!(exported_name(&types, &old), "SkipV2");
 }
 
@@ -248,10 +245,7 @@ fn a_keyed_recursive_type_registers_once() {
     let reference = named_reference(Recursive::definition(&mut types));
 
     assert_eq!(
-        types
-            .into_unsorted_iter()
-            .filter(|ndt| ndt.ty.is_some())
-            .count(),
+        types.iter_unsorted().filter(|ndt| ndt.ty.is_some()).count(),
         1
     );
     assert_eq!(exported_name(&types, &reference), "Recursive");
@@ -284,8 +278,8 @@ fn a_panicking_build_keeps_a_slot_owned_by_another_version() {
     let result = panic::catch_unwind(AssertUnwindSafe(|| Panicking::definition(&mut types)));
     assert!(result.is_err());
 
-    assert_eq!(types.len(), 1);
-    let declaration = types.into_sorted_iter().next().unwrap();
+    assert_eq!(types.named_len(), 1);
+    let declaration = types.iter_sorted().next().unwrap();
     assert_eq!(declaration.name, "BuiltBeforePanic");
 }
 
@@ -311,19 +305,13 @@ fn extend_keeps_the_highest_version_in_both_directions() {
 
     let mut low_then_high = v1.clone();
     low_then_high.extend(&v2);
-    assert_eq!(low_then_high.len(), 1);
-    assert_eq!(
-        low_then_high.into_sorted_iter().next().unwrap().name,
-        "ExtendV2"
-    );
+    assert_eq!(low_then_high.named_len(), 1);
+    assert_eq!(low_then_high.iter_sorted().next().unwrap().name, "ExtendV2");
 
     let mut high_then_low = v2.clone();
     high_then_low.extend(&v1);
-    assert_eq!(high_then_low.len(), 1);
-    assert_eq!(
-        high_then_low.into_sorted_iter().next().unwrap().name,
-        "ExtendV2"
-    );
+    assert_eq!(high_then_low.named_len(), 1);
+    assert_eq!(high_then_low.iter_sorted().next().unwrap().name, "ExtendV2");
 }
 
 /// A named type that only the superseded version references stays in the
@@ -353,7 +341,7 @@ fn an_orphan_from_a_superseded_version_is_still_exported() {
     let _ = OrphanV2::definition(&mut types);
 
     let names = types
-        .into_unsorted_iter()
+        .iter_unsorted()
         .map(|ndt| ndt.name.to_string())
         .collect::<Vec<_>>();
     assert!(names.contains(&"Orphan".to_string()));
@@ -378,7 +366,7 @@ fn a_newer_version_reaching_an_older_one_gets_a_reference() {
     let mut types = Types::default();
     let newest = named_reference(DownV2::definition(&mut types));
 
-    assert_eq!(types.len(), 1);
+    assert_eq!(types.named_len(), 1);
     assert_eq!(exported_name(&types, &newest), "DownV2");
     let body = types.get(&newest).and_then(|ndt| ndt.ty.as_ref()).unwrap();
     let DataType::Struct(structure) = body else {
@@ -473,14 +461,14 @@ fn serde_phases_see_the_keyed_winner() {
         .expect("phases format");
     assert_eq!(
         mapped
-            .into_unsorted_iter()
+            .iter_unsorted()
             .filter(|ndt| ndt.ty.is_some() && ndt.name == "KeyV2")
             .count(),
         1
     );
     assert_eq!(
         mapped
-            .into_unsorted_iter()
+            .iter_unsorted()
             .filter(|ndt| ndt.name == "KeyV1")
             .count(),
         0
@@ -521,7 +509,7 @@ fn serde_phases_do_not_collapse_macro_twins() {
         .expect("phases format");
     assert_eq!(
         mapped
-            .into_unsorted_iter()
+            .iter_unsorted()
             .filter(|ndt| ndt.ty.is_some() && ndt.name == "Local_Serialize")
             .count(),
         2
@@ -668,7 +656,7 @@ fn a_panicking_newer_version_restores_the_older_declaration() {
     let result = panic::catch_unwind(AssertUnwindSafe(|| RestoreV2::definition(&mut types)));
     assert!(result.is_err());
 
-    assert_eq!(types.len(), 1);
+    assert_eq!(types.named_len(), 1);
     assert_eq!(exported_name(&types, &older), "RestoreV1");
     assert!(
         specta_typescript::Typescript::default()
@@ -712,7 +700,7 @@ fn a_caught_nested_panic_keeps_the_outer_build() {
     let mut types = Types::default();
     let reference = named_reference(NestedV1::definition(&mut types));
 
-    assert_eq!(types.len(), 1);
+    assert_eq!(types.named_len(), 1);
     assert_eq!(exported_name(&types, &reference), "NestedV1");
     assert!(
         specta_typescript::Typescript::default()
@@ -741,10 +729,164 @@ fn renamed_types_keep_distinct_identities() {
     types.register_mut::<RenameA>();
     types.register_mut::<RenameB>();
 
-    assert_eq!(types.len(), 2);
+    assert_eq!(types.named_len(), 2);
     assert!(
         specta_typescript::Typescript::default()
             .export(&types, specta_serde::Format)
             .is_err()
     );
+}
+
+/// A declaration's identity is stable across copies of the graph: the same
+/// reference still names the same declaration in a clone.
+#[test]
+fn named_type_identity_survives_graph_copies() {
+    use specta::datatype::{DataType, Reference};
+
+    let mut types = Types::default();
+    let DataType::Reference(Reference::Named(original)) =
+        <IdentityItem as Type>::definition(&mut types)
+    else {
+        unreachable!("IdentityItem is a named type");
+    };
+    let DataType::Reference(Reference::Named(copied)) =
+        <IdentityItem as Type>::definition(&mut types.clone())
+    else {
+        unreachable!("IdentityItem is a named type");
+    };
+
+    assert_eq!(original, copied);
+
+    // A different declaration is a different identity.
+    let other = {
+        let mut ndt = specta::datatype::NamedDataType::new("Other");
+        ndt.ty = Some(bool::definition(&mut Types::default()));
+        types.clone().declare(ndt)
+    };
+    assert_ne!(original, other);
+}
+
+/// Editing a node only changes the value stored under its key. The identity
+/// is the key and is not part of the value, so even replacing the whole
+/// value cannot redirect a reference to another declaration.
+#[test]
+fn editing_a_named_type_keeps_its_identity() {
+    use specta::datatype::{NamedDataType, Primitive};
+
+    let mut types = Types::default();
+    let a = {
+        let mut ndt = NamedDataType::new("A");
+        ndt.ty = Some(Primitive::bool.into());
+        types.declare(ndt)
+    };
+    let b = {
+        let mut ndt = NamedDataType::new("B");
+        ndt.ty = Some(Primitive::u32.into());
+        types.declare(ndt)
+    };
+
+    assert_ne!(a, b, "different declarations have different identities");
+
+    // In-place edits touch only the targeted entry.
+    types.get_mut(&a).expect("A is registered").docs = "edited".into();
+    assert_eq!(types.get(&a).expect("A is registered").docs, "edited");
+    assert_eq!(types.get(&b).expect("B is registered").docs, "");
+
+    // Replacing the whole value replaces the contents only: there is no
+    // identity in the value to disagree with the key, so nothing needs
+    // repairing and both entries keep resolving.
+    *types.get_mut(&a).expect("A is registered") = types.get(&b).unwrap().clone();
+
+    let edited = types.get(&a).expect("A is still registered");
+    assert_eq!(edited.name, "B", "the assignment replaced the contents");
+    assert_eq!(
+        types.get(&b).map(|ndt| ndt.name.as_ref()),
+        Some("B"),
+        "B is unchanged"
+    );
+    assert_eq!(types.named_len(), 2, "the entries did not merge");
+    assert_ne!(a, b, "the declarations stay distinct");
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct IdentityItem {
+    value: bool,
+}
+
+/// Renaming a derived declaration in place and then registering a type that
+/// references it must keep resolving to the renamed declaration. A debug-only
+/// identity check used to panic here.
+/// https://github.com/specta-rs/specta/pull/645#discussion_r4711252469
+#[test]
+fn renaming_then_registering_a_dependent_keeps_the_rename() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Shared {
+        value: u32,
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Holder {
+        shared: Shared,
+    }
+
+    let mut types = Types::default().register::<Shared>();
+    types.for_each_named_mut(|ndt| {
+        if ndt.name == "Shared" {
+            ndt.name = "Renamed".into();
+        }
+    });
+    let types = types.register::<Holder>();
+
+    let mut names = types
+        .iter_sorted()
+        .map(|ndt| ndt.name.to_string())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["Holder", "Renamed"]);
+}
+
+/// Two `macro_rules!` twins share a name and source location, so ReScript
+/// must not tell declarations apart by either when it restores the shapes the
+/// serde format rewrote.
+/// https://github.com/specta-rs/specta/pull/645
+#[test]
+fn rescript_keeps_macro_twins_distinct() {
+    let mut types = Types::default();
+    macro_rules! twins {
+        ($($rename:literal $kind:ident { $($body:tt)* }),* $(,)?) => {
+            $({
+                #[derive(Type, serde::Serialize, serde::Deserialize)]
+                #[specta(collect = false)]
+                #[serde(rename = $rename)]
+                $kind Local {
+                    $($body)*
+                }
+
+                let _ = <Local as Type>::definition(&mut types);
+            })*
+        };
+    }
+    twins!("Units" enum { A, B }, "Record" struct { value: String });
+
+    let locations = types
+        .iter_unsorted()
+        .filter(|ndt| ndt.name == "Local")
+        .map(|ndt| ndt.location)
+        .collect::<Vec<_>>();
+    assert_eq!(locations.len(), 2);
+    assert_eq!(
+        locations[0], locations[1],
+        "the twins share a source location"
+    );
+
+    let output = specta_rescript::ReScript::default()
+        .with_serde()
+        .export(&types)
+        .unwrap();
+    assert!(output.contains("type units = [#A | #B]"), "{output}");
+    assert!(output.contains("type record = {"), "{output}");
+    assert!(output.contains("value: string"), "{output}");
 }

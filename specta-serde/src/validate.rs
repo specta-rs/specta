@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     hash::{BuildHasherDefault, Hasher},
 };
@@ -76,7 +77,11 @@ pub enum ApplyMode {
 
 pub fn validate_for_mode(types: &Types, mode: ApplyMode) -> Result<(), Error> {
     let mut checked_references = ValidationVisits::batch();
-    for ndt in types.into_unsorted_iter() {
+    // Declarations are roots too, and the first error aborts the walk. Iterate in
+    // the exporter's sorted order (name, module path, location) rather than hash
+    // order, so which invalid declaration reports first does not depend on a
+    // build's type identities.
+    for ndt in types.iter_sorted() {
         let Some(ty) = &ndt.ty else {
             continue;
         };
@@ -186,6 +191,14 @@ struct ValidationVisits {
     /// [`validate_for_mode`], which walks each one with both flatten directions
     /// live, so a closed reference reached live needs no second walk.
     graph_validated: bool,
+    /// Declaration bodies queued instead of followed recursively, and errors
+    /// whose bodies must be validated first.
+    ///
+    /// Every body was already claimed in `active_root`, so the walk that drains
+    /// it sees the same cycle guard the recursive follow did. Only references
+    /// that add no generic bindings are queued (see `follow_adds_no_bindings`),
+    /// so the body can be walked later without the caller's frames.
+    pending: Vec<Pending>,
 }
 
 impl ValidationVisits {
@@ -250,7 +263,18 @@ impl ValidationVisits {
             completed.extend(self.candidates.drain(..));
         }
         self.candidates.clear();
-        self.active_root.clear();
+        // Clearing touches every bucket, and the table keeps the capacity of
+        // the largest root it ever held, so a root that visited nothing (or
+        // little) must not pay for the largest one each time.
+        if !self.active_root.is_empty() {
+            if self.active_root.capacity() > 64
+                && self.active_root.len() * 8 < self.active_root.capacity()
+            {
+                self.active_root = ValidationSet::default();
+            } else {
+                self.active_root.clear();
+            }
+        }
         self.inexact_key = false;
     }
 }
@@ -344,6 +368,24 @@ impl ValidationPath {
     }
 }
 
+/// Walks `dt`, then walks the declaration bodies that the walk queued instead
+/// of following recursively.
+///
+/// A named reference normally nests one call per link, which overflows the
+/// stack on a long chain of declarations. References that add no generic
+/// bindings are queued in [`ValidationVisits::pending`] and walked here in a
+/// loop, so the recursion depth follows the datatype tree, not the chain.
+/// One item of the pending stack.
+enum Pending {
+    /// A declaration body to validate.
+    Body(NamedReference, FlattenDirections),
+    /// An error found after the bodies below it were queued.
+    ///
+    /// The bodies are validated first, because the recursion reached them
+    /// before the walk that found this error reached its own failing node.
+    Error(Error),
+}
+
 fn inner(
     dt: &DataType,
     types: &Types,
@@ -354,8 +396,112 @@ fn inner(
     env: Option<&GenericEnv<'_>>,
     root_directions: FlattenDirections,
 ) -> Result<(), Error> {
+    let start = checked_references.pending.len();
+    let walked = walk_datatype(
+        dt,
+        types,
+        checked_references,
+        path,
+        mode,
+        follow_named_references,
+        env,
+        root_directions,
+    );
+
+    // The pending list is a stack, so the bodies this walk queued are visited
+    // in source order once the batch is reversed: that is the order the
+    // recursion reached them in.
+    checked_references.pending[start..].reverse();
+    if let Err(err) = walked {
+        // Every body above this point was reached before the failing node, so
+        // each of their errors is reported first. Keep the walk's error below
+        // them.
+        checked_references
+            .pending
+            .insert(start, Pending::Error(err));
+    }
+
+    drain_pending(checked_references, types, mode, follow_named_references)
+}
+
+/// Validates the queued declaration bodies, in the order the recursion reached
+/// them.
+///
+/// A body is walked at the point its reference was found, so an error it
+/// reports wins over the error of the walk that queued it: every error item is
+/// pushed below the bodies queued before it.
+fn drain_pending(
+    checked_references: &mut ValidationVisits,
+    types: &Types,
+    mode: ApplyMode,
+    follow_named_references: bool,
+) -> Result<(), Error> {
+    while let Some(item) = checked_references.pending.pop() {
+        match item {
+            Pending::Error(err) => return Err(err),
+            Pending::Body(reference, directions) => {
+                let Some(ndt) = types.get(&reference) else {
+                    continue;
+                };
+                let Some(ty) = ndt.ty.as_ref() else {
+                    continue;
+                };
+                // The recursive follow reset the path to the declaration's own
+                // name so an error names that declaration; do the same from the
+                // queue.
+                let mut path = ValidationPath::new(ndt.name.as_ref());
+                let start = checked_references.pending.len();
+                let walked = walk_datatype(
+                    ty,
+                    types,
+                    checked_references,
+                    &mut path,
+                    mode,
+                    follow_named_references,
+                    None,
+                    directions,
+                );
+                checked_references.pending[start..].reverse();
+                if let Err(err) = walked {
+                    checked_references
+                        .pending
+                        .insert(start, Pending::Error(err));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether following `reference` binds no concrete type to a generic parameter.
+///
+/// A plain reference adds an empty frame, and a reference whose arguments are
+/// all placeholders only renames placeholders; neither makes a lookup resolve to
+/// a concrete datatype, so the body can be validated later in the enclosing
+/// (unbound) environment. A reference that binds a concrete argument must be
+/// walked in the caller's frame.
+fn follow_adds_no_bindings(reference: &NamedReference) -> bool {
+    match &reference.inner {
+        NamedReferenceType::Reference { generics, .. } => generics
+            .iter()
+            .all(|(_, ty)| matches!(ty, DataType::Generic(_))),
+        NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => false,
+    }
+}
+
+fn walk_datatype(
+    dt: &DataType,
+    types: &Types,
+    checked_references: &mut ValidationVisits,
+    path: &mut ValidationPath,
+    mode: ApplyMode,
+    follow_named_references: bool,
+    env: Option<&GenericEnv<'_>>,
+    root_directions: FlattenDirections,
+) -> Result<(), Error> {
     match dt {
-        DataType::Nullable(ty) => inner(
+        DataType::Nullable(ty) => walk_datatype(
             ty,
             types,
             checked_references,
@@ -367,7 +513,7 @@ fn inner(
         )?,
         DataType::Map(map) => {
             path.with_suffix(".<map_key>", |path| {
-                inner(
+                walk_datatype(
                     map.key_ty(),
                     types,
                     checked_references,
@@ -379,7 +525,7 @@ fn inner(
                 )
             })?;
             path.with_suffix(".<map_value>", |path| {
-                inner(
+                walk_datatype(
                     map.value_ty(),
                     types,
                     checked_references,
@@ -393,7 +539,7 @@ fn inner(
         }
         DataType::List(list) => {
             path.with_suffix(".<list_item>", |path| {
-                inner(
+                walk_datatype(
                     &list.ty,
                     types,
                     checked_references,
@@ -497,7 +643,7 @@ fn inner(
                     {
                         let directions = root_directions.and(FlattenDirections::for_field(field)?);
                         path.with_index(idx, |path| {
-                            inner(
+                            walk_datatype(
                                 ty,
                                 types,
                                 checked_references,
@@ -543,7 +689,7 @@ fn inner(
                     {
                         let directions = root_directions.and(FlattenDirections::for_field(field)?);
                         path.with_field(name, |path| {
-                            inner(
+                            walk_datatype(
                                 ty,
                                 types,
                                 checked_references,
@@ -667,7 +813,7 @@ fn inner(
                                 let directions =
                                     variant_directions.and(FlattenDirections::for_field(field)?);
                                 path.with_field(name, |path| {
-                                    inner(
+                                    walk_datatype(
                                         ty,
                                         types,
                                         checked_references,
@@ -710,7 +856,7 @@ fn inner(
                                 let directions =
                                     variant_directions.and(FlattenDirections::for_field(field)?);
                                 path.with_index(idx, |path| {
-                                    inner(
+                                    walk_datatype(
                                         ty,
                                         types,
                                         checked_references,
@@ -731,7 +877,7 @@ fn inner(
         DataType::Tuple(tuple) => {
             for (idx, ty) in tuple.elements.iter().enumerate() {
                 path.with_index(idx, |path| {
-                    inner(
+                    walk_datatype(
                         ty,
                         types,
                         checked_references,
@@ -748,7 +894,7 @@ fn inner(
             for (idx, ty) in types_.iter().enumerate() {
                 let suffix = format!(".<intersection_{idx}>");
                 path.with_suffix(&suffix, |path| {
-                    inner(
+                    walk_datatype(
                         ty,
                         types,
                         checked_references,
@@ -770,7 +916,7 @@ fn inner(
                 {
                     for (_, dt) in reference_generics {
                         path.with_suffix(".<generic>", |path| {
-                            inner(
+                            walk_datatype(
                                 dt,
                                 types,
                                 checked_references,
@@ -804,41 +950,52 @@ fn inner(
                     && checked_references.enter(reference, env, root_directions)
                     && let Some(ty) = named_reference_ty(reference, types)
                 {
-                    // The traversal resets the path to the declaration's own
-                    // name, so an error surfaced inside the definition names
-                    // that declaration instead of the whole chain of use
-                    // sites.
-                    let saved = types
-                        .get(reference)
-                        .map(|ndt| path.swap_root(ndt.name.as_ref()));
-                    // A resolved definition's `Generic` placeholders are
-                    // bound by *this* reference's concrete arguments,
-                    // which were written in the current scope - hence a
-                    // new frame with `parent: env`. Inline datatypes were
-                    // written at the use site, so they keep the current
-                    // scope.
-                    let reference_frame = match &reference.inner {
-                        NamedReferenceType::Reference { generics, .. } => {
-                            Some(GenericEnv::new(generics, env))
+                    // Following a reference nests one call per link, so a long
+                    // chain of declarations overflowed the stack. When the
+                    // follow binds no concrete generic argument the body can be
+                    // walked later in the same (unbound) environment, so queue
+                    // it instead and let `inner` drain the queue iteratively.
+                    if env.is_none_or(|env| !env.has_bindings) && follow_adds_no_bindings(reference)
+                    {
+                        checked_references
+                            .pending
+                            .push(Pending::Body(reference.clone(), root_directions));
+                    } else {
+                        // The traversal resets the path to the declaration's
+                        // own name, so an error surfaced inside the definition
+                        // names that declaration instead of the whole chain of
+                        // use sites.
+                        let saved = types
+                            .get(reference)
+                            .map(|ndt| path.swap_root(ndt.name.as_ref()));
+                        // A resolved definition's `Generic` placeholders are
+                        // bound by *this* reference's concrete arguments,
+                        // which were written in the current scope - hence a
+                        // new frame with `parent: env`. Inline datatypes were
+                        // written at the use site, so they keep the current
+                        // scope.
+                        let reference_frame = match &reference.inner {
+                            NamedReferenceType::Reference { generics, .. } => {
+                                Some(GenericEnv::new(generics, env))
+                            }
+                            NamedReferenceType::Inline { .. }
+                            | NamedReferenceType::Recursive(_) => None,
+                        };
+                        let result = walk_datatype(
+                            ty,
+                            types,
+                            checked_references,
+                            path,
+                            mode,
+                            follow_named_references,
+                            reference_frame.as_ref().or(env),
+                            root_directions,
+                        );
+                        if let Some(saved) = saved {
+                            path.restore(saved);
                         }
-                        NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => {
-                            None
-                        }
-                    };
-                    let result = inner(
-                        ty,
-                        types,
-                        checked_references,
-                        path,
-                        mode,
-                        follow_named_references,
-                        reference_frame.as_ref().or(env),
-                        root_directions,
-                    );
-                    if let Some(saved) = saved {
-                        path.restore(saved);
+                        result?;
                     }
-                    result?;
                 }
             }
             Reference::Opaque(reference) => {
@@ -853,7 +1010,7 @@ fn inner(
                     // Each phased side is only ever rendered for its own
                     // phase, so flatten liveness narrows accordingly.
                     path.with_suffix(".<phased_serialize>", |path| {
-                        inner(
+                        walk_datatype(
                             &phased.serialize,
                             types,
                             checked_references,
@@ -865,7 +1022,7 @@ fn inner(
                         )
                     })?;
                     path.with_suffix(".<phased_deserialize>", |path| {
-                        inner(
+                        walk_datatype(
                             &phased.deserialize,
                             types,
                             checked_references,
@@ -987,7 +1144,7 @@ fn validate_container_attributes(
     ] {
         if let Some(target) = target {
             path.with_suffix(suffix, |path| {
-                inner(
+                walk_datatype(
                     target,
                     types,
                     checked_references,
@@ -1153,13 +1310,23 @@ fn validate_named_field_keys(
         return Ok(());
     }
 
-    let mut occupied_deserialize_keys = HashMap::new();
+    let mut parsed = Vec::with_capacity(named.fields.len());
     for (name, field) in &named.fields {
         if !field_has_live_key(field)? {
             continue;
         }
 
         let serde_attrs = SerdeFieldAttrs::from_attributes(&field.attributes)?;
+        // The same rule and the same rename in both directions produce the same
+        // key, so there is nothing to compare.
+        if rule_serialize == rule_deserialize
+            && serde_attrs
+                .as_ref()
+                .is_none_or(|attrs| attrs.rename_serialize == attrs.rename_deserialize)
+        {
+            parsed.push((name.as_ref(), serde_attrs));
+            continue;
+        }
         let serialize_key = phase_field_key(
             name.as_ref(),
             serde_attrs.as_ref(),
@@ -1177,25 +1344,41 @@ fn validate_named_field_keys(
             return Err(Error::incompatible_rename(
                 "field key",
                 format!("{path}.{name}"),
-                Some(serialize_key),
-                Some(deserialize_key),
+                Some(serialize_key.into_owned()),
+                Some(deserialize_key.into_owned()),
             ));
         }
 
-        occupied_deserialize_keys.insert(deserialize_key, name.as_ref());
+        parsed.push((name.as_ref(), serde_attrs));
     }
 
-    for (name, field) in &named.fields {
-        if !field_has_live_key(field)? {
-            continue;
-        }
+    // Aliases are the only thing that can collide with another field's key, so
+    // the occupied-key table is only built when a field declares one.
+    if parsed
+        .iter()
+        .all(|(_, attrs)| attrs.as_ref().is_none_or(|attrs| attrs.aliases.is_empty()))
+    {
+        return Ok(());
+    }
 
-        let Some(attrs) = SerdeFieldAttrs::from_attributes(&field.attributes)? else {
+    let mut occupied_deserialize_keys = HashMap::with_capacity(parsed.len());
+    for (name, serde_attrs) in &parsed {
+        let key = phase_field_key(
+            name,
+            serde_attrs.as_ref(),
+            rule_deserialize,
+            PhaseRewrite::Deserialize,
+        )?;
+        occupied_deserialize_keys.insert(key, *name);
+    }
+
+    for (name, attrs) in &parsed {
+        let Some(attrs) = attrs else {
             continue;
         };
-        for alias in attrs.aliases {
+        for alias in &attrs.aliases {
             if let Some(owner) = occupied_deserialize_keys.get(alias.as_str())
-                && *owner != name.as_ref()
+                && owner != name
             {
                 return Err(Error::invalid_phased_type_usage(
                     format!("{path}.{name}"),
@@ -1204,7 +1387,7 @@ fn validate_named_field_keys(
                     ),
                 ));
             }
-            occupied_deserialize_keys.insert(alias, name.as_ref());
+            occupied_deserialize_keys.insert(Cow::Borrowed(alias), name);
         }
     }
 
@@ -2115,7 +2298,7 @@ fn ensure_codec_override(
 
 fn has_type_override(attributes: &specta::datatype::Attributes) -> bool {
     attributes
-        .get_named_as::<bool>("specta:type_override")
+        .get_as::<bool>("specta:type_override")
         .copied()
         .unwrap_or(false)
 }
@@ -2789,10 +2972,10 @@ mod tests {
     fn syntactic_key_fallback_does_not_reuse_the_roots_visits() {
         let t = Generic::new("T".into());
         let generic = |name: &'static str, types: &mut Types, ty: DataType| {
-            NamedDataType::new(name, types, |_, ndt| {
-                ndt.generics = Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
-                ndt.ty = Some(ty);
-            })
+            let mut ndt = NamedDataType::new(name);
+            ndt.generics = Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
+            ndt.ty = Some(ty);
+            types.declare(ndt)
         };
 
         let mut types = Types::default();
@@ -2825,13 +3008,15 @@ mod tests {
             .build();
         let outer_of = |arg| DataType::from(outer.reference(vec![(t.clone(), arg)]));
 
-        let closed = NamedDataType::new("Closed", &mut types, |_, ndt| {
+        let closed = {
+            let mut ndt = NamedDataType::new("Closed");
             ndt.ty = Some(
                 Struct::named()
                     .field("bad", Field::new(outer_of(List::new(big.clone()).into())))
                     .build(),
             );
-        });
+            types.declare(ndt)
+        };
         let closed: DataType = closed.reference(vec![]).into();
 
         let first = Struct::named()

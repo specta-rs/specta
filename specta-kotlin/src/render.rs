@@ -4,7 +4,7 @@ use std::{
 };
 
 use specta::{
-    Format, Types,
+    Types,
     datatype::{
         DataType, Enum, Field, Fields, Generic, NamedDataType, NamedReferenceType, Primitive,
         Reference, Struct, Variant,
@@ -25,7 +25,6 @@ pub(crate) enum Selection<'a> {
 pub(crate) fn render_file(
     kotlin: &Kotlin,
     types: &Types,
-    format: Option<&dyn Format>,
     selection: Selection<'_>,
 ) -> Result<String, Error> {
     let mut out = String::new();
@@ -46,17 +45,17 @@ pub(crate) fn render_file(
     match selection {
         Selection::All => {
             let mut names = BTreeMap::new();
-            for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
+            for ndt in types.iter_sorted().filter(|ndt| ndt.ty.is_some()) {
                 let name = named_type_identifier(kotlin, ndt, &ndt.name)?;
                 if names.insert(name.clone(), ndt.name.as_ref()).is_some() {
                     return Err(Error::DuplicateTypeName { name });
                 }
-                render_named(&mut out, kotlin, format, types, ndt)?;
+                render_named(&mut out, kotlin, types, ndt)?;
                 out.push_str("\n\n");
             }
             render_raw(&mut out, kotlin);
         }
-        Selection::One(ndt) => render_named(&mut out, kotlin, format, types, ndt)?,
+        Selection::One(ndt) => render_named(&mut out, kotlin, types, ndt)?,
         Selection::RawOnly => render_raw(&mut out, kotlin),
     }
 
@@ -82,14 +81,12 @@ pub(crate) fn filename(kotlin: &Kotlin, name: &str) -> Result<String, Error> {
 fn render_named(
     out: &mut String,
     kotlin: &Kotlin,
-    format: Option<&dyn Format>,
     types: &Types,
     ndt: &NamedDataType,
 ) -> Result<(), Error> {
-    let Some(original) = &ndt.ty else {
+    let Some(ty) = &ndt.ty else {
         return Ok(());
     };
-    let ty = map_datatype(format, types, original)?;
     render_kdoc(out, "", &ndt.docs);
     render_deprecated(out, "", ndt.deprecated.as_ref());
 
@@ -113,7 +110,6 @@ fn render_named(
         DataType::Struct(strct) => render_struct(
             out,
             kotlin,
-            format,
             types,
             &name,
             &generics,
@@ -124,7 +120,6 @@ fn render_named(
         DataType::Enum(enm) => render_enum(
             out,
             kotlin,
-            format,
             types,
             &name,
             &generics,
@@ -152,7 +147,6 @@ fn render_named(
             out.push_str(" value: ");
             out.push_str(&datatype(
                 kotlin,
-                format,
                 types,
                 &DataType::Generic(generic.clone()),
                 &generic_scope,
@@ -162,7 +156,7 @@ fn render_named(
             Ok(())
         }
         _ => {
-            if contains_named_reference(format, types, &ty, ndt)? {
+            if contains_named_reference(types, ty, ndt)? {
                 return Err(Error::UnsupportedType {
                     path: ndt.name.to_string(),
                     reason: "recursive Kotlin typealiases are not supported",
@@ -172,36 +166,21 @@ fn render_named(
             out.push_str(&name);
             out.push_str(&generic_declaration(&generics));
             out.push_str(" = ");
-            out.push_str(&datatype(
-                kotlin,
-                format,
-                types,
-                &ty,
-                &generic_scope,
-                &ndt.name,
-            )?);
+            out.push_str(&datatype(kotlin, types, ty, &generic_scope, &ndt.name)?);
             Ok(())
         }
     }
 }
 
 fn contains_named_reference(
-    format: Option<&dyn Format>,
     types: &Types,
     dt: &DataType,
     target: &NamedDataType,
 ) -> Result<bool, Error> {
-    contains_named_reference_inner(
-        format,
-        types,
-        dt,
-        target,
-        &mut vec![target as *const NamedDataType],
-    )
+    contains_named_reference_inner(types, dt, target, &mut vec![target as *const NamedDataType])
 }
 
 fn contains_named_reference_inner(
-    format: Option<&dyn Format>,
     types: &Types,
     dt: &DataType,
     target: &NamedDataType,
@@ -211,39 +190,28 @@ fn contains_named_reference_inner(
         DataType::Primitive(_)
         | DataType::Generic(_)
         | DataType::Reference(Reference::Opaque(_)) => Ok(false),
-        DataType::List(list) => {
-            contains_named_reference_inner(format, types, &list.ty, target, visited)
-        }
+        DataType::List(list) => contains_named_reference_inner(types, &list.ty, target, visited),
         DataType::Map(map) => {
             Ok(
-                contains_named_reference_inner(format, types, map.key_ty(), target, visited)?
-                    || contains_named_reference_inner(
-                        format,
-                        types,
-                        map.value_ty(),
-                        target,
-                        visited,
-                    )?,
+                contains_named_reference_inner(types, map.key_ty(), target, visited)?
+                    || contains_named_reference_inner(types, map.value_ty(), target, visited)?,
             )
         }
-        DataType::Nullable(inner) => {
-            contains_named_reference_inner(format, types, inner, target, visited)
-        }
+        DataType::Nullable(inner) => contains_named_reference_inner(types, inner, target, visited),
         DataType::Tuple(tuple) => {
             for ty in &tuple.elements {
-                if contains_named_reference_inner(format, types, ty, target, visited)? {
+                if contains_named_reference_inner(types, ty, target, visited)? {
                     return Ok(true);
                 }
             }
             Ok(false)
         }
         DataType::Struct(strct) => {
-            fields_contain_named_reference(format, types, &strct.fields, target, visited)
+            fields_contain_named_reference(types, &strct.fields, target, visited)
         }
         DataType::Enum(enm) => {
             for (_, variant) in &enm.variants {
-                if fields_contain_named_reference(format, types, &variant.fields, target, visited)?
-                {
+                if fields_contain_named_reference(types, &variant.fields, target, visited)? {
                     return Ok(true);
                 }
             }
@@ -253,13 +221,13 @@ fn contains_named_reference_inner(
             match &reference.inner {
                 NamedReferenceType::Reference { generics, .. } => {
                     for (_, ty) in generics {
-                        if contains_named_reference_inner(format, types, ty, target, visited)? {
+                        if contains_named_reference_inner(types, ty, target, visited)? {
                             return Ok(true);
                         }
                     }
                 }
                 NamedReferenceType::Inline { dt, .. } => {
-                    return contains_named_reference_inner(format, types, dt, target, visited);
+                    return contains_named_reference_inner(types, dt, target, visited);
                 }
                 NamedReferenceType::Recursive(_) => return Ok(false),
             }
@@ -267,28 +235,27 @@ fn contains_named_reference_inner(
             let Some(ndt) = types.get(reference) else {
                 return Ok(false);
             };
-            if ndt == target {
+            if std::ptr::eq(ndt, target) {
                 return Ok(true);
             }
             let pointer = ndt as *const NamedDataType;
             if visited.contains(&pointer) {
                 return Ok(false);
             }
-            let Some(original) = &ndt.ty else {
+            let Some(body) = &ndt.ty else {
                 return Ok(false);
             };
-            let mapped = map_datatype(format, types, original)?;
-            if matches!(mapped, DataType::Struct(_) | DataType::Enum(_)) {
+            if matches!(body, DataType::Struct(_) | DataType::Enum(_)) {
                 return Ok(false);
             }
             visited.push(pointer);
-            let result = contains_named_reference_inner(format, types, &mapped, target, visited);
+            let result = contains_named_reference_inner(types, body, target, visited);
             visited.pop();
             result
         }
         DataType::Intersection(types_) => {
             for ty in types_ {
-                if contains_named_reference_inner(format, types, ty, target, visited)? {
+                if contains_named_reference_inner(types, ty, target, visited)? {
                     return Ok(true);
                 }
             }
@@ -298,7 +265,6 @@ fn contains_named_reference_inner(
 }
 
 fn fields_contain_named_reference(
-    format: Option<&dyn Format>,
     types: &Types,
     fields: &Fields,
     target: &NamedDataType,
@@ -315,7 +281,7 @@ fn fields_contain_named_reference(
     };
     for field in fields {
         if let Some(ty) = &field.ty
-            && contains_named_reference_inner(format, types, ty, target, visited)?
+            && contains_named_reference_inner(types, ty, target, visited)?
         {
             return Ok(true);
         }
@@ -327,7 +293,6 @@ fn fields_contain_named_reference(
 fn render_struct(
     out: &mut String,
     kotlin: &Kotlin,
-    format: Option<&dyn Format>,
     types: &Types,
     name: &str,
     generics: &[String],
@@ -404,7 +369,6 @@ fn render_struct(
                 render_property(
                     out,
                     kotlin,
-                    format,
                     types,
                     generic_scope,
                     field_name,
@@ -437,7 +401,6 @@ fn render_struct(
                 let (index, field) = fields[0];
                 out.push_str(&field_datatype(
                     kotlin,
-                    format,
                     types,
                     generic_scope,
                     field,
@@ -463,7 +426,6 @@ fn render_struct(
                     render_property(
                         out,
                         kotlin,
-                        format,
                         types,
                         generic_scope,
                         &field_name,
@@ -528,7 +490,6 @@ enum PayloadShape {
 }
 
 fn enum_shape<'a>(
-    format: Option<&dyn Format>,
     types: &Types,
     enm: &'a Enum,
     variants: &[(&'a Cow<'a, str>, &'a Variant)],
@@ -560,7 +521,7 @@ fn enum_shape<'a>(
         let mut uniform = true;
         let mut tagged_any = false;
         for (name, variant) in variants.iter().copied() {
-            let Some(tagged) = tagged_variant(variant, types, format, path)? else {
+            let Some(tagged) = tagged_variant(variant, types, path)? else {
                 uniform = false;
                 continue;
             };
@@ -629,7 +590,6 @@ fn enum_shape<'a>(
 fn tagged_variant<'a>(
     variant: &'a Variant,
     types: &Types,
-    format: Option<&dyn Format>,
     path: &str,
 ) -> Result<Option<TaggedVariant<'a>>, Error> {
     match &variant.fields {
@@ -664,7 +624,7 @@ fn tagged_variant<'a>(
             let mut wire = None;
             let mut payload = Vec::new();
             for part in parts {
-                let Some(fields) = resolved_named_fields(types, format, part, path, 0)? else {
+                let Some(fields) = resolved_named_fields(types, part, path, 0)? else {
                     return Ok(None);
                 };
                 for (name, field) in fields {
@@ -713,7 +673,6 @@ fn literal_tag(field: &Field) -> Option<&str> {
 /// named references and substituting generic arguments.
 fn resolved_named_fields(
     types: &Types,
-    format: Option<&dyn Format>,
     dt: &DataType,
     path: &str,
     depth: usize,
@@ -721,15 +680,14 @@ fn resolved_named_fields(
     if depth > 16 {
         return Ok(None);
     }
-    let dt = map_datatype(format, types, dt)?;
-    match &dt {
+    match dt {
         DataType::Struct(strct) => match &strct.fields {
             Fields::Named(fields) => Ok(Some(fields.fields.clone())),
             _ => Ok(None),
         },
         DataType::Reference(Reference::Named(reference)) => match &reference.inner {
             NamedReferenceType::Inline { dt, .. } => {
-                resolved_named_fields(types, format, dt, path, depth + 1)
+                resolved_named_fields(types, dt, path, depth + 1)
             }
             NamedReferenceType::Reference { generics, .. } => {
                 let ndt = types
@@ -740,7 +698,7 @@ fn resolved_named_fields(
                 let Some(original) = &ndt.ty else {
                     return Ok(None);
                 };
-                let mut ty = map_datatype(format, types, original)?;
+                let mut ty = original.clone();
                 let resolved = resolved_reference_generics(ndt, generics, ndt.name.as_ref())?;
                 if !resolved.is_empty() {
                     let substitutions = ndt
@@ -751,7 +709,7 @@ fn resolved_named_fields(
                         .collect::<Vec<_>>();
                     substitute_generics(&mut ty, &substitutions);
                 }
-                resolved_named_fields(types, format, &ty, path, depth + 1)
+                resolved_named_fields(types, &ty, path, depth + 1)
             }
             NamedReferenceType::Recursive(_) => Ok(None),
         },
@@ -774,7 +732,6 @@ fn named_fields(fields: impl IntoIterator<Item = (Cow<'static, str>, Field)>) ->
 fn render_enum(
     out: &mut String,
     kotlin: &Kotlin,
-    format: Option<&dyn Format>,
     types: &Types,
     name: &str,
     generics: &[String],
@@ -788,7 +745,7 @@ fn render_enum(
         .filter(|(_, variant)| !variant.skip)
         .map(|(name, variant)| (name, variant))
         .collect::<Vec<_>>();
-    let shape = enum_shape(format, types, enm, &variants, path)?;
+    let shape = enum_shape(types, enm, &variants, path)?;
     let mut used_names = std::iter::once(name.to_owned())
         .chain(generics.iter().cloned())
         .map(|name| semantic_identifier(&name).to_owned())
@@ -825,7 +782,7 @@ fn render_enum(
     // avoid names that would shadow one of them.
     used_names.extend(
         types
-            .into_sorted_iter()
+            .iter_sorted()
             .filter(|ndt| ndt.ty.is_some())
             .map(|ndt| named_type_identifier(kotlin, ndt, &ndt.name))
             .collect::<Result<Vec<_>, _>>()?
@@ -907,7 +864,6 @@ fn render_enum(
         render_variant(
             out,
             kotlin,
-            format,
             types,
             name,
             generics,
@@ -1026,7 +982,6 @@ fn render_unknown_variant(out: &mut String, kotlin: &Kotlin, parent: &str, name:
 fn render_variant(
     out: &mut String,
     kotlin: &Kotlin,
-    format: Option<&dyn Format>,
     types: &Types,
     parent: &str,
     generics: &[String],
@@ -1116,7 +1071,6 @@ fn render_variant(
                     overrides.push(hoist_inline_struct(
                         helpers,
                         kotlin,
-                        format,
                         types,
                         generics,
                         generic_scope,
@@ -1135,7 +1089,6 @@ fn render_variant(
                     render_property(
                         out,
                         kotlin,
-                        format,
                         types,
                         generic_scope,
                         &property,
@@ -1207,7 +1160,6 @@ fn render_variant(
                     overrides.push(hoist_inline_struct(
                         helpers,
                         kotlin,
-                        format,
                         types,
                         generics,
                         generic_scope,
@@ -1221,7 +1173,6 @@ fn render_variant(
                     render_property(
                         out,
                         kotlin,
-                        format,
                         types,
                         generic_scope,
                         field_name,
@@ -1250,7 +1201,6 @@ fn render_variant(
 fn hoist_inline_struct(
     helpers: &mut Vec<String>,
     kotlin: &Kotlin,
-    format: Option<&dyn Format>,
     types: &Types,
     generics: &[String],
     generic_scope: &[Generic],
@@ -1283,7 +1233,6 @@ fn hoist_inline_struct(
         &mut helper,
         helpers,
         kotlin,
-        format,
         types,
         &name,
         generics,
@@ -1301,7 +1250,6 @@ fn render_inline_data_class(
     out: &mut String,
     helpers: &mut Vec<String>,
     kotlin: &Kotlin,
-    format: Option<&dyn Format>,
     types: &Types,
     name: &str,
     generics: &[String],
@@ -1339,7 +1287,6 @@ fn render_inline_data_class(
         overrides.push(hoist_inline_struct(
             helpers,
             kotlin,
-            format,
             types,
             generics,
             generic_scope,
@@ -1353,7 +1300,6 @@ fn render_inline_data_class(
         render_property(
             out,
             kotlin,
-            format,
             types,
             generic_scope,
             field_name,
@@ -1788,7 +1734,6 @@ fn unique_name(used: &mut BTreeSet<String>, hint: &str, path: &str) -> Result<St
 fn render_property(
     out: &mut String,
     kotlin: &Kotlin,
-    format: Option<&dyn Format>,
     types: &Types,
     generic_scope: &[Generic],
     original_name: &str,
@@ -1800,7 +1745,6 @@ fn render_property(
     let indent = kotlin.indentation(depth);
     let rendered = field_datatype(
         kotlin,
-        format,
         types,
         generic_scope,
         field,
@@ -1811,7 +1755,7 @@ fn render_property(
     let nullable = field
         .ty
         .as_ref()
-        .map(|ty| datatype_nullability(format, types, ty, path, &mut Vec::new()))
+        .map(|ty| datatype_nullability(types, ty, path, &mut Vec::new()))
         .transpose()?
         .is_some_and(|nullability| nullability == Nullability::Nullable);
     render_kdoc(out, &indent, &field.docs);
@@ -1849,7 +1793,6 @@ fn render_property(
 
 fn field_datatype(
     kotlin: &Kotlin,
-    format: Option<&dyn Format>,
     types: &Types,
     generic_scope: &[Generic],
     field: &Field,
@@ -1863,9 +1806,9 @@ fn field_datatype(
     })?;
     let mut rendered = match override_ty {
         Some(rendered) => rendered.to_owned(),
-        None => datatype(kotlin, format, types, ty, generic_scope, path)?,
+        None => datatype(kotlin, types, ty, generic_scope, path)?,
     };
-    let nullability = datatype_nullability(format, types, ty, path, &mut Vec::new())?;
+    let nullability = datatype_nullability(types, ty, path, &mut Vec::new())?;
     if kotlin.serialization == Serialization::Kotlinx
         && nullability == Nullability::Generic
         && !allow_generic
@@ -1904,18 +1847,6 @@ enum Nullability {
 }
 
 fn datatype_nullability(
-    format: Option<&dyn Format>,
-    types: &Types,
-    dt: &DataType,
-    path: &str,
-    visited: &mut Vec<*const NamedDataType>,
-) -> Result<Nullability, Error> {
-    let mapped = map_datatype(format, types, dt)?;
-    datatype_nullability_mapped(format, types, &mapped, path, visited)
-}
-
-fn datatype_nullability_mapped(
-    format: Option<&dyn Format>,
     types: &Types,
     dt: &DataType,
     path: &str,
@@ -1931,7 +1862,7 @@ fn datatype_nullability_mapped(
 
     match &reference.inner {
         NamedReferenceType::Inline { dt, .. } => {
-            return datatype_nullability(format, types, dt, path, visited);
+            return datatype_nullability(types, dt, path, visited);
         }
         NamedReferenceType::Recursive(_) => return Ok(Nullability::NonNullable),
         NamedReferenceType::Reference { .. } => {}
@@ -1947,7 +1878,7 @@ fn datatype_nullability_mapped(
     let Some(original) = &ndt.ty else {
         return Ok(Nullability::NonNullable);
     };
-    let mut aliased = map_datatype(format, types, original)?;
+    let mut aliased = original.clone();
     if matches!(
         aliased,
         DataType::Struct(_) | DataType::Enum(_) | DataType::Generic(_)
@@ -1967,21 +1898,19 @@ fn datatype_nullability_mapped(
     }
 
     visited.push(pointer);
-    let nullable = datatype_nullability_mapped(format, types, &aliased, path, visited);
+    let nullable = datatype_nullability(types, &aliased, path, visited);
     visited.pop();
     nullable
 }
 
 fn datatype(
     kotlin: &Kotlin,
-    format: Option<&dyn Format>,
     types: &Types,
     dt: &DataType,
     generic_scope: &[Generic],
     path: &str,
 ) -> Result<String, Error> {
-    let dt = map_datatype(format, types, dt)?;
-    Ok(match &dt {
+    Ok(match dt {
         DataType::Primitive(Primitive::i128 | Primitive::u128 | Primitive::f128)
             if kotlin.serialization == Serialization::Kotlinx =>
         {
@@ -1996,15 +1925,15 @@ fn datatype(
         DataType::Primitive(primitive) => primitive_name(primitive).to_owned(),
         DataType::List(list) => format!(
             "kotlin.collections.List<{}>",
-            datatype(kotlin, format, types, &list.ty, generic_scope, path)?
+            datatype(kotlin, types, &list.ty, generic_scope, path)?
         ),
         DataType::Map(map) => format!(
             "kotlin.collections.Map<{}, {}>",
-            datatype(kotlin, format, types, map.key_ty(), generic_scope, path)?,
-            datatype(kotlin, format, types, map.value_ty(), generic_scope, path)?
+            datatype(kotlin, types, map.key_ty(), generic_scope, path)?,
+            datatype(kotlin, types, map.value_ty(), generic_scope, path)?
         ),
         DataType::Nullable(inner) => {
-            let inner = datatype(kotlin, format, types, inner, generic_scope, path)?;
+            let inner = datatype(kotlin, types, inner, generic_scope, path)?;
             nullable_type(inner)
         }
         DataType::Tuple(_) if kotlin.serialization == Serialization::Kotlinx => {
@@ -2015,17 +1944,17 @@ fn datatype(
         }
         DataType::Tuple(tuple) => match tuple.elements.as_slice() {
             [] => "kotlin.Unit".to_owned(),
-            [single] => datatype(kotlin, format, types, single, generic_scope, path)?,
+            [single] => datatype(kotlin, types, single, generic_scope, path)?,
             [first, second] => format!(
                 "kotlin.Pair<{}, {}>",
-                datatype(kotlin, format, types, first, generic_scope, path)?,
-                datatype(kotlin, format, types, second, generic_scope, path)?
+                datatype(kotlin, types, first, generic_scope, path)?,
+                datatype(kotlin, types, second, generic_scope, path)?
             ),
             [first, second, third] => format!(
                 "kotlin.Triple<{}, {}, {}>",
-                datatype(kotlin, format, types, first, generic_scope, path)?,
-                datatype(kotlin, format, types, second, generic_scope, path)?,
-                datatype(kotlin, format, types, third, generic_scope, path)?
+                datatype(kotlin, types, first, generic_scope, path)?,
+                datatype(kotlin, types, second, generic_scope, path)?,
+                datatype(kotlin, types, third, generic_scope, path)?
             ),
             _ => "kotlin.collections.List<kotlin.Any?>".to_owned(),
         },
@@ -2043,12 +1972,12 @@ fn datatype(
                 let name = named_type_identifier(kotlin, ndt, path)?;
                 let generics = resolved_reference_generics(ndt, generics, path)?
                     .iter()
-                    .map(|generic| datatype(kotlin, format, types, generic, generic_scope, path))
+                    .map(|generic| datatype(kotlin, types, generic, generic_scope, path))
                     .collect::<Result<Vec<_>, _>>()?;
                 format!("{name}{}", generic_usage(&generics))
             }
             NamedReferenceType::Inline { dt, .. } => {
-                datatype(kotlin, format, types, dt, generic_scope, path)?
+                datatype(kotlin, types, dt, generic_scope, path)?
             }
             NamedReferenceType::Recursive(_) => {
                 return Err(Error::RecursiveInlineType { path: path.into() });
@@ -2104,7 +2033,7 @@ fn datatype(
             Fields::Unnamed(fields) if fields.fields.len() == 1 => fields.fields[0]
                 .ty
                 .as_ref()
-                .map(|ty| datatype(kotlin, format, types, ty, generic_scope, path))
+                .map(|ty| datatype(kotlin, types, ty, generic_scope, path))
                 .transpose()?
                 .unwrap_or_else(|| "kotlin.Unit".to_owned()),
             Fields::Unnamed(_) if kotlin.serialization == Serialization::Kotlinx => {
@@ -2290,20 +2219,6 @@ fn primitive_name(primitive: &Primitive) -> &'static str {
         Primitive::char => "kotlin.Char",
         Primitive::str => "kotlin.String",
     }
-}
-
-fn map_datatype(
-    format: Option<&dyn Format>,
-    types: &Types,
-    dt: &DataType,
-) -> Result<DataType, Error> {
-    let Some(format) = format else {
-        return Ok(dt.clone());
-    };
-    format
-        .map_type(types, dt)
-        .map(Cow::into_owned)
-        .map_err(|source| Error::format("datatype formatter failed", source))
 }
 
 fn is_unit_fields(fields: &Fields) -> bool {

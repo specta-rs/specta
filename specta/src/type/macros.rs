@@ -376,6 +376,7 @@ macro_rules! _impl_ndt {
             __SPECTA_GENERICS,
             "",
             ::core::option::Option::None,
+            ::core::option::Option::None,
             impl_ndt!(@params $typed_generics, $inline [$($generic),*]),
             &[$(::std::any::type_name::<$generic>()),*],
             $has_const_param,

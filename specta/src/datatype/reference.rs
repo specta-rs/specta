@@ -25,12 +25,37 @@ pub enum Reference {
 }
 
 /// Reference to a [`NamedDataType`](crate::datatype::NamedDataType).
+///
+/// Registration returns one, and other datatypes refer to the declaration
+/// through it. Equality and hashing compare the use site as well as the
+/// declaration, so references to one declaration with different generic
+/// arguments are not equal. [`NamedReference::with_generics`] with no
+/// arguments gives a key for the declaration alone.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct NamedReference {
     pub(crate) id: NamedId,
     /// How this named type should be referenced at the use site.
     pub inner: NamedReferenceType,
+}
+
+impl NamedReference {
+    /// Constructs a use-site [`Reference`] to this declaration.
+    ///
+    /// The reference will error in the language exporter if the declaration's
+    /// `ty` is `None`, as the type can't generate a named export.
+    pub fn reference(&self, generics: Vec<(Generic, DataType)>) -> Reference {
+        Reference::Named(self.with_generics(generics))
+    }
+
+    /// Re-mints this reference at the same declaration with different generic
+    /// arguments.
+    pub fn with_generics(&self, generics: Vec<(Generic, DataType)>) -> Self {
+        Self {
+            id: self.id.clone(),
+            inner: NamedReferenceType::Reference { generics },
+        }
+    }
 }
 
 /// Use-site representation for a [`NamedReference`].
@@ -405,7 +430,7 @@ pub(crate) enum NamedId {
     Impl { marker: TypeId, label: &'static str },
     /// Opt-in shared identity. Every impl with this key is one declaration.
     Key(&'static str),
-    /// `NamedDataType::new`.
+    /// [`Types::declare`](crate::Types::declare).
     Dynamic(Arc<()>),
 }
 

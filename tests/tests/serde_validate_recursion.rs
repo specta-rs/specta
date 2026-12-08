@@ -758,34 +758,36 @@ fn dynamic_self_cycle(
     arg: impl Fn(usize) -> specta::datatype::DataType,
 ) -> Types {
     use specta::datatype::{
-        DataType, Enum, Field, GenericDefinition, GenericReference, NamedDataType, Variant,
+        DataType, Enum, Field, Generic, GenericDefinition, NamedDataType, Variant,
     };
 
     let mut types = Types::default();
-    NamedDataType::new(name, &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new(name);
+        let self_ref = types.declare(ndt.clone());
         let t = GenericDefinition::new("T".into(), None);
         ndt.generics = std::borrow::Cow::Owned(vec![t.clone()]);
 
         let mut e = Enum::default();
         for k in 0..edges {
-            let self_ref = ndt.reference(vec![(t.reference(), arg(k))]);
+            let reference = self_ref.reference(vec![(t.reference(), arg(k))]);
             e.variants.push((
                 format!("V{k}").into(),
                 Variant::unnamed()
-                    .field(Field::new(DataType::Reference(self_ref)))
+                    .field(Field::new(DataType::Reference(reference)))
                     .build(),
             ));
         }
         e.variants.push((
             "Terminal".into(),
             Variant::unnamed()
-                .field(Field::new(DataType::Generic(GenericReference::new(
-                    "T".into(),
-                ))))
+                .field(Field::new(DataType::Generic(Generic::new("T".into()))))
                 .build(),
         ));
         ndt.ty = Some(DataType::Enum(e));
-    });
+        *types.get_mut(&self_ref).expect("declared above") = ndt;
+        self_ref
+    };
     types
 }
 
@@ -829,12 +831,10 @@ fn large_finite_instantiation_set_reaches_its_fixed_point() {
 /// illegal TS2456 alias.
 #[test]
 fn divergent_instantiation_set_still_fails_honestly() {
-    use specta::datatype::{DataType, GenericReference};
+    use specta::datatype::{DataType, Generic};
 
     let types = dynamic_self_cycle("Diverge", 1, |_| {
-        DataType::Nullable(Box::new(DataType::Generic(GenericReference::new(
-            "T".into(),
-        ))))
+        DataType::Nullable(Box::new(DataType::Generic(Generic::new("T".into()))))
     });
 
     let err = with_timeout(Duration::from_secs(20), move || {
@@ -858,18 +858,21 @@ fn define_cycle(raw: &'static str) -> Types {
     use specta::datatype::{DataType, Enum, Field, GenericDefinition, NamedDataType, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("DefP", &mut types, |types, p| {
+    {
+        let mut p = NamedDataType::new("DefP");
+        let p_ref = types.declare(p.clone());
         let t = GenericDefinition::new("T".into(), None);
         p.generics = std::borrow::Cow::Owned(vec![t.clone()]);
 
         let u = GenericDefinition::new("U".into(), None);
-        let q = NamedDataType::new("DefQ", types, |_, q| {
+        let q = {
+            let mut q = NamedDataType::new("DefQ");
             q.generics = std::borrow::Cow::Owned(vec![u.clone()]);
             let mut e = Enum::default();
             e.variants.push((
                 "X".into(),
                 Variant::unnamed()
-                    .field(Field::new(DataType::Reference(p.reference(vec![(
+                    .field(Field::new(DataType::Reference(p_ref.reference(vec![(
                         t.reference(),
                         DataType::Generic(u.reference()),
                     )]))))
@@ -884,7 +887,8 @@ fn define_cycle(raw: &'static str) -> Types {
                     .build(),
             ));
             q.ty = Some(DataType::Enum(e));
-        });
+            types.declare(q)
+        };
 
         let mut e = Enum::default();
         e.variants.push((
@@ -903,7 +907,9 @@ fn define_cycle(raw: &'static str) -> Types {
                 .build(),
         ));
         p.ty = Some(DataType::Enum(e));
-    });
+        *types.get_mut(&p_ref).expect("declared above") = p;
+        p_ref
+    };
     types
 }
 
@@ -951,12 +957,14 @@ fn define_in_a_non_generic_cycle_is_untouched() {
     use specta::datatype::{DataType, Enum, Field, NamedDataType, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("DefSelf", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("DefSelf");
+        let self_ref = types.declare(ndt.clone());
         let mut e = Enum::default();
         e.variants.push((
             "X".into(),
             Variant::unnamed()
-                .field(Field::new(DataType::Reference(ndt.reference(vec![]))))
+                .field(Field::new(DataType::Reference(self_ref.reference(vec![]))))
                 .build(),
         ));
         e.variants.push((
@@ -968,7 +976,9 @@ fn define_in_a_non_generic_cycle_is_untouched() {
                 .build(),
         ));
         ndt.ty = Some(DataType::Enum(e));
-    });
+        *types.get_mut(&self_ref).expect("declared above") = ndt;
+        self_ref
+    };
 
     let ts = Typescript::default()
         .export(&types, RawFormat)
@@ -988,15 +998,18 @@ fn omitted_args_cycle(default: Option<specta::datatype::DataType>) -> Types {
     use specta::datatype::{DataType, Enum, Field, GenericDefinition, NamedDataType, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("OmitRoot", &mut types, |types, root| {
-        let node = NamedDataType::new("OmitNode", types, |_, node| {
+    {
+        let mut root = NamedDataType::new("OmitRoot");
+        let root_ref = types.declare(root.clone());
+        let node = {
+            let mut node = NamedDataType::new("OmitNode");
             let t = GenericDefinition::new("T".into(), default);
             node.generics = std::borrow::Cow::Owned(vec![t.clone()]);
             let mut e = Enum::default();
             e.variants.push((
                 "X".into(),
                 Variant::unnamed()
-                    .field(Field::new(DataType::Reference(root.reference(vec![]))))
+                    .field(Field::new(DataType::Reference(root_ref.reference(vec![]))))
                     .build(),
             ));
             e.variants.push((
@@ -1006,7 +1019,8 @@ fn omitted_args_cycle(default: Option<specta::datatype::DataType>) -> Types {
                     .build(),
             ));
             node.ty = Some(DataType::Enum(e));
-        });
+            types.declare(node)
+        };
 
         let mut e = Enum::default();
         e.variants.push((
@@ -1026,7 +1040,9 @@ fn omitted_args_cycle(default: Option<specta::datatype::DataType>) -> Types {
                 .build(),
         ));
         root.ty = Some(DataType::Enum(e));
-    });
+        *types.get_mut(&root_ref).expect("declared above") = root;
+        root_ref
+    };
     types
 }
 
@@ -1075,23 +1091,26 @@ fn omitted_generic_arguments_without_a_default_fall_back_to_unknown() {
 /// back-edge check can see.
 fn revealed_backedge_cycle(
     arg: impl FnOnce(
-        &specta::datatype::NamedDataType,
-        &specta::datatype::NamedDataType,
+        &specta::datatype::NamedReference,
+        &specta::datatype::NamedReference,
         &specta::datatype::GenericDefinition,
     ) -> specta::datatype::DataType,
 ) -> Types {
     use specta::datatype::{DataType, Enum, Field, GenericDefinition, NamedDataType, Variant};
 
     let mut types = Types::default();
-    NamedDataType::new("RevRoot", &mut types, |types, root| {
+    {
+        let mut root = NamedDataType::new("RevRoot");
+        let root_ref = types.declare(root.clone());
         let t = GenericDefinition::new("T".into(), None);
-        let node = NamedDataType::new("RevGen", types, |_, node| {
+        let node = {
+            let mut node = NamedDataType::new("RevGen");
             node.generics = std::borrow::Cow::Owned(vec![t.clone()]);
             let mut e = Enum::default();
             e.variants.push((
                 "X".into(),
                 Variant::unnamed()
-                    .field(Field::new(DataType::Reference(root.reference(vec![]))))
+                    .field(Field::new(DataType::Reference(root_ref.reference(vec![]))))
                     .build(),
             ));
             e.variants.push((
@@ -1101,9 +1120,10 @@ fn revealed_backedge_cycle(
                     .build(),
             ));
             node.ty = Some(DataType::Enum(e));
-        });
+            types.declare(node)
+        };
 
-        let instantiation = arg(root, &node, &t);
+        let instantiation = arg(&root_ref, &node, &t);
         let mut e = Enum::default();
         e.variants.push((
             "X".into(),
@@ -1122,7 +1142,9 @@ fn revealed_backedge_cycle(
                 .build(),
         ));
         root.ty = Some(DataType::Enum(e));
-    });
+        *types.get_mut(&root_ref).expect("declared above") = root;
+        root_ref
+    };
     types
 }
 

@@ -14,15 +14,7 @@ use specta::{
     },
 };
 
-use crate::{Branded, Error, primitives, references};
-
-fn rust_type_path(ndt: &NamedDataType) -> Cow<'static, str> {
-    if ndt.module_path.is_empty() {
-        ndt.name.clone()
-    } else {
-        Cow::Owned(format!("{}::{}", ndt.module_path, ndt.name))
-    }
-}
+use crate::{Branded, Error, branded, primitives, references};
 
 /// Allows configuring the format of the final types file
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -196,8 +188,12 @@ impl Exporter {
     /// Note: This returns an error if the format is `Format::Files`.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         fn inner(exporter: Exporter, types: &Types, format: &dyn Format) -> Result<String, Error> {
-            let types = format_types(types, &format)?;
-            let types = types.as_ref();
+            let types = branded::lower_types(
+                types
+                    .format(&format)
+                    .map_err(|err| Error::format("type graph formatter failed", err))?,
+            );
+            let types = &types;
 
             if let Layout::Files = exporter.layout {
                 return Err(Error::export_requires_export_to(exporter.layout));
@@ -260,8 +256,12 @@ impl Exporter {
             types: &Types,
             format: &dyn Format,
         ) -> Result<(), Error> {
-            let formatted_types = format_types(types, &format)?;
-            let types = formatted_types.as_ref();
+            let types = branded::lower_types(
+                types
+                    .format(&format)
+                    .map_err(|err| Error::format("type graph formatter failed", err))?,
+            );
+            let types = &types;
 
             if exporter.layout != Layout::Files {
                 let mut result = render_file_header(&exporter)?;
@@ -515,103 +515,6 @@ fn reference_module_path(types: &Types, r: &NamedReference) -> Result<Option<Str
     }
 }
 
-fn format_types<'a>(types: &'a Types, format: &'a dyn Format) -> Result<Cow<'a, Types>, Error> {
-    let mapped = format
-        .map_types(types)
-        .map_err(|err| Error::format("type graph formatter failed", err))?;
-
-    // Bodies are formatted against the pre-format graph, so the results can be
-    // computed from a shared borrow of it and applied afterwards. Mapping in a
-    // single `iter_mut` pass instead needs the graph to also be readable while
-    // it is written, which would force a deep clone of every named datatype.
-    let mut bodies = Vec::with_capacity(mapped.len());
-    let mut changed = matches!(mapped, Cow::Owned(_));
-    let mut error = None;
-
-    for ndt in mapped.into_unsorted_iter() {
-        if error.is_some() {
-            break;
-        }
-
-        let mut path = FormatPath::new(rust_type_path(ndt));
-        let mut defaults = Vec::new();
-        for (idx, generic) in ndt.generics.iter().enumerate() {
-            let Some(default) = generic.default.as_ref() else {
-                continue;
-            };
-            let segment =
-                PathSegment::Name(Cow::Owned(format!("<generic_default:{}>", generic.name)));
-            match path.with(segment, |path| {
-                map_datatype_format(Some(format), &mapped, default, path)
-            }) {
-                Ok(default) => {
-                    if let Cow::Owned(default) = default {
-                        changed = true;
-                        defaults.push((idx, default));
-                    }
-                }
-                Err(source) => {
-                    error = Some(source.with_named_datatype(ndt));
-                    break;
-                }
-            }
-        }
-        if error.is_some() {
-            break;
-        }
-
-        let datatype = ndt
-            .ty
-            .as_ref()
-            .map(|datatype| map_datatype_format(Some(format), &mapped, datatype, &mut path))
-            .transpose();
-        match datatype {
-            Ok(datatype) => {
-                let datatype = match datatype {
-                    Some(Cow::Owned(datatype)) => {
-                        changed = true;
-                        Some(datatype)
-                    }
-                    _ => None,
-                };
-                bodies.push((defaults, datatype));
-            }
-            Err(source) => error = Some(source.with_named_datatype(ndt)),
-        }
-    }
-
-    if let Some(error) = error {
-        return Err(error);
-    }
-
-    // A format that left every body untouched (the identity case, or one that
-    // only annotates) needs no owned graph at all: the input is already the
-    // finished graph.
-    if !changed {
-        return Ok(mapped);
-    }
-
-    let mut output = mapped.into_owned();
-    let mut bodies = bodies.into_iter();
-    output.iter_mut(|ndt| {
-        let Some((defaults, datatype)) = bodies.next() else {
-            return;
-        };
-
-        // `to_mut` is only paid for when the format actually rewrote a default.
-        for (idx, default) in defaults {
-            if let Some(generic) = ndt.generics.to_mut().get_mut(idx) {
-                generic.default = Some(default);
-            }
-        }
-        if let Some(datatype) = datatype {
-            ndt.ty = Some(datatype);
-        }
-    });
-
-    Ok(Cow::Owned(output))
-}
-
 fn render_runtime(exporter: &Exporter, framework_runtime: Cow<'static, str>) -> String {
     let mut runtime = String::new();
 
@@ -632,12 +535,12 @@ fn render_runtime(exporter: &Exporter, framework_runtime: Cow<'static, str>) -> 
 /// Apply `format` to `dt`, descending into its children only where the format
 /// left the node unchanged.
 ///
-/// A `Cow::Owned` result is the format's complete rendering of that position:
-/// formats which rewrite a container (`specta_serde::Format` maps every field
-/// itself) return the whole subtree already mapped, so descending into it would
-/// format those nodes a second time. `Cow::Borrowed` means "unchanged", so the
-/// children are offered to the format in turn - that is what lets a leaf-only
-/// format (say, `u32` -> `str`) reach primitives nested in a struct.
+/// This follows the rule of `Types::format`: a `Cow::Owned` result that
+/// differs from `dt` is the format's complete rendering of that position, so
+/// descending into it would format those nodes a second time. A `Cow::Borrowed`
+/// result, or an owned one equal to `dt`, means "unchanged", so the children are
+/// offered to the format in turn - that is what lets a leaf-only format (say,
+/// `u32` -> `str`) reach primitives nested in a struct.
 ///
 /// Each datatype in a named body is therefore formatted exactly once, matching
 /// the single-pass contract the other exporters follow.
@@ -658,95 +561,23 @@ fn map_datatype_format<'a>(
     };
 
     match format.map_type(types, dt) {
-        Ok(Cow::Owned(dt)) => Ok(Cow::Owned(dt)),
-        Ok(Cow::Borrowed(dt)) => map_datatype_format_children(format, types, dt, path),
-        Err(err) => {
-            // Formats commonly reject an unresolved generic, so a rejected node
-            // is still offered to the format child by child.
-            if is_unresolved_generic_format_error(err.as_ref()) && contains_generic_reference(dt)? {
-                return map_datatype_format_children(format, types, dt, path);
-            }
-            Err(Error::format_at(
-                "datatype formatter failed",
-                path.join(),
-                err,
-            ))
+        // A result that differs from its input is the format's result and owns
+        // its subtree, whether it is owned or borrowed.
+        Ok(Cow::Owned(mapped)) if mapped != *dt => Ok(Cow::Owned(mapped)),
+        // The walk reports "changed" as `Owned`, so a borrowed replacement is
+        // cloned into one; returning it borrowed would let a parent drop it.
+        Ok(Cow::Borrowed(mapped)) if !std::ptr::eq(mapped, dt) && *mapped != *dt => {
+            Ok(Cow::Owned(mapped.clone()))
         }
+        // A result equal to its input is unchanged, so its children are offered
+        // to the format in turn, as in the shared traversal.
+        Ok(_) => map_datatype_format_children(format, types, dt, path),
+        Err(err) => Err(Error::format_at(
+            "datatype formatter failed",
+            path.join(),
+            err,
+        )),
     }
-}
-
-/// Whether `dt` contains an unresolved generic, which formats commonly reject.
-fn contains_generic_reference(dt: &DataType) -> Result<bool, Error> {
-    Ok(match dt {
-        DataType::Primitive(_) => false,
-        DataType::List(list) => contains_generic_reference(&list.ty)?,
-        DataType::Map(map) => {
-            contains_generic_reference(map.key_ty())? || contains_generic_reference(map.value_ty())?
-        }
-        DataType::Nullable(inner) => contains_generic_reference(inner)?,
-        DataType::Struct(strct) => match &strct.fields {
-            Fields::Unit => false,
-            Fields::Unnamed(unnamed) => unnamed
-                .fields
-                .iter()
-                .filter_map(|field| field.ty.as_ref())
-                .try_fold(false, |found, ty| {
-                    Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                })?,
-            Fields::Named(named) => named
-                .fields
-                .iter()
-                .filter_map(|(_, field)| field.ty.as_ref())
-                .try_fold(false, |found, ty| {
-                    Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                })?,
-        },
-        DataType::Enum(enm) => enm.variants.iter().try_fold(false, |found, (_, variant)| {
-            let variant_found = match &variant.fields {
-                Fields::Unit => false,
-                Fields::Unnamed(unnamed) => unnamed
-                    .fields
-                    .iter()
-                    .filter_map(|field| field.ty.as_ref())
-                    .try_fold(false, |found, ty| {
-                        Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                    })?,
-                Fields::Named(named) => named
-                    .fields
-                    .iter()
-                    .filter_map(|(_, field)| field.ty.as_ref())
-                    .try_fold(false, |found, ty| {
-                        Ok::<_, Error>(found || contains_generic_reference(ty)?)
-                    })?,
-            };
-
-            Ok::<_, Error>(found || variant_found)
-        })?,
-        DataType::Tuple(tuple) => tuple.elements.iter().try_fold(false, |found, ty| {
-            Ok::<_, Error>(found || contains_generic_reference(ty)?)
-        })?,
-        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-            NamedReferenceType::Reference { generics, .. } => {
-                generics.iter().try_fold(false, |found, (_, dt)| {
-                    Ok::<_, Error>(found || contains_generic_reference(dt)?)
-                })?
-            }
-            NamedReferenceType::Inline { .. } => false,
-            NamedReferenceType::Recursive(_) => false,
-        },
-        DataType::Generic(_) => true,
-        DataType::Reference(Reference::Opaque(_)) => false,
-        DataType::Intersection(types) => types.iter().try_fold(false, |found, ty| {
-            Ok::<_, Error>(found || contains_generic_reference(ty)?)
-        })?,
-    })
-}
-
-fn is_unresolved_generic_format_error(err: &(dyn std::error::Error + 'static)) -> bool {
-    // The format trait currently erases its concrete error type, so this is the
-    // narrowest compatibility fallback available for formatters that reject
-    // unresolved generics before child mapping has substituted them.
-    err.to_string().contains("Unresolved generic reference")
 }
 
 /// Formats the children of a node whose own `map_type` result was `Borrowed`.
@@ -919,20 +750,11 @@ fn map_datatype_format_children<'a>(
 
             Ok(Cow::Owned(DataType::Reference(Reference::Named(reference))))
         }
-        DataType::Reference(Reference::Opaque(reference)) => {
-            let Some(branded) = reference.downcast_ref::<Branded>() else {
-                return Ok(Cow::Borrowed(dt));
-            };
-
-            Ok(
-                match map_datatype_format(Some(format), types, branded.ty(), path)? {
-                    Cow::Borrowed(_) => Cow::Borrowed(dt),
-                    Cow::Owned(ty) => Cow::Owned(
-                        Reference::opaque(Branded::new(branded.brand().clone(), ty)).into(),
-                    ),
-                },
-            )
-        }
+        // An opaque value is a leaf: a `branded!` type reaches here as an inline
+        // reference, whose payload is formatted above, and a `Branded` built by
+        // hand with `Reference::opaque` is hidden from formats, as it is from
+        // `Types::format`.
+        DataType::Reference(Reference::Opaque(_)) => Ok(Cow::Borrowed(dt)),
     }
 }
 
@@ -950,10 +772,6 @@ enum PathSegment {
 }
 
 impl FormatPath {
-    fn new(root: Cow<'static, str>) -> Self {
-        Self(vec![PathSegment::Name(root)])
-    }
-
     fn with<T>(&mut self, segment: PathSegment, f: impl FnOnce(&mut Self) -> T) -> T {
         self.0.push(segment);
         let out = f(self);
@@ -1188,7 +1006,7 @@ struct Module<'a> {
 }
 
 fn build_module_graph(types: &Types) -> Module<'_> {
-    types.into_unsorted_iter().fold(
+    types.iter_unsorted().fold(
         Module {
             types: Default::default(),
             children: Default::default(),
@@ -1345,7 +1163,7 @@ fn render_types(
             s.push_str(&reexports);
         }
         Layout::ModulePrefixedName | Layout::FlatFile => {
-            render_flat_types(s, exporter, format, types, types.into_sorted_iter(), "")?;
+            render_flat_types(s, exporter, format, types, types.iter_sorted(), "")?;
         }
         // The types will get their own files
         // So we keep the user types empty for easy downstream detection.

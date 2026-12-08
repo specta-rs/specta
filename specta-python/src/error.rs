@@ -111,18 +111,6 @@ impl Error {
         })
     }
 
-    pub(crate) fn format_at(
-        message: &'static str,
-        path: String,
-        source: specta::FormatError,
-    ) -> Self {
-        Self::new(ErrorKind::Format {
-            message,
-            path: Some(path),
-            source,
-        })
-    }
-
     pub(crate) fn invalid_name(path: String, name: impl Into<String>) -> Self {
         Self::new(ErrorKind::InvalidName {
             path,

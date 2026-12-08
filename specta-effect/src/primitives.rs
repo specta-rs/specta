@@ -5,14 +5,14 @@ use std::{borrow::Cow, collections::HashSet, fmt::Write as _};
 use specta::{
     Types,
     datatype::{
-        DataType, Enum, Field, Fields, GenericReference, List, Map, NamedDataType, NamedReference,
+        DataType, Enum, Field, Fields, Generic, List, Map, NamedDataType, NamedReference,
         NamedReferenceType, OpaqueReference, Primitive, Reference, Struct, Tuple,
     },
 };
 
 use crate::{Effect, Error, Layout, map_keys, opaque, reserved_names::RESERVED_TYPE_NAMES};
 
-type Generics = [(GenericReference, DataType)];
+type Generics = [(Generic, DataType)];
 type RenderStack = Vec<(Cow<'static, str>, Cow<'static, str>)>;
 
 /// Render named types as Effect Schema declarations.
@@ -299,7 +299,7 @@ fn primitive_dt(
     })
 }
 
-fn generic_dt(out: &mut String, generic: &GenericReference) {
+fn generic_dt(out: &mut String, generic: &Generic) {
     out.push_str(generic.name());
 }
 
@@ -750,7 +750,7 @@ fn enum_dt(
     generics: &Generics,
     stack: &mut RenderStack,
 ) -> Result<(), Error> {
-    if enm.attributes.get_named_as("specta:finite_number") == Some(&true) {
+    if enm.attributes.get_as("specta:finite_number") == Some(&true) {
         for (name, variant) in enm.variants.iter().filter(|(_, variant)| !variant.skip) {
             enum_variant_dt(
                 exporter,
@@ -1622,7 +1622,7 @@ fn rendered_reference_generics(
     reference: &NamedReference,
     outer_generics: &Generics,
     types: &Types,
-) -> Result<Vec<(GenericReference, DataType)>, Error> {
+) -> Result<Vec<(Generic, DataType)>, Error> {
     if matches!(reference.inner, NamedReferenceType::Inline { .. }) {
         Ok(outer_generics.to_vec())
     } else {
@@ -1634,7 +1634,7 @@ fn instantiated_reference_generics(
     reference: &NamedReference,
     outer_generics: &Generics,
     types: &Types,
-) -> Result<Vec<(GenericReference, DataType)>, Error> {
+) -> Result<Vec<(Generic, DataType)>, Error> {
     if matches!(reference.inner, NamedReferenceType::Inline { .. }) {
         return Ok(Vec::new());
     }
@@ -1669,7 +1669,7 @@ fn instantiated_reference_generics(
 fn resolved_reference_generics(
     reference: &NamedReference,
     outer_generics: &Generics,
-) -> Result<Vec<(GenericReference, DataType)>, Error> {
+) -> Result<Vec<(Generic, DataType)>, Error> {
     let generics = match &reference.inner {
         NamedReferenceType::Reference { generics, .. } => generics.as_slice(),
         NamedReferenceType::Inline { .. } | NamedReferenceType::Recursive(_) => &[],

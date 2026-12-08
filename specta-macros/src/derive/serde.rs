@@ -135,8 +135,12 @@ pub(crate) fn lower_runtime_attributes<'a>(
     generics: Option<crate::derive::GenericsContext<'_>>,
 ) -> Result<Option<TokenStream>> {
     Ok(match scope {
-        Scope::Container => parse_container_attrs(raw_attrs)?
-            .map(|attrs| write(&target, container_entries(type_trait, attrs, generics))),
+        Scope::Container => parse_container_attrs(raw_attrs)?.map(|attrs| {
+            write(
+                &target,
+                container_entries(type_trait, attrs, Conversions::Resolve(generics)),
+            )
+        }),
         Scope::Variant => {
             parse_variant_attrs(raw_attrs)?.map(|attrs| write(&target, variant_entries(attrs)))
         }
@@ -144,6 +148,35 @@ pub(crate) fn lower_runtime_attributes<'a>(
             parse_field_attrs(raw_attrs)?.map(|attrs| write(&target, field_entries(attrs)))
         }
     })
+}
+
+/// Lowers the container attributes of a type whose shape `#[specta(type = ..)]`
+/// replaced, for recording on its declaration.
+///
+/// They are the same entries as for the struct/enum node, except that a
+/// conversion type is recorded only as written. The override fixes the wire
+/// shape, so a conversion cannot change it, and resolving the type would
+/// register it and export a declaration nothing references.
+pub(crate) fn lower_declaration_attributes<'a>(
+    type_trait: &syn::Ident,
+    target: AttributeTarget,
+    raw_attrs: impl Iterator<Item = &'a Attribute>,
+) -> Result<Option<TokenStream>> {
+    Ok(parse_container_attrs(raw_attrs)?.map(|attrs| {
+        write(
+            &target,
+            container_entries(type_trait, attrs, Conversions::SourceOnly),
+        )
+    }))
+}
+
+/// How a container's serde `from`/`try_from`/`into` types are recorded.
+#[derive(Copy, Clone)]
+enum Conversions<'a> {
+    /// Record the type as written and its resolved `DataType`.
+    Resolve(Option<crate::derive::GenericsContext<'a>>),
+    /// Record only the type as written.
+    SourceOnly,
 }
 
 /// Writes `entries` to `target`, as statements or as chained calls.
@@ -439,7 +472,7 @@ fn parse_lit_str(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
 fn container_entries(
     type_trait: &syn::Ident,
     attrs: ContainerAttrs,
-    generics: Option<crate::derive::GenericsContext<'_>>,
+    conversions: Conversions<'_>,
 ) -> Vec<AttributeEntry> {
     let mut entries = Vec::new();
     push_opt_string(
@@ -492,7 +525,7 @@ fn container_entries(
         "serde:container:from_type_src",
         "serde:container:from_resolved",
         &attrs.from,
-        generics,
+        conversions,
     );
     push_opt_conversion(
         &mut entries,
@@ -500,7 +533,7 @@ fn container_entries(
         "serde:container:try_from_type_src",
         "serde:container:try_from_resolved",
         &attrs.try_from,
-        generics,
+        conversions,
     );
     push_opt_conversion(
         &mut entries,
@@ -508,7 +541,7 @@ fn container_entries(
         "serde:container:into_type_src",
         "serde:container:into_resolved",
         &attrs.into,
-        generics,
+        conversions,
     );
     push_bool(
         &mut entries,
@@ -659,7 +692,7 @@ fn push_opt_conversion(
     src_key: &'static str,
     resolved_key: &'static str,
     value: &Option<ConversionType>,
-    generics: Option<crate::derive::GenericsContext<'_>>,
+    conversions: Conversions<'_>,
 ) {
     let Some(value) = value else {
         return;
@@ -667,6 +700,10 @@ fn push_opt_conversion(
 
     let type_src = &value.type_src;
     let ty = &value.ty;
+    entries.push((src_key, quote!(#type_src.to_owned())));
+    let Conversions::Resolve(generics) = conversions else {
+        return;
+    };
 
     // A conversion type may mention the container's parameters, as in
     // serde(into = "Vec<T>"). Resolving it directly would bake in whichever
@@ -681,6 +718,5 @@ fn push_opt_conversion(
         None => quote!(<#ty as #type_trait>::definition(types)),
     };
 
-    entries.push((src_key, quote!(#type_src.to_owned())));
     entries.push((resolved_key, resolve));
 }

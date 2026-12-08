@@ -523,7 +523,7 @@ fn references_use_renamed_enum_name() {
         .expect("export should succeed");
 
     assert!(
-        ts.contains("field: ReferencedEnumNew,") && ts.contains("opt: ReferencedEnumNew | null,"),
+        ts.contains("field: ReferencedEnumNew,") && ts.contains("opt?: ReferencedEnumNew | null,"),
         "expected references to use the renamed enum name, got:\n{ts}"
     );
 }
@@ -615,4 +615,235 @@ fn enum_container_rename_collision_is_rejected() {
         .expect_err("two enums renamed to the same name should collide");
 
     assert!(err.to_string().contains("CollidingEnumName"));
+}
+
+/// A container-level type override replaces the shape but not the declaration's
+/// metadata. The serde rename applies to the exported name even though the
+/// resulting datatype is no longer a struct or an enum.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, type = String)]
+#[serde(rename = "WireName")]
+struct RenamedOverride(u32);
+
+#[test]
+fn a_container_override_keeps_the_container_rename() {
+    let ts = Typescript::default()
+        .export(
+            &Types::default().register::<RenamedOverride>(),
+            specta_serde::Format,
+        )
+        .expect("export should succeed");
+
+    assert!(ts.contains("export type WireName = string;"), "{ts}");
+    assert!(!ts.contains("RenamedOverride"), "{ts}");
+}
+
+/// A container rename must survive a `#[specta(type = ..)]` override for a
+/// generic type too. Generic instantiations record declaration attributes
+/// through a different derive path from plain types, and that path stored
+/// them as `&str` while readers ask for `String`, so the rename was silently
+/// dropped.
+#[test]
+fn generic_type_override_keeps_the_container_rename() {
+    #[derive(Type, Serialize)]
+    #[specta(collect = false)]
+    #[specta(type = String)]
+    #[serde(rename = "RenamedGenericOverride")]
+    struct Generic<T> {
+        #[allow(dead_code)]
+        value: T,
+    }
+
+    let ts = Typescript::default()
+        .export(
+            &Types::default().register::<Generic<u32>>(),
+            specta_serde::Format,
+        )
+        .expect("export should succeed");
+
+    assert!(
+        ts.contains("export type RenamedGenericOverride = string;"),
+        "{ts}"
+    );
+    assert!(!ts.contains("export type Generic"), "{ts}");
+}
+
+/// The container attributes of an overridden type are recorded on its
+/// declaration with their real value types, not only as strings, and the
+/// override no longer keeps a type off the `define_named` fast path.
+#[test]
+fn override_declaration_attributes_keep_their_value_types() {
+    #[derive(Type, Serialize)]
+    #[specta(collect = false, type = String)]
+    #[serde(rename = "TypedAttrsWire", deny_unknown_fields)]
+    struct TypedAttrs {
+        #[allow(dead_code)]
+        value: u32,
+    }
+
+    let types = Types::default().register::<TypedAttrs>();
+    let ndt = types
+        .iter_sorted()
+        .find(|ndt| ndt.name == "TypedAttrs")
+        .expect("TypedAttrs is registered");
+
+    assert_eq!(
+        ndt.attributes
+            .get_as::<String>("serde:container:rename_serialize")
+            .map(String::as_str),
+        Some("TypedAttrsWire")
+    );
+    assert_eq!(
+        ndt.attributes
+            .get_as::<bool>("serde:container:deny_unknown_fields"),
+        Some(&true)
+    );
+}
+
+/// An override fixes the wire shape, so a serde conversion on the same type is
+/// recorded as written but its type is not resolved: resolving it would
+/// register and export a declaration nothing references.
+#[test]
+fn override_does_not_export_its_conversion_type() {
+    #[derive(Type, Serialize, Clone)]
+    #[specta(collect = false)]
+    struct ConversionTarget {
+        x: u32,
+    }
+
+    #[derive(Type, Serialize, Clone)]
+    #[specta(collect = false, type = String)]
+    #[serde(rename = "ConvertedWire", into = "ConversionTarget")]
+    struct Converted {
+        #[allow(dead_code)]
+        value: u32,
+    }
+
+    impl From<Converted> for ConversionTarget {
+        fn from(_: Converted) -> Self {
+            Self { x: 0 }
+        }
+    }
+
+    #[derive(Type, Serialize, Clone)]
+    #[specta(collect = false, type = Vec<T>)]
+    #[serde(rename = "ConvertedGenericWire", into = "Vec<T>")]
+    struct ConvertedGeneric<T: Clone> {
+        value: T,
+    }
+
+    impl<T: Clone> From<ConvertedGeneric<T>> for Vec<T> {
+        fn from(value: ConvertedGeneric<T>) -> Self {
+            vec![value.value]
+        }
+    }
+
+    let ts = Typescript::default()
+        .export(
+            &Types::default()
+                .register::<Converted>()
+                .register::<ConvertedGeneric<u32>>(),
+            specta_serde::Format,
+        )
+        .expect("export should succeed");
+
+    assert!(ts.contains("export type ConvertedWire = string;"), "{ts}");
+    assert!(
+        ts.contains("export type ConvertedGenericWire<T> = T[];"),
+        "{ts}"
+    );
+    assert!(!ts.contains("ConversionTarget"), "{ts}");
+}
+
+/// An overridden type keeps its container attributes on the declaration, so a
+/// per-phase container rename has to split it just like a plain struct even
+/// though the replacement body has no phases of its own.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, type = String)]
+#[serde(rename(serialize = "SerName", deserialize = "DeName"))]
+struct SplitRename {
+    #[allow(dead_code)]
+    value: u32,
+}
+
+/// The plain-struct control for `SplitRename`.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(rename(serialize = "PlainSerName", deserialize = "PlainDeName"))]
+struct PlainSplitRename {
+    #[allow(dead_code)]
+    value: u32,
+}
+
+#[test]
+fn overridden_type_with_phase_rename_splits_like_a_struct() {
+    let err = Typescript::default()
+        .export(
+            &Types::default().register::<SplitRename>(),
+            specta_serde::Format,
+        )
+        .expect_err("a per-phase container rename still requires PhasesFormat");
+    assert!(err.to_string().contains("SplitRename"), "{err}");
+
+    let overridden = Typescript::default()
+        .export(
+            &Types::default().register::<SplitRename>(),
+            specta_serde::PhasesFormat,
+        )
+        .expect("PhasesFormat should split the overridden type");
+
+    assert!(
+        overridden.contains("export type SerName = string;")
+            && overridden.contains("export type DeName = string;"),
+        "expected one declaration per authored phase name, got:\n{overridden}"
+    );
+    assert!(
+        overridden.contains("export type SplitRename = SerName | DeName;"),
+        "expected the phase wrapper to reference both halves, got:\n{overridden}"
+    );
+
+    let plain = Typescript::default()
+        .export(
+            &Types::default().register::<PlainSplitRename>(),
+            specta_serde::PhasesFormat,
+        )
+        .expect("the plain struct splits");
+
+    assert!(
+        plain.contains("export type PlainSerName = ")
+            && plain.contains("export type PlainDeName = ")
+            && plain.contains("export type PlainSplitRename = PlainSerName | PlainDeName;"),
+        "expected the plain struct to name its halves the same way, got:\n{plain}"
+    );
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct SplitRenameHolder {
+    value: SplitRename,
+}
+
+/// A field of the overridden type resolves to the half matching the phase it
+/// is rendered for.
+#[test]
+fn a_split_overridden_type_is_referenced_by_phase() {
+    let ts = Typescript::default()
+        .export(
+            &Types::default()
+                .register::<SplitRename>()
+                .register::<SplitRenameHolder>(),
+            specta_serde::PhasesFormat,
+        )
+        .expect("PhasesFormat should export the holder");
+
+    assert!(
+        ts.contains("export type SplitRenameHolder_Serialize = {")
+            && ts.contains("value: SerName,"),
+        "expected the serialize half to reference the serialize phase, got:\n{ts}"
+    );
+    assert!(
+        ts.contains("export type SplitRenameHolder_Deserialize = {")
+            && ts.contains("value: DeName,"),
+        "expected the deserialize half to reference the deserialize phase, got:\n{ts}"
+    );
 }

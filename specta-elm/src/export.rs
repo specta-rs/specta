@@ -117,7 +117,7 @@ impl Exporter for SingleFileExporter {
         // Macro twins now get distinct identities, so this is reachable where it
         // used to merge silently.
         let mut names = std::collections::HashMap::new();
-        for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
+        for ndt in types.iter_sorted().filter(|ndt| ndt.ty.is_some()) {
             let name = ndt.name.to_string();
             let rust_path = if ndt.module_path.is_empty() {
                 ndt.name.to_string()

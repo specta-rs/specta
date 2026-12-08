@@ -2,10 +2,30 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use specta::{
-    Type, Types,
+    Format, Type, Types,
     datatype::{DataType, Field, NamedDataType, Primitive, Struct},
 };
 use specta_openapi::{OasVersion, OpenApi, Operation, OutputFormat, SchemaMode};
+
+/// A no-op formatter for a graph with no serde attributes to apply.
+struct NoSerdeAttrs;
+
+impl Format for NoSerdeAttrs {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(dt))
+    }
+}
 
 #[derive(Type, Serialize, Deserialize)]
 #[specta(collect = false)]
@@ -581,12 +601,16 @@ fn openapi_carries_wide_integer_bounds_in_extensions() {
 #[test]
 fn openapi_rejects_component_name_collisions() {
     let mut types = Types::default();
-    NamedDataType::new("A-B", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("A-B");
         ndt.ty = Some(DataType::Primitive(Primitive::str));
-    });
-    NamedDataType::new("A_B", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("A_B");
         ndt.ty = Some(DataType::Primitive(Primitive::bool));
-    });
+        types.declare(ndt)
+    };
 
     let error = OpenApi::default()
         .export(&types, specta_serde::Format)
@@ -597,16 +621,20 @@ fn openapi_rejects_component_name_collisions() {
 #[test]
 fn openapi_sanitizes_escaped_definition_names_and_rewrites_refs() {
     let mut types = Types::default();
-    let escaped = NamedDataType::new("A/B~%#é", &mut types, |_, ndt| {
+    let escaped = {
+        let mut ndt = NamedDataType::new("A/B~%#é");
         ndt.ty = Some(DataType::Primitive(Primitive::str));
-    });
-    NamedDataType::new("EscapedHolder", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("EscapedHolder");
         ndt.ty = Some(
             Struct::named()
                 .field("value", Field::new(escaped.reference(vec![]).into()))
                 .build(),
         );
-    });
+        types.declare(ndt)
+    };
 
     let document = OpenApi::default()
         .export_document(&types, specta_serde::Format)
@@ -1482,6 +1510,289 @@ fn openapi_emits_string_formats_for_well_known_types() {
     }
 }
 
+/// Built-in types keep the string and number formats they get as component
+/// fields when they are used directly as an operation's parameter, body or
+/// response: the format belongs to the type, not to where it is written out.
+#[derive(Type)]
+#[specta(collect = false)]
+struct OperationFormats {
+    path_id: uuid::Uuid,
+    query_id: uuid::Uuid,
+    starts_at: chrono::DateTime<chrono::Utc>,
+    links: Vec<url::Url>,
+    count: i64,
+}
+
+#[test]
+fn operation_types_keep_the_formats_their_fields_get() {
+    let types = Types::default().register::<OperationFormats>();
+    let formats: [(&str, Box<dyn Format>); 2] = [
+        ("unified", Box::new(specta_serde::Format)),
+        ("phased", Box::new(specta_serde::PhasesFormat)),
+    ];
+    for (name, format) in formats {
+        let document = OpenApi::default()
+            .operation(
+                Operation::post("/formats/{id}")
+                    .path_param::<uuid::Uuid>("id")
+                    .query_param::<uuid::Uuid>("cursor")
+                    .request_body::<chrono::DateTime<chrono::Utc>>()
+                    .response::<Vec<url::Url>>(200, "Links")
+                    .response::<i64>(201, "Count"),
+            )
+            .export_document(&types, format)
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+
+        let fields = &document["components"]["schemas"]["OperationFormats"]["properties"];
+        let post = &document["paths"]["/formats/{id}"]["post"];
+        assert_eq!(
+            post["parameters"][0]["schema"], fields["path_id"],
+            "{name}: a Uuid path parameter"
+        );
+        assert_eq!(
+            post["parameters"][1]["schema"], fields["query_id"],
+            "{name}: a Uuid query parameter"
+        );
+        assert_eq!(
+            post["requestBody"]["content"]["application/json"]["schema"], fields["starts_at"],
+            "{name}: a DateTime<Utc> request body"
+        );
+        assert_eq!(
+            post["responses"]["200"]["content"]["application/json"]["schema"], fields["links"],
+            "{name}: a Vec<Url> response"
+        );
+        assert_eq!(
+            post["responses"]["201"]["content"]["application/json"]["schema"], fields["count"],
+            "{name}: an i64 response"
+        );
+    }
+}
+
+/// A built-in used directly by an operation keeps its format even when the
+/// exported collection contains no declaration for it at all: an API whose
+/// registered models have no `Uuid` field still documents a `Uuid` path
+/// parameter as a UUID.
+#[test]
+fn top_level_builtins_keep_formats_without_registered_models() {
+    let formats: [(&str, Box<dyn Format>); 2] = [
+        ("unified", Box::new(specta_serde::Format)),
+        ("phased", Box::new(specta_serde::PhasesFormat)),
+    ];
+    for (name, format) in formats {
+        let document = OpenApi::default()
+            .operation(
+                Operation::post("/builtins/{id}")
+                    .path_param::<uuid::Uuid>("id")
+                    .request_body::<chrono::DateTime<chrono::Utc>>()
+                    .response::<Vec<url::Url>>(200, "Links"),
+            )
+            .export_document(&Types::default(), format)
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+
+        let post = &document["paths"]["/builtins/{id}"]["post"];
+        assert_eq!(
+            post["parameters"][0]["schema"],
+            serde_json::json!({"type": "string", "format": "uuid"}),
+            "{name}: a Uuid path parameter"
+        );
+        assert_eq!(
+            post["requestBody"]["content"]["application/json"]["schema"],
+            serde_json::json!({"type": "string", "format": "date-time"}),
+            "{name}: a DateTime<Utc> request body"
+        );
+        assert_eq!(
+            post["responses"]["200"]["content"]["application/json"]["schema"],
+            serde_json::json!({"type": "array", "items": {"type": "string", "format": "uri"}}),
+            "{name}: a Vec<Url> response"
+        );
+        assert_eq!(
+            document["components"],
+            serde_json::json!({}),
+            "{name}: the built-ins' identity declarations must not become components: {document}"
+        );
+    }
+}
+
+/// A named type an inline operation body refers to is a component the user
+/// must have registered; resolving the body against the operation's own
+/// collection must not conjure one.
+#[derive(Type)]
+#[specta(collect = false)]
+struct UnregisteredNamedField {
+    #[allow(dead_code)]
+    value: u32,
+}
+
+#[derive(Type)]
+#[specta(collect = false, inline)]
+struct InlineWithNamedField {
+    nested: UnregisteredNamedField,
+}
+
+#[test]
+fn an_inline_body_with_an_unregistered_named_field_still_fails() {
+    // The same operation also uses a built-in, whose captured declaration is
+    // importable; that must not hide the dangling reference.
+    let error = OpenApi::default()
+        .operation(
+            Operation::post("/nested/{id}")
+                .path_param::<uuid::Uuid>("id")
+                .response::<InlineWithNamedField>(200, "nested"),
+        )
+        .export_document(&Types::default(), specta_serde::Format)
+        .expect_err("a named field the user did not register must not resolve");
+
+    assert!(
+        matches!(&error, specta_openapi::Error::JsonSchema(_)),
+        "expected the exporter's dangling reference, got {error}"
+    );
+    assert!(
+        error.to_string().contains("dangling named reference"),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("UnregisteredNamedField"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_operation_type_outside_the_collection_is_rejected() {
+    let error = OpenApi::default()
+        .operation(Operation::get("/recipe").response::<Recipe>(200, "ok"))
+        .export_document(&Types::default(), specta_serde::Format)
+        .expect_err("an unexported component must not resolve");
+
+    assert!(
+        matches!(
+            &error,
+            specta_openapi::Error::UnregisteredOperationType { type_name }
+                if type_name.contains("Recipe")
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_inline_body_with_a_registered_named_field_still_inlines() {
+    let document = OpenApi::default()
+        .operation(Operation::get("/nested").response::<InlineWithNamedField>(200, "nested"))
+        .export_document(
+            &Types::default().register::<UnregisteredNamedField>(),
+            specta_serde::Format,
+        )
+        .expect("a registered field should resolve");
+
+    assert_eq!(component_names(&document), ["UnregisteredNamedField"]);
+    let schema = &document["paths"]["/nested"]["get"]["responses"]["200"]["content"]["application/json"]
+        ["schema"];
+    assert!(
+        schema.get("$ref").is_none(),
+        "the inline body stays in place: {schema}"
+    );
+    assert_eq!(
+        schema["properties"]["nested"]["$ref"],
+        "#/components/schemas/UnregisteredNamedField"
+    );
+}
+
+/// Resolving an operation's built-ins must not change the components the user's
+/// own collection exports: no built-in becomes a component, and no existing
+/// component is renamed or added.
+#[test]
+fn operation_builtins_do_not_add_components() {
+    let types = recipe_types();
+    let formats: [(&str, fn() -> Box<dyn Format>); 2] = [
+        ("unified", || Box::new(specta_serde::Format)),
+        ("phased", || Box::new(specta_serde::PhasesFormat)),
+    ];
+    for (name, format) in formats {
+        let with_operations = OpenApi::default()
+            .operation(
+                Operation::post("/format/{id}")
+                    .path_param::<uuid::Uuid>("id")
+                    .request_body::<chrono::DateTime<chrono::Utc>>()
+                    .response::<Recipe>(200, "The recipe")
+                    .response::<Vec<url::Url>>(201, "Links"),
+            )
+            .export_document(&types, format())
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+        let without_operations = OpenApi::default()
+            .export_document(&types, format())
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+
+        assert_eq!(
+            with_operations["components"], without_operations["components"],
+            "{name}: describing built-in operation types changed the exported components"
+        );
+        assert_eq!(
+            component_names(&with_operations),
+            ["ApiError", "NewRecipe", "Recipe"],
+            "{name}"
+        );
+        assert_eq!(
+            with_operations["paths"]["/format/{id}"]["post"]["parameters"][0]["schema"]["format"],
+            "uuid",
+            "{name}"
+        );
+    }
+}
+
+/// A user component named like a built-in. Its component key must not move
+/// when an operation also uses the built-in directly.
+mod mine {
+    use specta::Type;
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    pub struct Uuid {
+        pub value: u32,
+    }
+}
+
+#[test]
+fn a_user_component_sharing_a_builtins_name_keeps_its_key() {
+    let types = Types::default().register::<mine::Uuid>();
+    let formats: [(&str, fn() -> Box<dyn Format>); 2] = [
+        ("unified", || Box::new(specta_serde::Format)),
+        ("phased", || Box::new(specta_serde::PhasesFormat)),
+    ];
+    for (name, format) in formats {
+        let document = OpenApi::default()
+            .operation(
+                Operation::get("/by-id/{id}")
+                    .path_param::<uuid::Uuid>("id")
+                    .response::<mine::Uuid>(200, "The user's type"),
+            )
+            .export_document(&types, format())
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+        let without_operations = OpenApi::default()
+            .export_document(&types, format())
+            .unwrap_or_else(|error| panic!("{name} export failed: {error}"));
+
+        let get = &document["paths"]["/by-id/{id}"]["get"];
+        assert_eq!(
+            get["parameters"][0]["schema"],
+            serde_json::json!({"type": "string", "format": "uuid"}),
+            "{name}: a uuid::Uuid path parameter"
+        );
+        assert_eq!(
+            get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/Uuid",
+            "{name}: the user's component keeps its key"
+        );
+        assert_eq!(
+            component_names(&document),
+            ["Uuid"],
+            "{name}: the built-in must not add a component"
+        );
+        assert_eq!(
+            document["components"], without_operations["components"],
+            "{name}: the user's component is unchanged"
+        );
+    }
+}
+
 /// Operations resolve per phase: request bodies and parameters describe what
 /// the server deserializes, responses what it serializes. Under the unified
 /// format both sides are one component; under `PhasesFormat` a type whose
@@ -1622,5 +1933,660 @@ fn a_user_type_can_use_the_probe_preferred_name() {
         document["components"]["schemas"]
             .get("__specta_openapi_probe")
             .is_some()
+    );
+}
+
+/// A status may carry several media types. Two declarations for the same
+/// status and media type are a mistake, not a silent overwrite.
+#[test]
+fn responses_with_the_same_status_merge_content_types() {
+    let document = OpenApi::default()
+        .operation(
+            Operation::get("/merged")
+                .response::<bool>(200, "Success")
+                .response_as::<String>(200, "Success", "text/plain"),
+        )
+        .export_document(&Types::default(), NoSerdeAttrs)
+        .expect("distinct content types merge");
+
+    let content = &document["paths"]["/merged"]["get"]["responses"]["200"]["content"];
+    assert!(
+        content["application/json"]["schema"].is_object(),
+        "{content}"
+    );
+    assert!(content["text/plain"]["schema"].is_object(), "{content}");
+}
+
+#[test]
+fn duplicate_responses_are_rejected() {
+    let error = OpenApi::default()
+        .operation(
+            Operation::get("/duplicate")
+                .response::<bool>(200, "Success")
+                .response::<u32>(200, "Success"),
+        )
+        .export_document(&Types::default(), NoSerdeAttrs)
+        .expect_err("a duplicate status and media type must not be overwritten");
+
+    assert!(matches!(
+        error,
+        specta_openapi::Error::DuplicateResponse { status: 200, .. }
+    ));
+}
+
+/// OpenAPI gives each status one description, so a second, different one must
+/// not be dropped silently.
+/// https://github.com/specta-rs/specta/pull/645#discussion_r4711252533
+#[test]
+fn conflicting_response_descriptions_are_rejected() {
+    let error = OpenApi::default()
+        .operation(
+            Operation::get("/conflict")
+                .response::<bool>(200, "First")
+                .response_as::<String>(200, "Second", "text/plain"),
+        )
+        .export_document(&Types::default(), NoSerdeAttrs)
+        .expect_err("a second description for one status must not be dropped");
+
+    assert!(matches!(
+        error,
+        specta_openapi::Error::ConflictingResponseDescription { status: 200, ref first, ref second, .. }
+            if first == "First" && second == "Second"
+    ));
+}
+
+/// An inline operation body - one the exporter writes in place rather than as
+/// a component - still goes through the caller's format: `rename_all` renames
+/// its keys and a unified `Option` field is no longer required.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+#[serde(rename_all = "camelCase")]
+struct InlineRenamedBody {
+    some_field: u8,
+    maybe: Option<u8>,
+}
+
+#[test]
+fn inline_operation_bodies_are_formatted_like_components() {
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/inline")
+                .request_body::<InlineRenamedBody>()
+                .response::<InlineRenamedBody>(200, "Created"),
+        )
+        .export_document(
+            &Types::default().register::<InlineRenamedBody>(),
+            specta_serde::Format,
+        )
+        .expect("an inline body should be formatted");
+
+    let post = &document["paths"]["/inline"]["post"];
+    for schema in [
+        &post["requestBody"]["content"]["application/json"]["schema"],
+        &post["responses"]["200"]["content"]["application/json"]["schema"],
+    ] {
+        assert!(
+            schema["properties"].get("someField").is_some(),
+            "the renamed key must be used: {schema}"
+        );
+        assert!(
+            schema["properties"].get("some_field").is_none(),
+            "the Rust key must not appear: {schema}"
+        );
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["someField"]),
+            "a unified Option field is not required: {schema}"
+        );
+    }
+
+    assert!(
+        document["components"]
+            .get("schemas")
+            .is_none_or(|schemas| schemas.as_object().is_none_or(serde_json::Map::is_empty)),
+        "the inline body and the probe must leave no components behind: {document}"
+    );
+}
+
+/// The same inline body with a per-phase field rename: the request documents
+/// the deserialize key and the response the serialize key.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+struct InlinePhaseBody {
+    #[serde(rename(serialize = "serField", deserialize = "deField"))]
+    some_field: u8,
+}
+
+#[test]
+fn inline_operation_bodies_resolve_per_phase() {
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/phase")
+                .request_body::<InlinePhaseBody>()
+                .response::<InlinePhaseBody>(200, "Created"),
+        )
+        .export_document(
+            &Types::default().register::<InlinePhaseBody>(),
+            specta_serde::PhasesFormat,
+        )
+        .expect("an inline body should split per phase");
+
+    let post = &document["paths"]["/phase"]["post"];
+    let request = &post["requestBody"]["content"]["application/json"]["schema"];
+    let response = &post["responses"]["200"]["content"]["application/json"]["schema"];
+
+    assert_eq!(
+        request["required"],
+        serde_json::json!(["deField"]),
+        "{request}"
+    );
+    assert_eq!(
+        response["required"],
+        serde_json::json!(["serField"]),
+        "{response}"
+    );
+    assert!(
+        document["components"]
+            .get("schemas")
+            .is_none_or(|schemas| schemas.as_object().is_none_or(serde_json::Map::is_empty)),
+        "the inline body and the probe must leave no components behind: {document}"
+    );
+}
+
+/// A real component named by the same rename an inline body carries.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct NamedBody {
+    #[allow(dead_code)]
+    value: u32,
+}
+
+/// An inline body whose container rename matches a real component. The rename
+/// means nothing for a body with no name of its own, and must not rename the
+/// temporary declaration the resolver formats.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+#[serde(rename = "NamedBody")]
+struct InlineRenamedClash {
+    #[allow(dead_code)]
+    other: u32,
+}
+
+fn component_names(document: &serde_json::Value) -> Vec<&str> {
+    document["components"]["schemas"]
+        .as_object()
+        .map(|schemas| schemas.keys().map(String::as_str).collect())
+        .unwrap_or_default()
+}
+
+fn assert_only_named_body_components(document: &serde_json::Value) {
+    assert_eq!(
+        component_names(document),
+        ["NamedBody"],
+        "the temporary declaration must not leak or rename the user's: {document}"
+    );
+    let request = &document["paths"]["/clash"]["post"]["requestBody"]["content"]["application/json"]
+        ["schema"];
+    assert!(
+        request.get("$ref").is_none(),
+        "an inline body stays in place: {request}"
+    );
+    assert_eq!(
+        request["properties"]["other"]["type"], "integer",
+        "{request}"
+    );
+}
+
+#[test]
+fn an_inline_body_container_rename_does_not_reach_its_temporary_declaration() {
+    let types = Types::default()
+        .register::<NamedBody>()
+        .register::<InlineRenamedClash>();
+    for (name, format) in [
+        ("unified", Box::new(specta_serde::Format) as Box<dyn Format>),
+        (
+            "phased",
+            Box::new(specta_serde::PhasesFormat) as Box<dyn Format>,
+        ),
+    ] {
+        let document = OpenApi::default()
+            .operation(
+                Operation::post("/clash")
+                    .request_body::<InlineRenamedClash>()
+                    .response::<NamedBody>(200, "Created"),
+            )
+            .export_document(&types, format)
+            .unwrap_or_else(|err| panic!("{name} export failed: {err}"));
+        assert_only_named_body_components(&document);
+        assert_eq!(
+            document["paths"]["/clash"]["post"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/NamedBody"
+        );
+    }
+}
+
+/// A user type whose name ends in a phase suffix must not be clashed with the
+/// halves a temporary declaration's split generates.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[allow(non_camel_case_types)]
+struct __specta_openapi_probe_type_Serialize {
+    #[allow(dead_code)]
+    value: u32,
+}
+
+#[test]
+fn a_users_phase_suffixed_name_does_not_collide_with_a_temporary() {
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/halves")
+                .request_body::<InlinePhaseBody>()
+                .response::<__specta_openapi_probe_type_Serialize>(200, "Created"),
+        )
+        .export_document(
+            &Types::default()
+                .register::<__specta_openapi_probe_type_Serialize>()
+                .register::<InlinePhaseBody>(),
+            specta_serde::PhasesFormat,
+        )
+        .expect("export should succeed");
+
+    assert_eq!(
+        component_names(&document),
+        ["__specta_openapi_probe_type_Serialize"],
+        "the generated declaration names must avoid a user's phase name: {document}"
+    );
+    assert_eq!(
+        document["paths"]["/halves"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+            ["$ref"],
+        "#/components/schemas/__specta_openapi_probe_type_Serialize"
+    );
+}
+
+/// An inline body whose field type the formatter below rejects.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+struct InlineRejectedBody {
+    #[allow(dead_code)]
+    field: u8,
+}
+
+struct RejectU8;
+
+impl Format for RejectU8 {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        match dt {
+            DataType::Primitive(Primitive::u8) => Err("u8 is rejected".into()),
+            dt => Ok(std::borrow::Cow::Borrowed(dt)),
+        }
+    }
+}
+
+#[test]
+fn a_formatter_error_in_an_inline_body_names_the_real_type() {
+    let err = OpenApi::default()
+        .operation(Operation::post("/reject").request_body::<InlineRejectedBody>())
+        .export_document(&Types::default(), RejectU8)
+        .expect_err("the formatter rejects u8")
+        .to_string();
+
+    assert_eq!(
+        err,
+        "format error: while formatting test::openapi::InlineRejectedBody.field: u8 is rejected"
+    );
+    assert!(
+        !err.contains("__specta_openapi_probe"),
+        "the internal declaration must not be named: {err}"
+    );
+}
+
+/// A generic inline body: its temporary declaration is named for the outer type,
+/// without the arguments that would make the name unreadable (and can contain
+/// `::` themselves).
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+struct GenericWrapper<T> {
+    #[allow(dead_code)]
+    fixed: u8,
+    #[allow(dead_code)]
+    value: T,
+}
+
+#[test]
+fn a_generic_inline_body_is_named_without_its_arguments() {
+    let err = OpenApi::default()
+        .operation(Operation::post("/wrapper").request_body::<GenericWrapper<u8>>())
+        .export_document(&Types::default(), RejectU8)
+        .expect_err("the formatter rejects u8")
+        .to_string();
+
+    assert_eq!(
+        err,
+        "format error: while formatting test::openapi::GenericWrapper.fixed: u8 is rejected"
+    );
+}
+
+/// A component and an inline body whose Rust type names are both `Body`.
+mod named_component {
+    use serde::{Deserialize, Serialize};
+    use specta::Type;
+
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false)]
+    pub struct Body {
+        #[allow(dead_code)]
+        pub value: u64,
+    }
+}
+
+mod inline_body {
+    use serde::{Deserialize, Serialize};
+    use specta::Type;
+
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false, inline)]
+    pub struct Body {
+        #[allow(dead_code)]
+        pub other: u32,
+    }
+}
+
+struct RejectU32;
+
+impl Format for RejectU32 {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        match dt {
+            DataType::Primitive(Primitive::u32) => Err("u32 is rejected".into()),
+            dt => Ok(std::borrow::Cow::Borrowed(dt)),
+        }
+    }
+}
+
+#[test]
+fn an_inline_body_named_like_a_component_takes_a_suffix() {
+    let types = Types::default().register::<named_component::Body>();
+
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/suffix")
+                .request_body::<inline_body::Body>()
+                .response::<named_component::Body>(200, "Created"),
+        )
+        .export_document(&types, specta_serde::Format)
+        .expect("export should succeed");
+
+    assert_eq!(
+        component_names(&document),
+        ["Body"],
+        "the temporary must be removed, leaving the user's component: {document}"
+    );
+    let request = &document["paths"]["/suffix"]["post"]["requestBody"]["content"]["application/json"]
+        ["schema"];
+    assert!(
+        request.get("$ref").is_none(),
+        "the inline body stays in place: {request}"
+    );
+    assert_eq!(
+        request["properties"]["other"]["type"], "integer",
+        "{request}"
+    );
+
+    // The temporary is named after the body's Rust type, and the clash with the
+    // component appends a suffix, which the error surfaces.
+    let err = OpenApi::default()
+        .operation(Operation::post("/suffix").request_body::<inline_body::Body>())
+        .export_document(&types, RejectU32)
+        .expect_err("the formatter rejects u32")
+        .to_string();
+    assert!(
+        err.contains("test::openapi::inline_body::Body_1.other"),
+        "the temporary must take a suffixed copy of the body's name: {err}"
+    );
+    assert!(
+        !err.contains("__specta_openapi_probe"),
+        "the internal declaration must not be named: {err}"
+    );
+}
+
+/// A container rename that only collides after sanitisation. `component_name`
+/// turns "my-type" into "my_type", which is also the temporary declaration's
+/// name, so the temporary must take a suffix and leave the user's component
+/// unchanged.
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(rename = "my-type")]
+struct HyphenRename {
+    #[allow(dead_code)]
+    value: u64,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false, inline)]
+#[allow(non_camel_case_types)]
+struct my_type {
+    #[allow(dead_code)]
+    other: u32,
+}
+
+#[test]
+fn a_rename_that_collides_after_sanitising_takes_a_suffix() {
+    let types = Types::default().register::<HyphenRename>();
+    for (name, format) in [
+        ("unified", Box::new(specta_serde::Format) as Box<dyn Format>),
+        (
+            "phased",
+            Box::new(specta_serde::PhasesFormat) as Box<dyn Format>,
+        ),
+    ] {
+        let document = OpenApi::default()
+            .operation(
+                Operation::post("/sanitised")
+                    .request_body::<my_type>()
+                    .response::<HyphenRename>(200, "Created"),
+            )
+            .export_document(&types, format)
+            .unwrap_or_else(|err| panic!("{name} export failed: {err}"));
+
+        assert_eq!(
+            component_names(&document),
+            ["my_type"],
+            "the user's sanitised component must survive alone: {document}"
+        );
+        let request = &document["paths"]["/sanitised"]["post"]["requestBody"]["content"]["application/json"]
+            ["schema"];
+        assert!(
+            request.get("$ref").is_none(),
+            "the inline body stays in place: {request}"
+        );
+        assert_eq!(
+            request["properties"]["other"]["type"], "integer",
+            "{request}"
+        );
+        assert_eq!(
+            document["paths"]["/sanitised"]["post"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/my_type"
+        );
+    }
+}
+
+/// A custom format that projects `RenamedByFormat` onto the name `Bar`, as
+/// a format mapping a Rust type onto its wire name would.
+struct RenameToBar;
+
+impl Format for RenameToBar {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        let mut types = types.clone();
+        types.for_each_named_mut(|ndt| {
+            if ndt.name == "RenamedByFormat" {
+                ndt.name = "Bar".into();
+            }
+        });
+        Ok(std::borrow::Cow::Owned(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(dt))
+    }
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct RenamedByFormat {
+    #[allow(dead_code)]
+    value: u64,
+}
+
+/// An inline body whose Rust type is named what the format above renames a
+/// declaration to. Its module differs so the exporter would qualify both, not
+/// reject them as one key.
+mod inline_renamed {
+    use serde::{Deserialize, Serialize};
+    use specta::Type;
+
+    #[derive(Type, Serialize, Deserialize)]
+    #[specta(collect = false, inline)]
+    pub struct Bar {
+        #[allow(dead_code)]
+        pub other: u32,
+    }
+}
+
+fn assert_renamed_component_survives(document: &serde_json::Value) {
+    assert_eq!(
+        component_names(document),
+        ["Bar"],
+        "the temporary must not take the renamed component's name: {document}"
+    );
+    assert_eq!(
+        document["paths"]["/renamed"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+            ["$ref"],
+        "#/components/schemas/Bar",
+        "the user's component must keep its unqualified key: {document}"
+    );
+    let request = &document["paths"]["/renamed"]["post"]["requestBody"]["content"]["application/json"]
+        ["schema"];
+    assert!(
+        request.get("$ref").is_none(),
+        "the inline body stays in place: {request}"
+    );
+    assert_eq!(
+        request["properties"]["other"]["type"], "integer",
+        "{request}"
+    );
+}
+
+/// A format's `map_types` rename is what the components are keyed by, so a
+/// temporary declaration must avoid the renamed name, not the Rust one.
+#[test]
+fn a_format_rename_is_reserved_from_a_temporary_declaration() {
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/renamed")
+                .request_body::<inline_renamed::Bar>()
+                .response::<RenamedByFormat>(200, "Created"),
+        )
+        .export_document(&Types::default().register::<RenamedByFormat>(), RenameToBar)
+        .expect("export should succeed");
+
+    assert_renamed_component_survives(&document);
+}
+
+/// The same rename on a declaration with no module path: it keeps the
+/// unqualified key, so a temporary that took the renamed name would make the
+/// cleanup delete the user's component as if it were the temporary.
+#[test]
+fn an_unqualified_renamed_component_is_not_deleted_as_a_temporary() {
+    let mut types = Types::default().register::<RenamedByFormat>();
+    types.for_each_named_mut(|ndt| ndt.module_path = String::new().into());
+
+    let document = OpenApi::default()
+        .operation(
+            Operation::post("/renamed")
+                .request_body::<inline_renamed::Bar>()
+                .response::<RenamedByFormat>(200, "Created"),
+        )
+        .export_document(&types, RenameToBar)
+        .expect("export should succeed");
+
+    assert_renamed_component_survives(&document);
+}
+
+/// A chain of `len` declarations, each referring to the next with a plain
+/// `$ref`.
+fn reference_chain(len: usize) -> Types {
+    use specta::datatype::{Field, NamedDataType, Primitive, Struct};
+
+    let mut types = Types::default();
+    let declarations = (0..len)
+        .map(|index| types.declare(NamedDataType::new(format!("Chain{index:04}"))))
+        .collect::<Vec<_>>();
+    for (index, declaration) in declarations.iter().enumerate() {
+        let body = match declarations.get(index + 1) {
+            Some(next) => Struct::named()
+                .field("next", Field::new(next.reference(vec![]).into()))
+                .build(),
+            None => Struct::named()
+                .field("value", Field::new(Primitive::u32.into()))
+                .build(),
+        };
+        types
+            .get_mut(declaration)
+            .expect("the declaration was just made")
+            .ty = Some(body);
+    }
+    types
+}
+
+/// OpenAPI renders the same definitions through the JSON Schema exporter, so a
+/// long reference chain must not overflow there either.
+#[test]
+fn openapi_renders_a_long_reference_chain_without_overflowing() {
+    const LEN: usize = 3_000;
+    let types = reference_chain(LEN);
+    let document = OpenApi::default()
+        .export_document(&types, NoSerdeAttrs)
+        .expect("a long reference chain exports");
+    let schemas = document["components"]["schemas"]
+        .as_object()
+        .expect("schemas");
+    assert_eq!(schemas.len(), LEN);
+    assert_eq!(
+        schemas["Chain0000"]["properties"]["next"]["$ref"],
+        "#/components/schemas/Chain0001"
+    );
+    assert_eq!(
+        schemas["Chain2999"]["properties"]["value"]["type"],
+        "integer"
     );
 }

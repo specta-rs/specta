@@ -31,7 +31,7 @@ export const MessageSchema = <T extends Schema.Constraint>(T: T) => Schema.Union
 }), Schema.Struct({
 	type: Schema.Literal("goodbye"),
 	data: Schema.Struct({
-	reason: Schema.NullOr(Schema.String.pipe(Schema.check(Schema.makeFilter((value: string) => !/[\uD800-\uDFFF]/u.test(value)))))
+	reason: Schema.optionalKey(Schema.NullOr(Schema.String.pipe(Schema.check(Schema.makeFilter((value: string) => !/[\uD800-\uDFFF]/u.test(value))))))
 })
 })]);
 

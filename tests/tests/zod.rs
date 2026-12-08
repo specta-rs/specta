@@ -560,10 +560,12 @@ fn zod_layout_duplicate_typenames() {
 #[test]
 fn zod_module_prefixed_duplicate_checks_use_rendered_names() {
     fn add_type(types: &mut Types, name: &'static str, module_path: &'static str) {
-        NamedDataType::new(name, types, |_, ndt| {
+        {
+            let mut ndt = NamedDataType::new(name);
             ndt.module_path = module_path.into();
             ndt.ty = Some(Primitive::str.into());
-        });
+            types.declare(ndt)
+        };
     }
 
     let mut distinct = Types::default();
@@ -577,14 +579,18 @@ fn zod_module_prefixed_duplicate_checks_use_rendered_names() {
     assert!(out.contains("export type foo_Bar = string"));
 
     let mut references = Types::default();
-    let root = NamedDataType::new("RootReference", &mut references, |_, ndt| {
+    let root = {
+        let mut ndt = NamedDataType::new("RootReference");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesRoot", &mut references, |_, ndt| {
+        references.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesRoot");
         ndt.module_path = "".into();
         ndt.ty = Some(DataType::Reference(root.reference(vec![])));
-    });
+        references.declare(ndt)
+    };
     let references = Zod::default()
         .layout(Layout::ModulePrefixedName)
         .export(&references, specta_serde::Format)
@@ -637,10 +643,12 @@ fn zod_layout_namespaces() {
 #[test]
 fn zod_layout_namespaces_reexports_root_schema() {
     let mut types = Types::default();
-    NamedDataType::new("Root", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Root");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let rendered = Zod::default()
         .layout(Layout::Namespaces)
@@ -681,14 +689,18 @@ fn zod_layout_files_sanitises_the_zod_prelude_binding() {
     let temp = temp_dir();
     let path = temp.path().join("zod-prelude-binding");
     let mut types = Types::default();
-    let z_type = NamedDataType::new("PreludeCollision", &mut types, |_, ndt| {
+    let z_type = {
+        let mut ndt = NamedDataType::new("PreludeCollision");
         ndt.module_path = "z".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesZ", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesZ");
         ndt.module_path = "other".into();
         ndt.ty = Some(DataType::Reference(z_type.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
     Zod::default()
         .layout(Layout::Files)
         .export_to(&path, &types, specta_serde::Format)
@@ -706,14 +718,18 @@ fn zod_layout_files_qualifies_root_types_from_modules() {
     let temp = temp_dir();
     let path = temp.path().join("zod-root-reference");
     let mut types = Types::default();
-    let root = NamedDataType::new("RootReference", &mut types, |_, ndt| {
+    let root = {
+        let mut ndt = NamedDataType::new("RootReference");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesRoot", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesRoot");
         ndt.module_path = "other".into();
         ndt.ty = Some(DataType::Reference(root.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
 
     Zod::default()
         .layout(Layout::Files)
@@ -731,18 +747,24 @@ fn zod_layout_files_preserves_a_top_level_index_module() {
     let temp = temp_dir();
     let path = temp.path().join("zod-index-module");
     let mut types = Types::default();
-    let index_type = NamedDataType::new("IndexType", &mut types, |_, ndt| {
+    let index_type = {
+        let mut ndt = NamedDataType::new("IndexType");
         ndt.module_path = "index".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesIndex", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesIndex");
         ndt.module_path = "other".into();
         ndt.ty = Some(DataType::Reference(index_type.reference(vec![])));
-    });
-    NamedDataType::new("ChildUsesIndex", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("ChildUsesIndex");
         ndt.module_path = "index::child".into();
         ndt.ty = Some(DataType::Reference(index_type.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
 
     Zod::default()
         .layout(Layout::Files)
@@ -765,14 +787,18 @@ fn zod_layout_files_imports_parent_module_files() {
     let temp = temp_dir();
     let path = temp.path().join("zod-parent-reference");
     let mut types = Types::default();
-    let parent = NamedDataType::new("ParentReference", &mut types, |_, ndt| {
+    let parent = {
+        let mut ndt = NamedDataType::new("ParentReference");
         ndt.module_path = "parent".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesParent", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesParent");
         ndt.module_path = "parent::child".into();
         ndt.ty = Some(DataType::Reference(parent.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
 
     Zod::default()
         .layout(Layout::Files)
@@ -802,10 +828,12 @@ fn zod_layout_files_empty_export_allows_a_missing_directory() {
 #[test]
 fn zod_layout_namespaces_rejects_module_type_collisions() {
     let mut types = Types::default().register::<Testing>();
-    NamedDataType::new("test", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("test");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let err = Zod::default()
         .layout(Layout::Namespaces)
@@ -817,14 +845,18 @@ fn zod_layout_namespaces_rejects_module_type_collisions() {
 #[test]
 fn zod_layout_namespaces_rejects_nested_schema_module_collisions() {
     let mut types = Types::default();
-    NamedDataType::new("Foo", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Foo");
         ndt.module_path = "outer".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("Nested", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("Nested");
         ndt.module_path = "outer::FooSchema".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let err = Zod::default()
         .layout(Layout::Namespaces)
@@ -1021,7 +1053,7 @@ fn zod_inline_recursive_generics_keep_schema_arguments() {
     let mut types = Types::default();
     let holder = ConcreteHolder::definition(&mut types);
     let ty = types
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "GenericNode")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("generic node definition should be registered");
@@ -1072,20 +1104,24 @@ fn zod_map_key_validation_ignores_skipped_variants() {
 #[test]
 fn zod_reserved_type_name_errors() {
     let mut types = Types::default();
-    NamedDataType::new("class", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("class");
         ndt.ty = Some(DataType::Primitive(Primitive::i8));
-    });
+        types.declare(ndt)
+    };
     let err = Zod::default()
         .export(&types, specta_serde::Format)
         .unwrap_err();
     assert!(err.to_string().contains("reserved keyword"));
 
     let mut types = Types::default();
-    NamedDataType::new("GenericZ", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("GenericZ");
         let generic = specta::datatype::GenericDefinition::new("z".into(), None);
         ndt.generics = Cow::Owned(vec![generic.clone()]);
         ndt.ty = Some(DataType::Generic(generic.reference()));
-    });
+        types.declare(ndt)
+    };
     let err = Zod::default()
         .export(&types, specta_serde::Format)
         .unwrap_err();
@@ -1384,7 +1420,7 @@ fn zod_framework_export_formats_generic_named_datatypes() {
         .framework_runtime(|exporter| {
             let generic_defaults = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .filter(|ndt| ndt.name == "ZodGenericDefaults");
             Ok(Cow::Owned(exporter.export(generic_defaults, "")?))
         })
@@ -1490,7 +1526,7 @@ fn zod_files_framework_runtime_deduplicates_body_imports() {
     }
 
     let mut types = Types::default().register::<FrameworkRoot>();
-    types.iter_mut(|ndt| {
+    types.for_each_named_mut(|ndt| {
         if ndt.name == "FrameworkRoot" {
             ndt.module_path = Cow::Borrowed("");
         }

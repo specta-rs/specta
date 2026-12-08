@@ -187,10 +187,11 @@ impl Rust {
         ty: &DataType,
         format: impl Format,
     ) -> Result<String, Error> {
-        let formatted = format
-            .map_types(types)
+        let formatted = types
+            .format(&format)
             .map_err(|source| Error::format("type graph formatter failed", "<inline>", source))?;
-        let types = formatted.as_ref();
+        let types = &formatted;
+        // `ty` is not part of the graph, so `Types::format` did not see it.
         let ty = map_datatype(Some(&format), types, ty, "<inline>")?;
         render_datatype(self, None, types, &ty, "<inline>")
     }
@@ -213,22 +214,20 @@ impl Rust {
             return Err(Error::ExportRequiresExportTo(self.layout));
         }
 
-        let formatted = format
-            .map_types(types)
+        let formatted = types
+            .format(&format)
             .map_err(|source| Error::format("type graph formatter failed", "", source))?;
-        let types = formatted.as_ref();
+        let types = &formatted;
         validate_names(self, types)?;
 
         let mut out = render_header(self);
         match self.layout {
             Layout::FlatFile | Layout::ModulePrefixedName => {
-                for ndt in types.into_sorted_iter() {
-                    render_named(&mut out, self, Some(&format), types, ndt, 0)?;
+                for ndt in types.iter_sorted() {
+                    render_named(&mut out, self, None, types, ndt, 0)?;
                 }
             }
-            Layout::Modules | Layout::Namespaces => {
-                render_modules(&mut out, self, Some(&format), types)?
-            }
+            Layout::Modules | Layout::Namespaces => render_modules(&mut out, self, None, types)?,
             Layout::Files => unreachable!("handled above"),
         }
         render_raw(&mut out, self);
@@ -250,12 +249,12 @@ impl Rust {
                 .map_err(|source| Error::io("write generated file", path, source));
         }
 
-        let formatted = format
-            .map_types(types)
+        let formatted = types
+            .format(&format)
             .map_err(|source| Error::format("type graph formatter failed", "", source))?;
-        let types = formatted.as_ref();
+        let types = &formatted;
         validate_names(self, types)?;
-        export_files(self, path, Some(&format), types)
+        export_files(self, path, None, types)
     }
 }
 
@@ -518,7 +517,7 @@ fn render_field_type(
 }
 
 fn is_direct_recursive_field(types: &Types, ty: &DataType, path: &str) -> bool {
-    let Some(owner) = types.into_sorted_iter().find(|ndt| {
+    let Some(owner) = types.iter_sorted().find(|ndt| {
         path.strip_prefix(&rust_path(ndt))
             .is_some_and(|rest| rest.starts_with('.'))
     }) else {
@@ -999,16 +998,16 @@ fn render_serde_container(
         "serde:container:rename_all_deserialize",
     );
     if attributes
-        .get_named_as::<bool>("serde:container:untagged")
+        .get_as::<bool>("serde:container:untagged")
         .copied()
         .unwrap_or(false)
     {
         args.push("untagged".to_string());
     }
-    if let Some(tag) = attributes.get_named_as::<String>("serde:container:tag") {
+    if let Some(tag) = attributes.get_as::<String>("serde:container:tag") {
         args.push(format!("tag = {}", string_literal(tag)));
     }
-    if let Some(content) = attributes.get_named_as::<String>("serde:container:content") {
+    if let Some(content) = attributes.get_as::<String>("serde:container:content") {
         args.push(format!("content = {}", string_literal(content)));
     }
 
@@ -1027,8 +1026,8 @@ fn push_serde_rename(
     serialize_key: &str,
     deserialize_key: &str,
 ) {
-    let serialize = attributes.get_named_as::<String>(serialize_key);
-    let deserialize = attributes.get_named_as::<String>(deserialize_key);
+    let serialize = attributes.get_as::<String>(serialize_key);
+    let deserialize = attributes.get_as::<String>(deserialize_key);
     match (serialize, deserialize) {
         (Some(serialize), Some(deserialize)) if serialize == deserialize => {
             args.push(format!("{name} = {}", string_literal(serialize)));
@@ -1288,7 +1287,7 @@ fn reference_name(
 
 fn owner_module_depth(types: &Types, path: &str) -> Option<usize> {
     types
-        .into_sorted_iter()
+        .iter_sorted()
         .filter(|ndt| {
             let candidate = rust_path(ndt);
             path == candidate || path.starts_with(&format!("{candidate}."))
@@ -1299,7 +1298,7 @@ fn owner_module_depth(types: &Types, path: &str) -> Option<usize> {
 
 fn validate_names(exporter: &Rust, types: &Types) -> Result<(), Error> {
     let mut names = HashMap::new();
-    for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
+    for ndt in types.iter_sorted().filter(|ndt| ndt.ty.is_some()) {
         let name = exported_name(exporter, ndt)?;
         let scope = match exporter.layout {
             Layout::FlatFile | Layout::ModulePrefixedName => String::new(),
@@ -1352,7 +1351,7 @@ fn validate_module_collisions(
 
 fn module_tree(types: &Types) -> Module<'_> {
     let mut root = Module::default();
-    for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
+    for ndt in types.iter_sorted().filter(|ndt| ndt.ty.is_some()) {
         let mut module = &mut root;
         for segment in module_segments(ndt) {
             module = module.children.entry(segment).or_default();
@@ -1579,16 +1578,24 @@ fn map_datatype(
     ty: &DataType,
     path: &str,
 ) -> Result<DataType, Error> {
-    let Some(format) = format else {
+    // A generic is substituted by its declaration, never formatted.
+    let Some(format) = format.filter(|_| !matches!(ty, DataType::Generic(_))) else {
         return Ok(ty.clone());
     };
-    let mapped = match format.map_type(types, ty) {
-        Ok(Cow::Borrowed(ty)) => ty.clone(),
-        Ok(Cow::Owned(ty)) => ty,
-        Err(source) if source.to_string().contains("Unresolved generic reference") => ty.clone(),
-        Err(source) => return Err(Error::format("datatype formatter failed", path, source)),
-    };
-    map_datatype_children(Some(format), types, mapped, path)
+    // As in `Types::format`: a result that differs from its input is the
+    // format's complete rendering of the node, so its children are not
+    // formatted again. A result equal to it is unchanged, so its children are
+    // formatted in turn.
+    match format.map_type(types, ty) {
+        // A result that differs from its input owns its subtree, borrowed or
+        // owned; a result equal to it is unchanged and its children follow.
+        Ok(Cow::Owned(mapped)) if mapped != *ty => Ok(mapped),
+        Ok(Cow::Borrowed(mapped)) if !std::ptr::eq(mapped, ty) && *mapped != *ty => {
+            Ok(mapped.clone())
+        }
+        Ok(_) => map_datatype_children(Some(format), types, ty.clone(), path),
+        Err(source) => Err(Error::format("datatype formatter failed", path, source)),
+    }
 }
 
 fn map_datatype_children(

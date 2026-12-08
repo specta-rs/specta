@@ -198,8 +198,11 @@ impl Kotlin {
         if self.layout == Layout::Files {
             return Err(Error::ExportRequiresExportTo(self.layout));
         }
-        let types = format_types(types, &format)?;
-        render::render_file(self, types.as_ref(), Some(&format), render::Selection::All)
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+
+        render::render_file(self, &types, render::Selection::All)
     }
 
     /// Exports types to a file, or to a directory for [`Layout::Files`].
@@ -210,11 +213,14 @@ impl Kotlin {
         format: impl Format,
     ) -> Result<(), Error> {
         let path = path.as_ref();
-        let types = format_types(types, &format)?;
-        let types = types.as_ref();
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+
+        let types = &types;
 
         if self.layout != Layout::Files {
-            let source = render::render_file(self, types, Some(&format), render::Selection::All)?;
+            let source = render::render_file(self, types, render::Selection::All)?;
             if let Some(parent) = path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
@@ -237,15 +243,14 @@ impl Kotlin {
         let mut filenames = BTreeSet::new();
         let mut casefolded_filenames = BTreeSet::new();
         let mut files = Vec::new();
-        for ndt in types.into_sorted_iter().filter(|ndt| ndt.ty.is_some()) {
+        for ndt in types.iter_sorted().filter(|ndt| ndt.ty.is_some()) {
             let filename = format!("{}.kt", render::filename(self, &ndt.name)?);
             if !filenames.insert(filename.clone())
                 || !casefolded_filenames.insert(filename.to_lowercase())
             {
                 return Err(Error::DuplicateTypeName { name: filename });
             }
-            let source =
-                render::render_file(self, types, Some(&format), render::Selection::One(ndt))?;
+            let source = render::render_file(self, types, render::Selection::One(ndt))?;
             files.push((filename, source));
         }
 
@@ -255,8 +260,7 @@ impl Kotlin {
                     name: "Specta.kt".into(),
                 });
             }
-            let source =
-                render::render_file(self, types, Some(&format), render::Selection::RawOnly)?;
+            let source = render::render_file(self, types, render::Selection::RawOnly)?;
             filenames.insert("Specta.kt".into());
             files.push(("Specta.kt".into(), source));
         }
@@ -318,12 +322,6 @@ impl Kotlin {
             IndentStyle::Tabs => "\t".repeat(depth),
         }
     }
-}
-
-fn format_types<'a>(types: &'a Types, format: &'a dyn Format) -> Result<Cow<'a, Types>, Error> {
-    format
-        .map_types(types)
-        .map_err(|source| Error::format("type graph formatter failed", source))
 }
 
 impl fmt::Display for Layout {

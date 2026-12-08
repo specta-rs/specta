@@ -120,8 +120,10 @@ impl Effect {
     /// Export files into a single string.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         let exporter = self.clone();
-        let formatted_types = format_types(types, &format)?;
-        let types = formatted_types.as_ref();
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+        let types = &types;
 
         if let Layout::Files = exporter.layout {
             return Err(Error::unable_to_export(exporter.layout));
@@ -166,8 +168,10 @@ impl Effect {
         format: impl Format,
     ) -> Result<(), Error> {
         let exporter = self.clone();
-        let formatted_types = format_types(types, &format)?;
-        let types = formatted_types.as_ref();
+        let types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
+        let types = &types;
         let path = path.as_ref();
 
         if exporter.layout != Layout::Files {
@@ -315,7 +319,7 @@ impl Effect {
         let mut runtime_path = path.join("index");
         runtime_path.set_extension("ts");
 
-        let mut module_graph = build_module_graph(types.into_unsorted_iter());
+        let mut module_graph = build_module_graph(types.iter_unsorted());
         let mut root_types = String::new();
         export(
             &exporter,
@@ -393,7 +397,7 @@ impl Effect {
                         .collect::<BTreeSet<_>>();
 
                     let existing_import_paths = types
-                        .into_unsorted_iter()
+                        .iter_unsorted()
                         .map(|ndt| ndt.module_path.as_ref())
                         .filter(|module_path| {
                             !module_path.is_empty()
@@ -411,7 +415,7 @@ impl Effect {
                         .collect::<BTreeSet<_>>();
 
                     let local_type_names = types
-                        .into_unsorted_iter()
+                        .iter_unsorted()
                         .filter(|ndt| {
                             ndt.ty.is_some()
                                 && ((ndt.module_path.is_empty()
@@ -463,91 +467,6 @@ impl Effect {
     }
 }
 
-fn format_types<'a>(types: &'a Types, format: &dyn Format) -> Result<Cow<'a, Types>, Error> {
-    let mapped = match format
-        .map_types(types)
-        .map_err(|err| Error::format("type graph formatter failed", err))?
-    {
-        Cow::Borrowed(_) => types.clone(),
-        Cow::Owned(types) => types,
-    };
-    let source = mapped.clone();
-    let mut output = mapped;
-    let mut error = None;
-
-    output.iter_mut(|ndt| {
-        if error.is_some() {
-            return;
-        }
-
-        for generic in ndt.generics.to_mut() {
-            let Some(default) = generic.default.clone() else {
-                continue;
-            };
-            match map_datatype_format(Some(format), &source, &default) {
-                Ok(default) => generic.default = Some(default.into_owned()),
-                Err(source) => {
-                    error = Some(source);
-                    return;
-                }
-            }
-        }
-
-        let Some(datatype) = ndt.ty.clone() else {
-            return;
-        };
-        match map_datatype_format(Some(format), &source, &datatype) {
-            Ok(datatype) => ndt.ty = Some(datatype.into_owned()),
-            Err(source) => error = Some(source),
-        }
-    });
-
-    error.map_or_else(|| Ok(Cow::Owned(output)), Err)
-}
-
-fn contains_generic_reference(dt: &DataType) -> bool {
-    match dt {
-        DataType::Primitive(_) => false,
-        DataType::List(list) => contains_generic_reference(&list.ty),
-        DataType::Map(map) => {
-            contains_generic_reference(map.key_ty()) || contains_generic_reference(map.value_ty())
-        }
-        DataType::Nullable(inner) => contains_generic_reference(inner),
-        DataType::Struct(strct) => fields_contain_generic(&strct.fields),
-        DataType::Enum(enm) => enm
-            .variants
-            .iter()
-            .any(|(_, variant)| fields_contain_generic(&variant.fields)),
-        DataType::Tuple(tuple) => tuple.elements.iter().any(contains_generic_reference),
-        DataType::Intersection(types) => types.iter().any(contains_generic_reference),
-        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
-            specta::datatype::NamedReferenceType::Reference { generics, .. } => generics
-                .iter()
-                .any(|(_, generic)| contains_generic_reference(generic)),
-            specta::datatype::NamedReferenceType::Inline { .. }
-            | specta::datatype::NamedReferenceType::Recursive(_) => false,
-        },
-        DataType::Generic(_) => true,
-        DataType::Reference(Reference::Opaque(_)) => false,
-    }
-}
-
-fn fields_contain_generic(fields: &Fields) -> bool {
-    match fields {
-        Fields::Unit => false,
-        Fields::Unnamed(fields) => fields
-            .fields
-            .iter()
-            .filter_map(|field| field.ty.as_ref())
-            .any(contains_generic_reference),
-        Fields::Named(fields) => fields
-            .fields
-            .iter()
-            .filter_map(|(_, field)| field.ty.as_ref())
-            .any(contains_generic_reference),
-    }
-}
-
 fn map_datatype_format<'a>(
     format: Option<&'a dyn Format>,
     types: &'a Types,
@@ -560,31 +479,24 @@ fn map_datatype_format<'a>(
         return Ok(Cow::Borrowed(dt));
     };
 
+    // As in `Types::format`: a result that differs from its input is the
+    // format's complete rendering of the node, so its children are not
+    // formatted again. A result equal to it is unchanged, so its children are
+    // formatted in turn.
     match format.map_type(types, dt) {
-        Ok(Cow::Owned(dt)) => Ok(Cow::Owned(dt)),
-        Ok(Cow::Borrowed(dt)) => Ok(Cow::Owned(map_datatype_format_children(
+        // A result that differs from its input owns its subtree, borrowed or
+        // owned; a result equal to it is unchanged and its children follow.
+        Ok(Cow::Owned(mapped)) if mapped != *dt => Ok(Cow::Owned(mapped)),
+        Ok(Cow::Borrowed(mapped)) if !std::ptr::eq(mapped, dt) && *mapped != *dt => {
+            Ok(Cow::Owned(mapped.clone()))
+        }
+        Ok(_) => Ok(Cow::Owned(map_datatype_format_children(
             Some(format),
             types,
             dt.clone(),
         )?)),
-        Err(err) => {
-            if is_unresolved_generic_format_error(err.as_ref()) && contains_generic_reference(dt) {
-                Ok(Cow::Owned(map_datatype_format_children(
-                    Some(format),
-                    types,
-                    dt.clone(),
-                )?))
-            } else {
-                Err(Error::format("datatype formatter failed", err))
-            }
-        }
+        Err(err) => Err(Error::format("datatype formatter failed", err)),
     }
-}
-
-fn is_unresolved_generic_format_error(err: &(dyn std::error::Error + 'static)) -> bool {
-    // `Format` erases its concrete error type, so matching the formatter's stable
-    // message is the narrowest fallback available before child substitution.
-    err.to_string().contains("Unresolved generic reference")
 }
 
 fn map_datatype_format_children(
@@ -722,7 +634,7 @@ impl FrameworkExporter<'_> {
         )?;
         self.manually_exported_user_types.borrow_mut().extend(
             self.types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .filter(|ndt| {
                     ndt.ty.is_some() && (self.layout != Layout::Files || ndt.module_path.is_empty())
                 })
@@ -1062,11 +974,11 @@ fn render_types(
                 Ok(())
             }
 
-            let complete_module = build_module_graph(types.into_unsorted_iter());
+            let complete_module = build_module_graph(types.iter_unsorted());
             validate_namespace_scopes(&complete_module)?;
             validate_namespace_reexports(&complete_module)?;
 
-            let mut module = build_module_graph(types.into_unsorted_iter().filter(|ndt| {
+            let mut module = build_module_graph(types.iter_unsorted().filter(|ndt| {
                 !manually_exported_user_types.contains(&manual_export_identity(ndt))
             }));
             let mut reexports = String::new();
@@ -1116,16 +1028,16 @@ fn render_types(
             }
         }
         Layout::FlatFile | Layout::ModulePrefixedName => {
-            validate_flat_type_names(exporter, types.into_sorted_iter())?;
+            validate_flat_type_names(exporter, types.iter_sorted())?;
             let remaining_types = types
-                .into_sorted_iter()
+                .iter_sorted()
                 .filter(|ndt| !manually_exported_user_types.contains(&manual_export_identity(ndt)))
                 .collect::<Vec<_>>();
             render_flat_types(s, exporter, types, remaining_types.into_iter(), "")?;
         }
         Layout::Files => {
             let remaining_types = types
-                .into_sorted_iter()
+                .iter_sorted()
                 .filter(|ndt| {
                     ndt.module_path.is_empty()
                         && !manually_exported_user_types.contains(&manual_export_identity(ndt))

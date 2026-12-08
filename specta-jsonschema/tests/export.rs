@@ -642,7 +642,9 @@ fn generic_keys_follow_declaration_order() {
 #[test]
 fn rejects_expanding_recursive_generics() {
     let mut types = Types::default();
-    NamedDataType::new("Grow", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Grow");
+        let self_ref = types.declare(ndt.clone());
         let generic = Generic::new("T".into());
         ndt.generics = vec![GenericDefinition::new(
             "T".into(),
@@ -654,11 +656,13 @@ fn rejects_expanding_recursive_generics() {
             Struct::named()
                 .field(
                     "next",
-                    Field::new(ndt.reference(vec![(generic, nested)]).into()),
+                    Field::new(self_ref.reference(vec![(generic, nested)]).into()),
                 )
                 .build(),
         );
-    });
+        *types.get_mut(&self_ref).expect("declared above") = ndt;
+        self_ref
+    };
 
     let error = JsonSchema::default()
         .export_value(&types, IdentityFormat)
@@ -672,7 +676,9 @@ fn rejects_expanding_recursive_generics() {
 #[test]
 fn allows_finite_recursive_generic_cycles() {
     let mut types = Types::default();
-    NamedDataType::new("Flip", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Flip");
+        let self_ref = types.declare(ndt.clone());
         let a = GenericDefinition::new("A".into(), Some(Primitive::str.into()));
         let b = GenericDefinition::new("B".into(), Some(Primitive::u32.into()));
         ndt.generics = vec![a.clone(), b.clone()].into();
@@ -681,16 +687,19 @@ fn allows_finite_recursive_generic_cycles() {
                 .field(
                     "next",
                     Field::new(
-                        ndt.reference(vec![
-                            (a.reference(), DataType::Generic(b.reference())),
-                            (b.reference(), DataType::Generic(a.reference())),
-                        ])
-                        .into(),
+                        self_ref
+                            .reference(vec![
+                                (a.reference(), DataType::Generic(b.reference())),
+                                (b.reference(), DataType::Generic(a.reference())),
+                            ])
+                            .into(),
                     ),
                 )
                 .build(),
         );
-    });
+        *types.get_mut(&self_ref).expect("declared above") = ndt;
+        self_ref
+    };
 
     let schema = JsonSchema::default()
         .export_value(&types, IdentityFormat)
@@ -710,7 +719,8 @@ fn allows_finite_recursive_generic_cycles() {
 #[test]
 fn resolves_dependent_defaults_after_explicit_generics() {
     let mut types = Types::default();
-    let dependent = NamedDataType::new("Dependent", &mut types, |_, ndt| {
+    let dependent = {
+        let mut ndt = NamedDataType::new("Dependent");
         let t = GenericDefinition::new("T".into(), Some(Primitive::str.into()));
         let u = GenericDefinition::new("U".into(), Some(DataType::Generic(t.reference())));
         ndt.generics = vec![t.clone(), u.clone()].into();
@@ -720,9 +730,15 @@ fn resolves_dependent_defaults_after_explicit_generics() {
                 .field("second", Field::new(DataType::Generic(u.reference())))
                 .build(),
         );
-    });
-    let t = dependent.generics[0].reference();
-    NamedDataType::new("UsesDependent", &mut types, move |_, ndt| {
+        types.declare(ndt)
+    };
+    let t = types
+        .get(&dependent)
+        .expect("Dependent is registered")
+        .generics[0]
+        .reference();
+    {
+        let mut ndt = NamedDataType::new("UsesDependent");
         ndt.ty = Some(
             Struct::named()
                 .field(
@@ -731,7 +747,8 @@ fn resolves_dependent_defaults_after_explicit_generics() {
                 )
                 .build(),
         );
-    });
+        types.declare(ndt)
+    };
 
     let schema = JsonSchema::default()
         .export_value(&types, IdentityFormat)
@@ -793,9 +810,11 @@ fn variant_untagged_map_keys_use_lexical_schemas() {
 #[test]
 fn empty_inline_enum_map_keys_reject_all_property_names() {
     let mut types = Types::default();
-    NamedDataType::new("EmptyEnumMap", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("EmptyEnumMap");
         ndt.ty = Some(SpectaMap::new(Enum::default().into(), Primitive::str.into()).into());
-    });
+        types.declare(ndt)
+    };
 
     let schema = JsonSchema::default()
         .export_ref_value(&types, IdentityFormat, "EmptyEnumMap")
@@ -894,7 +913,8 @@ fn serde_other_exclusions_do_not_constrain_authored_untagged_variants() {
     }
 
     let mut types = Types::default();
-    NamedDataType::new("MixedUntaggedOther", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("MixedUntaggedOther");
         let mut enm = Enum::default();
         enm.attributes
             .insert("specta_serde:enum_repr_rewritten", true);
@@ -921,7 +941,8 @@ fn serde_other_exclusions_do_not_constrain_authored_untagged_variants() {
                 .build(),
         ));
         ndt.ty = Some(enm.into());
-    });
+        types.declare(ndt)
+    };
     let schema = JsonSchema::default()
         .export_ref_value(&types, IdentityFormat, "MixedUntaggedOther")
         .unwrap();
@@ -934,17 +955,21 @@ fn serde_other_exclusions_do_not_constrain_authored_untagged_variants() {
 #[test]
 fn boolean_schemas_preserve_named_and_field_metadata() {
     let mut types = Types::default();
-    NamedDataType::new("Impossible", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Impossible");
         ndt.docs = "No values exist.".into();
         ndt.deprecated = Some(Deprecated::with_note("Use another type".into()));
         ndt.ty = Some(Enum::default().into());
-    });
-    NamedDataType::new("ImpossibleField", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("ImpossibleField");
         let mut field = Field::new(Enum::default().into());
         field.docs = "Impossible field.".into();
         field.deprecated = Some(Deprecated::with_note("Remove this field".into()));
         ndt.ty = Some(Struct::named().field("value", field).build());
-    });
+        types.declare(ndt)
+    };
 
     let schema = JsonSchema::default()
         .export_value(&types, IdentityFormat)
@@ -1002,9 +1027,11 @@ fn serde_named_enum_map_keys_keep_definition_metadata() {
 #[test]
 fn skipped_single_field_tuple_struct_is_an_empty_sequence() {
     let mut types = Types::default();
-    NamedDataType::new("SkippedSingleTuple", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("SkippedSingleTuple");
         ndt.ty = Some(Struct::unnamed().field(Field::default()).build());
-    });
+        types.declare(ndt)
+    };
     let schema = JsonSchema::default()
         .export_ref_value(&types, IdentityFormat, "SkippedSingleTuple")
         .unwrap();
@@ -1081,14 +1108,16 @@ fn permissive_objects_allow_present_optional_flatten_fields() {
 #[test]
 fn permissive_objects_allow_unknown_fields_in_intersection_fallbacks() {
     let mut types = Types::default();
-    NamedDataType::new("FallbackIntersection", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("FallbackIntersection");
         ndt.ty = Some(DataType::Intersection(vec![
             Struct::named()
                 .field("known", Field::new(Primitive::str.into()))
                 .build(),
             DataType::Generic(Generic::new("T".into())),
         ]));
-    });
+        types.declare(ndt)
+    };
 
     let schema = JsonSchema::default()
         .allow_additional_properties(true)
@@ -1108,14 +1137,16 @@ fn permissive_objects_allow_unknown_fields_in_intersection_fallbacks() {
 #[test]
 fn draft7_closes_finite_intersection_fallbacks() {
     let mut types = Types::default();
-    NamedDataType::new("Draft7Fallback", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Draft7Fallback");
         ndt.ty = Some(DataType::Intersection(vec![
             Struct::named()
                 .field("known", Field::new(Primitive::str.into()))
                 .build(),
             DataType::Generic(Generic::new("T".into())),
         ]));
-    });
+        types.declare(ndt)
+    };
 
     let schema = JsonSchema::default()
         .schema_version(SchemaVersion::Draft7)
@@ -1132,14 +1163,16 @@ fn draft7_closes_finite_intersection_fallbacks() {
 #[test]
 fn draft7_rejects_dynamic_intersection_fallbacks_that_cannot_be_closed() {
     let mut types = Types::default();
-    NamedDataType::new("DynamicDraft7Fallback", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("DynamicDraft7Fallback");
         ndt.ty = Some(DataType::Intersection(vec![
             Struct::named()
                 .field("known", Field::new(Primitive::str.into()))
                 .build(),
             SpectaMap::new(Primitive::str.into(), Primitive::str.into()).into(),
         ]));
-    });
+        types.declare(ndt)
+    };
 
     let error = JsonSchema::default()
         .schema_version(SchemaVersion::Draft7)
@@ -1275,12 +1308,16 @@ fn draft7_wraps_documented_refs_for_annotation_siblings() {
 #[test]
 fn rejects_duplicate_definition_names() {
     let mut types = Types::default();
-    NamedDataType::new("Duplicate", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Duplicate");
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("Duplicate", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("Duplicate");
         ndt.ty = Some(Primitive::i32.into());
-    });
+        types.declare(ndt)
+    };
 
     let error = JsonSchema::default()
         .export_value(&types, specta_serde::Format)
@@ -1295,9 +1332,11 @@ fn rejects_duplicate_definition_names() {
 fn rejects_duplicate_definition_names_from_same_callsite() {
     let mut types = Types::default();
     for ty in [DataType::Primitive(Primitive::str), Primitive::i32.into()] {
-        NamedDataType::new("SameCallsite", &mut types, |_, ndt| {
+        {
+            let mut ndt = NamedDataType::new("SameCallsite");
             ndt.ty = Some(ty);
-        });
+            types.declare(ndt)
+        };
     }
 
     let error = JsonSchema::default()

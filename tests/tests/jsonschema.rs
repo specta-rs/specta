@@ -1,6 +1,26 @@
 use serde::Serialize;
-use specta::{Format, Type, Types};
-use specta_jsonschema::JsonSchema;
+use specta::{Format, Type, Types, datatype::DataType};
+use specta_jsonschema::{JsonSchema, SchemaVersion};
+
+/// A no-op formatter for a graph with no serde attributes to apply.
+struct NoSerdeAttrs;
+
+impl Format for NoSerdeAttrs {
+    fn map_types<'a>(
+        &'a self,
+        types: &'a Types,
+    ) -> Result<std::borrow::Cow<'a, Types>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<std::borrow::Cow<'a, DataType>, specta::FormatError> {
+        Ok(std::borrow::Cow::Borrowed(dt))
+    }
+}
 
 #[test]
 fn jsonschema_export() {
@@ -257,7 +277,7 @@ fn jsonschema_deny_unknown_fields_applies_to_enum_payloads_in_both_phases() {
             .expect("split phases"),
     ] {
         assert!(
-            mapped.as_ref().into_sorted_iter().any(|ndt| {
+            mapped.as_ref().iter_sorted().any(|ndt| {
                 matches!(
                     ndt.ty.as_ref(),
                     Some(specta::datatype::DataType::Enum(enm))
@@ -602,4 +622,463 @@ fn jsonschema_newtype_and_inline_payloads_match_serde() {
             );
         }
     }
+}
+
+/// Draft 7 ignores every sibling of a top-level reference, including the
+/// definitions object the reference points at. A root reference must therefore
+/// be expressed through allOf.
+#[test]
+fn draft7_root_reference_does_not_shadow_its_definitions() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Draft7Item {
+        value: bool,
+    }
+
+    let types = Types::default().register::<Draft7Item>();
+    let schema = JsonSchema::default()
+        .schema_version(SchemaVersion::Draft7)
+        .export_ref_value(&types, NoSerdeAttrs, "Draft7Item")
+        .expect("draft 7 reference export succeeds");
+
+    assert!(schema.get("$ref").is_none(), "{schema}");
+    assert_eq!(
+        schema["allOf"][0]["$ref"], "#/definitions/Draft7Item",
+        "{schema}"
+    );
+    assert!(schema["definitions"]["Draft7Item"].is_object(), "{schema}");
+
+    let validator = jsonschema::validator_for(&schema).expect("the document is a valid schema");
+    assert!(validator.is_valid(&serde_json::json!({ "value": true })));
+}
+
+/// A user component that shares its name with a built-in used inline.
+mod inline_builtin {
+    use specta::Type;
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    pub struct Uuid {
+        pub value: u32,
+    }
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct HoldsUuid {
+    id: uuid::Uuid,
+}
+
+/// A body-less declaration is only a definition when a plain `$ref` points at
+/// it. Such a declaration still takes part in duplicate-name qualification.
+#[test]
+fn a_body_less_declaration_reached_by_reference_is_qualified() {
+    use specta::datatype::{Field, NamedDataType, Primitive, Struct};
+
+    let mut types = Types::default();
+
+    let mut plain = NamedDataType::new("Foo");
+    plain.module_path = "a".into();
+    let plain = types.declare(plain);
+
+    let mut component = NamedDataType::new("Foo");
+    component.module_path = "b".into();
+    component.ty = Some(
+        Struct::named()
+            .field("value", Field::new(Primitive::u32.into()))
+            .build(),
+    );
+    let component = types.declare(component);
+
+    let mut holder = NamedDataType::new("Holder");
+    holder.ty = Some(
+        Struct::named()
+            .field("plain", Field::new(plain.reference(vec![]).into()))
+            .field("component", Field::new(component.reference(vec![]).into()))
+            .build(),
+    );
+    types.declare(holder);
+
+    let value = JsonSchema::default()
+        .export_value(&types, NoSerdeAttrs)
+        .expect("a body-less declaration reached by a reference must be qualified");
+    let definitions = value["$defs"].as_object().expect("definitions");
+    assert!(definitions.contains_key("a::Foo"), "{value}");
+    assert!(definitions.contains_key("b::Foo"), "{value}");
+    assert_eq!(definitions["a::Foo"], serde_json::json!({}));
+    assert_eq!(
+        definitions["Holder"]["properties"]["plain"]["$ref"],
+        "#/$defs/a%3A%3AFoo"
+    );
+    assert_eq!(
+        definitions["Holder"]["properties"]["component"]["$ref"],
+        "#/$defs/b%3A%3AFoo"
+    );
+}
+
+/// A body-less declaration reached only through a generic default is still a
+/// definition: the default is substituted into a real `$ref` when its generic
+/// renders, so it takes part in duplicate-name qualification.
+#[test]
+fn a_body_less_declaration_reached_by_a_generic_default_is_qualified() {
+    use specta::datatype::{Field, Generic, GenericDefinition, NamedDataType, Primitive, Struct};
+
+    let mut types = Types::default();
+
+    let mut default = NamedDataType::new("X");
+    default.module_path = "a".into();
+    let default = types.declare(default);
+
+    let mut component = NamedDataType::new("X");
+    component.module_path = "b".into();
+    component.ty = Some(
+        Struct::named()
+            .field("value", Field::new(Primitive::u32.into()))
+            .build(),
+    );
+    types.declare(component);
+
+    let parameter = Generic::new("T".into());
+    let mut holder = NamedDataType::new("Holder");
+    holder.generics = vec![GenericDefinition::new(
+        "T".into(),
+        Some(default.reference(vec![]).into()),
+    )]
+    .into();
+    holder.ty = Some(
+        Struct::named()
+            .field("default", Field::new(parameter.into()))
+            .build(),
+    );
+    types.declare(holder);
+
+    let value = JsonSchema::default()
+        .export_value(&types, NoSerdeAttrs)
+        .expect("a default-only declaration must be qualified");
+    let definitions = value["$defs"].as_object().expect("definitions");
+    assert!(definitions.contains_key("a::X"), "{value}");
+    assert!(definitions.contains_key("b::X"), "{value}");
+    assert_eq!(definitions["a::X"], serde_json::json!({}));
+    assert_eq!(
+        definitions["Holder<a::X>"]["properties"]["default"]["$ref"],
+        "#/$defs/a%3A%3AX"
+    );
+}
+
+/// Two container-inlined declarations share the name `Foo`. They only appear
+/// as generic arguments, but a generic argument still names the instantiation
+/// (`Wrapper<Foo>`), so both must take part in duplicate-name qualification.
+mod inline_generic_a {
+    use specta::Type;
+
+    #[derive(Type)]
+    #[specta(collect = false, inline)]
+    pub struct Foo {
+        pub a: u32,
+    }
+}
+
+mod inline_generic_b {
+    use specta::Type;
+
+    #[derive(Type)]
+    #[specta(collect = false, inline)]
+    pub struct Foo {
+        pub b: u32,
+    }
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct GenericWrapper<T> {
+    value: T,
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct HoldsInlineGenerics {
+    a: GenericWrapper<inline_generic_a::Foo>,
+    b: GenericWrapper<inline_generic_b::Foo>,
+}
+
+#[test]
+fn an_inline_declaration_used_as_a_generic_argument_is_qualified() {
+    let types = Types::default().register::<HoldsInlineGenerics>();
+    let value = JsonSchema::default()
+        .export_value(&types, NoSerdeAttrs)
+        .expect("two inline generic arguments with the same name must be qualified");
+    let definitions = value["$defs"].as_object().expect("definitions");
+    for module in ["inline_generic_a", "inline_generic_b"] {
+        assert!(
+            definitions
+                .keys()
+                .any(|key| key.starts_with("GenericWrapper<") && key.contains(module)),
+            "{module} missing from: {value}"
+        );
+    }
+}
+
+/// The intended side effect of not counting inline-only declarations: a
+/// built-in written inline no longer module-qualifies a same-named component.
+#[test]
+fn an_inline_builtin_does_not_qualify_a_same_named_component() {
+    let types = Types::default()
+        .register::<HoldsUuid>()
+        .register::<inline_builtin::Uuid>();
+    insta::assert_snapshot!(
+        "jsonschema-inline-builtin-name-collision",
+        JsonSchema::default()
+            .export(&types, specta_serde::Format)
+            .expect("the graph exports")
+    );
+}
+
+/// A chain of `len` declarations, each referring to the next with a plain
+/// `$ref`.
+fn reference_chain(len: usize) -> Types {
+    use specta::datatype::{Field, NamedDataType, Primitive, Struct};
+
+    let mut types = Types::default();
+    let declarations = (0..len)
+        .map(|index| types.declare(NamedDataType::new(format!("Chain{index:04}"))))
+        .collect::<Vec<_>>();
+    for (index, declaration) in declarations.iter().enumerate() {
+        let body = match declarations.get(index + 1) {
+            Some(next) => Struct::named()
+                .field("next", Field::new(next.reference(vec![]).into()))
+                .build(),
+            None => Struct::named()
+                .field("value", Field::new(Primitive::u32.into()))
+                .build(),
+        };
+        types
+            .get_mut(declaration)
+            .expect("the declaration was just made")
+            .ty = Some(body);
+    }
+    types
+}
+
+/// Referenced definitions are rendered from a queue, so a long chain of plain
+/// references cannot overflow the Rust stack.
+#[test]
+fn jsonschema_renders_a_long_reference_chain_without_overflowing() {
+    const LEN: usize = 3_000;
+    let types = reference_chain(LEN);
+    let value = JsonSchema::default()
+        .export_value(&types, NoSerdeAttrs)
+        .expect("a long reference chain exports");
+    let definitions = value["$defs"].as_object().expect("definitions");
+    assert_eq!(definitions.len(), LEN);
+    assert_eq!(
+        definitions["Chain0000"]["properties"]["next"]["$ref"],
+        "#/$defs/Chain0001"
+    );
+    assert_eq!(
+        definitions["Chain2999"]["properties"]["value"]["type"],
+        "integer"
+    );
+}
+
+/// A reference to a declaration no collection holds: rendering it reports a
+/// dangling reference at the use site.
+fn dangling_reference() -> specta::datatype::NamedReference {
+    use specta::datatype::NamedDataType;
+
+    let mut scratch = Types::default();
+    scratch.declare(NamedDataType::new("Missing"))
+}
+
+/// `A { a: Zdeep }`, optionally with a second invalid sibling `B`, and a
+/// `Zdeep` whose field dangles.
+fn dangling_graph(extra_invalid_sibling: bool) -> Types {
+    use specta::datatype::{Field, NamedDataType, Struct};
+
+    let missing = dangling_reference();
+    let mut types = Types::default();
+    let zdeep = types.declare(NamedDataType::new("Zdeep"));
+    let a = types.declare(NamedDataType::new("A"));
+    types.get_mut(&a).expect("A").ty = Some(
+        Struct::named()
+            .field("a", Field::new(zdeep.reference(vec![]).into()))
+            .build(),
+    );
+    if extra_invalid_sibling {
+        let b = types.declare(NamedDataType::new("B"));
+        types.get_mut(&b).expect("B").ty = Some(
+            Struct::named()
+                .field("bad", Field::new(missing.reference(vec![]).into()))
+                .build(),
+        );
+    }
+    types.get_mut(&zdeep).expect("Zdeep").ty = Some(
+        Struct::named()
+            .field("bad", Field::new(missing.reference(vec![]).into()))
+            .build(),
+    );
+    types
+}
+
+fn first_export_error(types: &Types, version: SchemaVersion) -> String {
+    JsonSchema::default()
+        .schema_version(version)
+        .export_value(types, NoSerdeAttrs)
+        .expect_err("the dangling reference must be reported")
+        .to_string()
+}
+
+fn assert_first_error(types: &Types, expected_path: &str, label: &str) {
+    for version in [SchemaVersion::Draft7, SchemaVersion::Draft202012] {
+        let path = format!("{}.{}", version.definitions_key(), expected_path);
+        let error = first_export_error(types, version);
+        assert!(
+            error.starts_with(&format!("dangling named reference at {path}:")),
+            "{label} ({}): expected {path}, got: {error}",
+            version.uri()
+        );
+    }
+}
+
+/// A definition reached before a sibling's failing node reports first, at the
+/// path of the *first* reference that reached it.
+#[test]
+fn a_definition_reached_first_reports_at_its_first_use_site() {
+    assert_first_error(&dangling_graph(true), "A.a.bad", "with an invalid sibling");
+}
+
+/// Even with a single failure the path is the reference site, not the
+/// declaration's own name.
+#[test]
+fn a_single_error_reports_at_the_referencing_use_site() {
+    assert_first_error(&dangling_graph(false), "A.a.bad", "single error");
+}
+
+/// The first body that reaches a growing generic instantiation is reported.
+/// `A` reaches it through `X`; `B` also reaches it directly. Rendering `B`
+/// before `X` would report `$defs.B.g.next.next` instead.
+#[test]
+fn an_expanding_recursive_generic_reports_the_first_discovery_path() {
+    use specta::datatype::{
+        Field, Generic, GenericDefinition, List, NamedDataType, Primitive, Struct,
+    };
+
+    let mut types = Types::default();
+    let parameter = Generic::new("T".into());
+
+    let mut grow = NamedDataType::new("G");
+    grow.generics = std::borrow::Cow::Owned(vec![GenericDefinition::new("T".into(), None)]);
+    let grow = types.declare(grow);
+    let a = types.declare(NamedDataType::new("A"));
+    let b = types.declare(NamedDataType::new("B"));
+    let x = types.declare(NamedDataType::new("X"));
+
+    let body =
+        |field: &'static str, ty: DataType| Struct::named().field(field, Field::new(ty)).build();
+    let seed = grow.reference(vec![(parameter.clone(), Primitive::u8.into())]);
+    types.get_mut(&x).expect("X").ty = Some(body("g", seed.clone().into()));
+    types.get_mut(&b).expect("B").ty = Some(body("g", seed.into()));
+    types.get_mut(&a).expect("A").ty = Some(body("x", x.reference(vec![]).into()));
+    types.get_mut(&grow).expect("G").ty = Some(body(
+        "next",
+        grow.reference(vec![(
+            parameter.clone(),
+            List::new(parameter.into()).into(),
+        )])
+        .into(),
+    ));
+
+    for version in [SchemaVersion::Draft7, SchemaVersion::Draft202012] {
+        let error = JsonSchema::default()
+            .schema_version(version)
+            .export_value(&types, NoSerdeAttrs)
+            .expect_err("the instantiation set keeps growing")
+            .to_string();
+        let path = format!("{}.A.x.g.next.next", version.definitions_key());
+        assert!(
+            error.starts_with("expanding recursive generic") && error.contains(&path),
+            "expected {path}, got: {error}"
+        );
+    }
+}
+
+/// Two declarations whose definition keys collide but whose Rust type paths
+/// differ. `dup1` has a unique name, so its key stays bare (`m::a::B`) while
+/// its type path is `z::m::a::B`; `dup2` is a `B` qualified by the filler to
+/// `m::a::B`.
+///
+/// `A_P` reaches `dup1` through the earlier sibling `B_S1` and `dup2` directly
+/// in `s2`.
+fn duplicate_key_graph(declaration_has_body: bool, dangling_in_first: bool) -> Types {
+    use specta::datatype::{Field, NamedDataType, Struct};
+
+    let mut types = Types::default();
+    let mut dup1 = NamedDataType::new("m::a::B");
+    dup1.module_path = "z".into();
+    if declaration_has_body {
+        dup1.ty = Some(Struct::named().build());
+    }
+    let dup1 = types.declare(dup1);
+
+    let mut dup2 = NamedDataType::new("B");
+    dup2.module_path = "m::a".into();
+    if declaration_has_body {
+        dup2.ty = Some(Struct::named().build());
+    }
+    let dup2 = types.declare(dup2);
+
+    // A second `B` makes `dup2`'s key module-qualified. It keys separately.
+    let mut filler = NamedDataType::new("B");
+    filler.module_path = "elsewhere".into();
+    filler.ty = Some(Struct::named().build());
+    types.declare(filler);
+
+    let first = types.declare(NamedDataType::new("B_S1"));
+    let mut first_body = Struct::named().field("x", Field::new(dup1.reference(vec![]).into()));
+    if dangling_in_first {
+        first_body = first_body.field(
+            "y",
+            Field::new(dangling_reference().reference(vec![]).into()),
+        );
+    }
+    types.get_mut(&first).expect("B_S1").ty = Some(first_body.build());
+
+    let parent = types.declare(NamedDataType::new("A_P"));
+    types.get_mut(&parent).expect("A_P").ty = Some(
+        Struct::named()
+            .field("s1", Field::new(first.reference(vec![]).into()))
+            .field("s2", Field::new(dup2.reference(vec![]).into()))
+            .build(),
+    );
+    types
+}
+
+fn duplicate_key_error(types: &Types) -> String {
+    JsonSchema::default()
+        .export_value(types, NoSerdeAttrs)
+        .expect_err("the two declarations share the definition key m::a::B")
+        .to_string()
+}
+
+/// The first sibling's subtree registers its key before the later sibling is
+/// visited, so the earlier reference is reported first.
+#[test]
+fn a_duplicate_key_registers_in_depth_first_order() {
+    for declaration_has_body in [true, false] {
+        let error = duplicate_key_error(&duplicate_key_graph(declaration_has_body, false));
+        assert_eq!(
+            error, "duplicate JSON Schema definition key 'm::a::B' for 'z::m::a::B' and 'm::a::B'",
+            "body: {declaration_has_body}"
+        );
+    }
+}
+
+/// An error later in the earlier sibling's subtree still wins over the duplicate
+/// the later sibling would have caused.
+#[test]
+fn an_earlier_sibling_error_wins_over_a_later_duplicate() {
+    assert_first_error(
+        &duplicate_key_graph(true, true),
+        "A_P.s1.y",
+        "duplicate + dangling",
+    );
 }

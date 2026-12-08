@@ -996,38 +996,51 @@ fn typescript_errors_use_specific_invalid_shape_messages() {
     ));
 
     let mut types = Types::default();
-    let ndt =
-        specta::datatype::NamedDataType::new("AnonymousVariantContainer", &mut types, |_, ndt| {
-            ndt.ty = Some(DataType::Enum(anonymous_enum));
-        });
+    let ndt = {
+        let mut ndt = specta::datatype::NamedDataType::new("AnonymousVariantContainer");
+        ndt.ty = Some(DataType::Enum(anonymous_enum));
+        types.declare(ndt)
+    };
 
-    let err =
-        primitives::export(&Typescript::default(), &types, [&ndt].into_iter(), "").unwrap_err();
+    let err = primitives::export(
+        &Typescript::default(),
+        &types,
+        [types.get(&ndt).expect("registered")].into_iter(),
+        "",
+    )
+    .unwrap_err();
     assert_eq!(
         err.to_string(),
         format!(
             "Attempted to export \"tests::tests::typescript::AnonymousVariantContainer.\" but anonymous named-field enum variants cannot be exported to Typescript. Try giving the variant a name or changing the enum representation.\nRust type: tests::tests::typescript::AnonymousVariantContainer at {}:{}:{}",
             file!(),
             anonymous_enum_line + 13,
-            9
+            23
         )
     );
 
     let empty_name_line = line!() + 1;
     let mut types = Types::default();
-    let ndt = specta::datatype::NamedDataType::new("", &mut types, |_, ndt| {
+    let ndt = {
+        let mut ndt = specta::datatype::NamedDataType::new("");
         ndt.ty = Some(DataType::Primitive(specta::datatype::Primitive::str));
-    });
+        types.declare(ndt)
+    };
 
-    let err =
-        primitives::export(&Typescript::default(), &types, [&ndt].into_iter(), "").unwrap_err();
+    let err = primitives::export(
+        &Typescript::default(),
+        &types,
+        [types.get(&ndt).expect("registered")].into_iter(),
+        "",
+    )
+    .unwrap_err();
     assert_eq!(
         err.to_string(),
         format!(
             "Attempted to export \"tests::tests::typescript::\" but was unable to because the Typescript type name is empty. Try renaming it or using `#[specta(rename = \"new name\")]`\nRust type: tests::tests::typescript:: at {}:{}:{}",
             file!(),
-            empty_name_line + 1,
-            15
+            empty_name_line + 2,
+            23
         )
     );
 }
@@ -1039,7 +1052,8 @@ fn typescript_errors_include_unsupported_opaque_path() {
 
     let opaque_line = line!() + 1;
     let mut types = Types::default();
-    let ndt = specta::datatype::NamedDataType::new("OpaqueContainer", &mut types, |_, ndt| {
+    let ndt = {
+        let mut ndt = specta::datatype::NamedDataType::new("OpaqueContainer");
         ndt.ty = Some(
             specta::datatype::Struct::named()
                 .field(
@@ -1048,17 +1062,23 @@ fn typescript_errors_include_unsupported_opaque_path() {
                 )
                 .build(),
         );
-    });
+        types.declare(ndt)
+    };
 
-    let err =
-        primitives::export(&Typescript::default(), &types, [&ndt].into_iter(), "").unwrap_err();
+    let err = primitives::export(
+        &Typescript::default(),
+        &types,
+        [types.get(&ndt).expect("registered")].into_iter(),
+        "",
+    )
+    .unwrap_err();
     assert_eq!(
         err.to_string(),
         format!(
             "Found unsupported opaque reference 'test::typescript::typescript_errors_include_unsupported_opaque_path::UnsupportedOpaque' at \"tests::tests::typescript::OpaqueContainer.field\". It is not supported by the Typescript exporter.\nRust type: tests::tests::typescript::OpaqueContainer at {}:{}:{}",
             file!(),
-            opaque_line + 1,
-            15
+            opaque_line + 2,
+            23
         )
     );
 }
@@ -1144,10 +1164,12 @@ fn typescript_export_to() {
 #[test]
 fn typescript_module_prefixed_root_has_no_empty_prefix() {
     let mut types = Types::default();
-    NamedDataType::new("RootType", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("RootType");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let rendered = Typescript::default()
         .layout(Layout::ModulePrefixedName)
@@ -1167,7 +1189,7 @@ fn map_type_returns_formatted_declaration_bodies_unchanged() {
         .filter(|(mode, ..)| *mode != "raw")
     {
         let mapped = format.map_types(&types).unwrap();
-        for ndt in mapped.into_unsorted_iter() {
+        for ndt in mapped.iter_unsorted() {
             let Some(ty) = &ndt.ty else { continue };
             let result = format
                 .map_type(&mapped, ty)
@@ -1812,6 +1834,42 @@ fn branded_macro_supports_qualified_invocation() {
     );
 }
 
+/// The `branded!` expansion must not resolve standard library items through
+/// names the invoking module shadows.
+#[test]
+fn branded_macro_is_hygienic_against_shadowed_std_items() {
+    mod shadowed {
+        #![allow(dead_code)]
+
+        pub struct Cow;
+        pub struct None;
+        pub struct Option;
+        pub struct Some;
+        pub struct String;
+        pub struct TypeId;
+
+        specta_typescript::branded!(pub struct ShadowedId(u32) as "shadowedId");
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct UsesShadowedId {
+        value: shadowed::ShadowedId,
+    }
+
+    let output = Typescript::default()
+        .export(
+            &Types::default().register::<UsesShadowedId>(),
+            specta_serde::Format,
+        )
+        .unwrap();
+
+    assert!(
+        output.contains("value: number & { readonly __brand: \"shadowedId\" }"),
+        "the expansion should ignore the shadowed names:\n{output}"
+    );
+}
+
 #[test]
 fn files_layout_refuses_to_delete_an_existing_regular_file() {
     let dir = TempDir::new().unwrap();
@@ -1882,9 +1940,378 @@ fn map_type_is_not_reapplied_inside_its_own_result() {
         !output.contains("value: boolean"),
         "the already-mapped subtree was formatted a second time:\n{output}"
     );
+    // The root reference and the named definition body. Roots are formatted
+    // too, so an anonymous root is never rendered unformatted.
     assert_eq!(
         calls.load(Ordering::Relaxed),
-        1,
-        "each named definition should be formatted exactly once:\n{output}"
+        2,
+        "the root and each named definition should be formatted exactly once:\n{output}"
+    );
+}
+
+/// Rewrites every `u64` to `string` and clones every other node, the way a
+/// leaf-only formatter does.
+struct U64AsString;
+
+impl Format for U64AsString {
+    fn map_types<'a>(&'a self, types: &'a Types) -> Result<Cow<'a, Types>, specta::FormatError> {
+        Ok(Cow::Borrowed(types))
+    }
+
+    fn map_type<'a>(
+        &'a self,
+        _: &'a Types,
+        dt: &'a DataType,
+    ) -> Result<Cow<'a, DataType>, specta::FormatError> {
+        Ok(Cow::Owned(match dt {
+            DataType::Primitive(Primitive::u64) => Primitive::str.into(),
+            dt => dt.clone(),
+        }))
+    }
+}
+
+specta_typescript::branded!(struct BrandedCount(u64) as "count");
+
+/// A `Branded` payload is opaque to the shared traversal, so the TypeScript
+/// exporter formats it itself; a `u64` inside one used to reach the renderer
+/// unformatted and fail as a forbidden bigint.
+/// https://github.com/specta-rs/specta/pull/645#discussion_r4711252551
+#[test]
+fn branded_payloads_are_formatted() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct HasBrandedCount {
+        count: BrandedCount,
+    }
+
+    let output = Typescript::default()
+        .export(&Types::default().register::<HasBrandedCount>(), U64AsString)
+        .expect("the formatter rewrites the branded u64");
+    assert!(
+        output.contains("string & { readonly __brand: \"count\" }"),
+        "{output}"
+    );
+}
+
+/// The fragment walk follows the shared rule: an owned result equal to its
+/// input is unchanged, so its children are still formatted.
+/// https://github.com/specta-rs/specta/pull/645#discussion_r4711252551
+#[test]
+fn fragments_descend_into_owned_unchanged_nodes() {
+    let mut types = Types::default();
+    let dt = <(u64, Vec<u64>)>::definition(&mut types);
+    let output = Exporter::from(Typescript::default())
+        .framework_runtime(move |exporter| exporter.inline(&dt).map(Cow::Owned))
+        .export(&types, U64AsString)
+        .expect("the fragment's u64 leaves are formatted");
+    assert!(output.contains("[string, string[]]"), "{output}");
+}
+
+/// A formatter may replace a `Branded` built by hand with one whose payload it
+/// already formatted. That is a changed owned result, so `Types::format` does
+/// not descend into it and the payload is not formatted a second time.
+/// https://github.com/specta-rs/specta/pull/645
+#[test]
+fn formatter_made_branded_payloads_are_not_formatted_again() {
+    use specta_typescript::Branded;
+
+    /// Replaces a branded `i8` with a branded `i16`, and rewrites `i16` to
+    /// `String`, so formatting the new payload again would change it.
+    struct Rebrand;
+
+    impl Format for Rebrand {
+        fn map_types<'a>(
+            &'a self,
+            types: &'a Types,
+        ) -> Result<Cow<'a, Types>, specta::FormatError> {
+            Ok(Cow::Borrowed(types))
+        }
+
+        fn map_type<'a>(
+            &'a self,
+            _: &'a Types,
+            dt: &'a DataType,
+        ) -> Result<Cow<'a, DataType>, specta::FormatError> {
+            Ok(match dt {
+                DataType::Primitive(Primitive::i16) => Cow::Owned(Primitive::str.into()),
+                DataType::Reference(Reference::Opaque(reference)) => {
+                    match reference.downcast_ref::<Branded>() {
+                        Some(branded) if *branded.ty() == DataType::Primitive(Primitive::i8) => {
+                            Cow::Owned(
+                                Reference::opaque(Branded::new(
+                                    branded.brand().clone(),
+                                    Primitive::i16.into(),
+                                ))
+                                .into(),
+                            )
+                        }
+                        _ => Cow::Borrowed(dt),
+                    }
+                }
+                dt => Cow::Borrowed(dt),
+            })
+        }
+    }
+
+    let mut types = Types::default();
+    let mut ndt = NamedDataType::new("HasRebranded");
+    ndt.ty = Some(
+        specta::datatype::Struct::named()
+            .field(
+                "value",
+                specta::datatype::Field::new(
+                    Reference::opaque(Branded::new("small", Primitive::i8.into())).into(),
+                ),
+            )
+            .build(),
+    );
+    types.declare(ndt);
+
+    let output = Typescript::default()
+        .export(&types, Rebrand)
+        .expect("the rebranded payload renders");
+    assert!(
+        output.contains("value: number & { readonly __brand: \"small\" }"),
+        "{output}"
+    );
+}
+
+specta_typescript::branded!(struct BrandedSmall(i8) as "small");
+
+/// A formatter may replace a `branded!` type's inline reference with one whose
+/// payload it already formatted. That is a changed owned result, so the payload
+/// is not formatted a second time.
+/// https://github.com/specta-rs/specta/pull/645
+#[test]
+fn formatter_rewritten_branded_payloads_are_not_formatted_again() {
+    use specta::datatype::NamedReferenceType;
+
+    /// Replaces a branded `i8` payload with `i16`, and rewrites `i16` to
+    /// `String`, so formatting the new payload again would change it.
+    struct Rebrand;
+
+    impl Format for Rebrand {
+        fn map_types<'a>(
+            &'a self,
+            types: &'a Types,
+        ) -> Result<Cow<'a, Types>, specta::FormatError> {
+            Ok(Cow::Borrowed(types))
+        }
+
+        fn map_type<'a>(
+            &'a self,
+            _: &'a Types,
+            dt: &'a DataType,
+        ) -> Result<Cow<'a, DataType>, specta::FormatError> {
+            Ok(match dt {
+                DataType::Primitive(Primitive::i16) => Cow::Owned(Primitive::str.into()),
+                DataType::Reference(Reference::Named(reference))
+                    if matches!(
+                        &reference.inner,
+                        NamedReferenceType::Inline { dt, .. }
+                            if **dt == DataType::Primitive(Primitive::i8)
+                    ) =>
+                {
+                    let mut reference = reference.clone();
+                    if let NamedReferenceType::Inline { dt, .. } = &mut reference.inner {
+                        **dt = Primitive::i16.into();
+                    }
+                    Cow::Owned(Reference::Named(reference).into())
+                }
+                dt => Cow::Borrowed(dt),
+            })
+        }
+    }
+
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct HasSmall {
+        value: BrandedSmall,
+    }
+
+    let output = Typescript::default()
+        .export(&Types::default().register::<HasSmall>(), Rebrand)
+        .expect("the rebranded payload renders");
+    assert!(
+        output.contains("value: number & { readonly __brand: \"small\" }"),
+        "{output}"
+    );
+}
+
+#[derive(Type, serde::Serialize, serde::Deserialize)]
+#[specta(collect = false)]
+struct Directional {
+    #[serde(rename(serialize = "outName", deserialize = "inName"))]
+    name: String,
+}
+
+specta_typescript::branded!(#[derive(serde::Serialize, serde::Deserialize)] struct BrandedDirectional(Directional) as "dir");
+
+#[derive(Type, serde::Serialize, serde::Deserialize)]
+#[specta(collect = false)]
+struct SplitHolder {
+    branded: BrandedDirectional,
+    plain: Directional,
+}
+
+/// The rendered declaration `name` in `output`.
+fn declaration<'a>(output: &'a str, name: &str) -> &'a str {
+    let start = output
+        .find(&format!("export type {name} = "))
+        .unwrap_or_else(|| panic!("{name} is exported: {output}"));
+    let rest = &output[start..];
+    &rest[..rest.find("\n};").map_or(rest.len(), |end| end + 3)]
+}
+
+/// Each half of a split holder references the matching half of a split type
+/// behind a branded type, as it does for a plain field. Both halves used to
+/// reference `Directional_Serialize`, so a client following the deserialize
+/// type sent `outName` and Serde rejected it.
+/// https://github.com/specta-rs/specta/pull/645#issuecomment-7475448795
+#[test]
+fn branded_payloads_follow_the_phase_split() {
+    let output = Typescript::default()
+        .export(
+            &Types::default().register::<SplitHolder>(),
+            specta_serde::PhasesFormat,
+        )
+        .unwrap();
+
+    assert_eq!(
+        declaration(&output, "SplitHolder_Serialize"),
+        "export type SplitHolder_Serialize = {\n\tbranded: Directional_Serialize & { readonly __brand: \"dir\" },\n\tplain: Directional_Serialize,\n};"
+    );
+    assert_eq!(
+        declaration(&output, "SplitHolder_Deserialize"),
+        "export type SplitHolder_Deserialize = {\n\tbranded: Directional_Deserialize & { readonly __brand: \"dir\" },\n\tplain: Directional_Deserialize,\n};"
+    );
+}
+
+/// A holder that reaches a split type only through a branded type still splits.
+/// https://github.com/specta-rs/specta/pull/645#issuecomment-7475448795
+#[test]
+fn a_split_type_behind_a_branded_splits_its_holder() {
+    #[derive(Type, serde::Serialize, serde::Deserialize)]
+    #[specta(collect = false)]
+    struct BrandedOnly {
+        branded: BrandedDirectional,
+    }
+
+    let output = Typescript::default()
+        .export(
+            &Types::default().register::<BrandedOnly>(),
+            specta_serde::PhasesFormat,
+        )
+        .unwrap();
+
+    assert!(
+        declaration(&output, "BrandedOnly_Serialize")
+            .contains("branded: Directional_Serialize & { readonly __brand: \"dir\" }"),
+        "{output}"
+    );
+    assert!(
+        declaration(&output, "BrandedOnly_Deserialize")
+            .contains("branded: Directional_Deserialize & { readonly __brand: \"dir\" }"),
+        "{output}"
+    );
+}
+
+/// The `branded_type_impl` callback receives a `Branded` with the brand and
+/// the formatted payload of a `branded!` type.
+#[test]
+fn branded_type_callback_receives_brand_and_payload() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct HasBrandedCount {
+        count: BrandedCount,
+    }
+
+    let output = Typescript::default()
+        .branded_type_impl(|exporter, branded| {
+            Ok(Cow::Owned(format!(
+                "Brand<{}, {}>",
+                branded.brand(),
+                exporter.inline(branded.ty())?
+            )))
+        })
+        .export(&Types::default().register::<HasBrandedCount>(), U64AsString)
+        .unwrap();
+    assert!(output.contains("count: Brand<count, string>"), "{output}");
+}
+
+specta_typescript::branded!(struct BrandedId<T>(T) as "id");
+
+/// Each use of a generic branded type expands its own payload.
+#[test]
+fn generic_branded_types_render_per_instantiation() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Ids {
+        number: BrandedId<u32>,
+        text: BrandedId<String>,
+    }
+
+    let output = Typescript::default()
+        .export(&Types::default().register::<Ids>(), specta_serde::Format)
+        .unwrap();
+    assert!(
+        output.contains("number: number & { readonly __brand: \"id\" }"),
+        "{output}"
+    );
+    assert!(
+        output.contains("text: string & { readonly __brand: \"id\" }"),
+        "{output}"
+    );
+    assert!(!output.contains("export type BrandedId"), "{output}");
+}
+
+/// Other exporters ignore the brand and render a branded type as its payload.
+/// They used to reject it as an unsupported opaque reference.
+/// https://github.com/specta-rs/specta/pull/645#issuecomment-7475448795
+#[test]
+fn branded_types_render_as_their_payload_in_other_exporters() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct HasBrandedSmall {
+        value: BrandedSmall,
+    }
+
+    let types = Types::default().register::<HasBrandedSmall>();
+    let go = specta_go::Go::default()
+        .export(&types, specta_serde::Format)
+        .expect("Go renders the payload");
+    assert!(go.contains("Value int8"), "{go}");
+
+    let zod = specta_zod::Zod::default()
+        .export(&types, specta_serde::Format)
+        .expect("Zod renders the payload");
+    assert!(zod.contains("value: z.int().min(-128).max(127)"), "{zod}");
+
+    let swift = specta_swift::Swift::default()
+        .export(&types, specta_serde::Format)
+        .expect("Swift renders the payload");
+    assert!(swift.contains("value: Int8"), "{swift}");
+
+    let kotlin = specta_kotlin::Kotlin::default()
+        .export(&types, specta_serde::Format)
+        .expect("Kotlin renders the payload");
+    assert!(kotlin.contains("value: kotlin.Byte"), "{kotlin}");
+}
+
+/// JSDoc renders a `branded!` type like TypeScript does.
+#[test]
+fn jsdoc_renders_branded_types() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct Ids {
+        number: BrandedId<u32>,
+    }
+
+    let output = specta_typescript::JSDoc::default()
+        .export(&Types::default().register::<Ids>(), specta_serde::Format)
+        .unwrap();
+    assert!(
+        output.contains("@property {number & { readonly __brand: \"id\" }} number"),
+        "{output}"
     );
 }

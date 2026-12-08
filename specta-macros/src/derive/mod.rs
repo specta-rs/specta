@@ -81,6 +81,20 @@ impl Names {
     }
 }
 
+/// The attributes to lower, with the ones `#[specta(..)]` owns removed.
+fn retained_attrs<'a>(
+    raw_attrs: &'a [syn::Attribute],
+    skip_attrs: &'a [String],
+) -> impl Iterator<Item = &'a syn::Attribute> {
+    raw_attrs.iter().filter(move |attr| {
+        !attr
+            .path()
+            .segments
+            .last()
+            .is_some_and(|segment| skip_attrs.iter().any(|skip| segment.ident == skip.as_str()))
+    })
+}
+
 /// Lower the Serde attributes of a container, variant or field into the inert `serde:*` runtime
 /// attributes.
 ///
@@ -102,13 +116,7 @@ pub(crate) fn build_runtime_attributes(
     skip_attrs: &[String],
     generics: Option<GenericsContext<'_>>,
 ) -> syn::Result<Option<TokenStream>> {
-    let raw_attrs = raw_attrs.iter().filter(|attr| {
-        !attr
-            .path()
-            .segments
-            .last()
-            .is_some_and(|segment| skip_attrs.iter().any(|skip| segment.ident == skip.as_str()))
-    });
+    let raw_attrs = retained_attrs(raw_attrs, skip_attrs);
     serde::lower_runtime_attributes(&names.ty, scope, target, raw_attrs, generics)
 }
 
@@ -158,10 +166,10 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     let allow_deprecated = allows_deprecated(&parsed).then(|| quote!(#[allow(deprecated)]));
     let (attrs, container_attrs) = {
         let mut attrs = parse_attrs(attrs)?;
-        let container_attrs =
-            ContainerAttr::from_attrs(&mut attrs, matches!(data, Data::Struct(_)))?;
+        let container_attrs = ContainerAttr::from_attrs(&mut attrs)?;
         (attrs, container_attrs)
     };
+
     let (crate_ref, names, ident, name) = {
         let crate_ref = container_attrs
             .crate_name
@@ -269,65 +277,82 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             ));
 
             let mut enum_attrs_apply = None;
-            let container_attrs_apply =
-                if container_attrs.r#type.is_some() || matches!(data, Data::Union(_)) {
-                    // `#[specta(type = ...)]` can replace the datatype with any shape, so
-                    // keep matching both container shapes.
-                    let struct_attrs = build_runtime_attributes(
-                        &names,
-                        Scope::Container,
-                        AttributeTarget::Statements(quote!(s.attributes)),
-                        raw_attrs,
-                        &container_attrs.skip_attrs,
-                        generics_ctx,
-                    )?;
-                    let enum_attrs = build_runtime_attributes(
-                        &names,
-                        Scope::Container,
-                        AttributeTarget::Statements(quote!(en.attributes)),
-                        raw_attrs,
-                        &container_attrs.skip_attrs,
-                        generics_ctx,
-                    )?;
-                    (struct_attrs.is_some() || enum_attrs.is_some()).then(|| {
-                        quote! {
-                            match &mut e {
-                                #dt::DataType::Struct(s) => { #struct_attrs }
-                                #dt::DataType::Enum(en) => { #enum_attrs }
-                                _ => unreachable!("specta derive generated non-container datatype"),
-                            }
+            let container_attrs_apply = if container_attrs.r#type.is_some() {
+                // `#[specta(type = ...)]` replaces the container shape, so the
+                // shape-level attributes have nothing to attach to. The
+                // declaration keeps its name and rename; tagging, conversion and
+                // field rules described the replaced shape.
+                None
+            } else if matches!(data, Data::Union(_)) {
+                let struct_attrs = build_runtime_attributes(
+                    &names,
+                    Scope::Container,
+                    AttributeTarget::Statements(quote!(s.attributes)),
+                    raw_attrs,
+                    &container_attrs.skip_attrs,
+                    generics_ctx,
+                )?;
+                let enum_attrs = build_runtime_attributes(
+                    &names,
+                    Scope::Container,
+                    AttributeTarget::Statements(quote!(en.attributes)),
+                    raw_attrs,
+                    &container_attrs.skip_attrs,
+                    generics_ctx,
+                )?;
+                (struct_attrs.is_some() || enum_attrs.is_some()).then(|| {
+                    quote! {
+                        match &mut e {
+                            #dt::DataType::Struct(s) => { #struct_attrs }
+                            #dt::DataType::Enum(en) => { #enum_attrs }
+                            _ => {}
                         }
-                    })
-                } else if matches!(data, Data::Struct(_)) {
-                    build_runtime_attributes(
-                        &names,
-                        Scope::Container,
-                        AttributeTarget::Statements(quote!(s.attributes)),
-                        raw_attrs,
-                        &container_attrs.skip_attrs,
-                        generics_ctx,
-                    )?
-                    .map(|attrs| {
-                        quote! {
-                            if let #dt::DataType::Struct(s) = &mut e {
-                                #attrs
-                            }
+                    }
+                })
+            } else if matches!(data, Data::Struct(_)) {
+                build_runtime_attributes(
+                    &names,
+                    Scope::Container,
+                    AttributeTarget::Statements(quote!(s.attributes)),
+                    raw_attrs,
+                    &container_attrs.skip_attrs,
+                    generics_ctx,
+                )?
+                .map(|attrs| {
+                    quote! {
+                        if let #dt::DataType::Struct(s) = &mut e {
+                            #attrs
                         }
-                    })
-                } else {
-                    enum_attrs_apply = build_runtime_attributes(
-                        &names,
-                        Scope::Container,
-                        AttributeTarget::Statements(quote!(e.attributes)),
-                        raw_attrs,
-                        &container_attrs.skip_attrs,
-                        generics_ctx,
-                    )?;
-                    None
-                };
+                    }
+                })
+            } else {
+                enum_attrs_apply = build_runtime_attributes(
+                    &names,
+                    Scope::Container,
+                    AttributeTarget::Statements(quote!(e.attributes)),
+                    raw_attrs,
+                    &container_attrs.skip_attrs,
+                    generics_ctx,
+                )?;
+                None
+            };
 
             Ok((container_attrs_apply, enum_attrs_apply))
         };
+
+    // `#[specta(type = ..)]` replaces the struct/enum node the container
+    // attributes are normally written to, so they are written to the declaration
+    // instead, with the same lowering. Which of them still apply to the replaced
+    // shape is the format's decision, not the derive's.
+    let declaration_attributes = if container_attrs.r#type.is_some() {
+        serde::lower_declaration_attributes(
+            &names.ty,
+            AttributeTarget::Statements(quote!(attributes)),
+            retained_attrs(raw_attrs, &container_attrs.skip_attrs),
+        )?
+    } else {
+        None
+    };
 
     // Whether the container attributes resolve a user type at all. The
     // placeholder fast path cannot be used then, because it resolves every user
@@ -553,6 +578,22 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         let build_ty_passthrough_args =
             generic_type_and_const_args(generics, |ty| ty.ident.to_token_stream());
 
+        // The declaration attributes are written by a `fn` item, which the
+        // registration call takes as a `fn` pointer like the builds. Its values
+        // never name a parameter, so it is compiled once per container.
+        let (attributes_fn, attributes_arg, attributes_stmt) = match &declaration_attributes {
+            None => (None, quote!(::core::option::Option::None), None),
+            Some(body) => (
+                Some(quote! {
+                    fn __attributes(_: &mut #types, attributes: &mut #dt::Attributes) {
+                        #body
+                    }
+                }),
+                quote!(::core::option::Option::Some(__attributes)),
+                Some(quote!(__attributes(types, &mut ndt.attributes);)),
+            ),
+        };
+
         // `generics_for_ndt` is the declaration's generic list;
         // `instantiation_params` is the per-parameter table
         // `Types::define_instantiation_params` resolves. A parameter the
@@ -752,7 +793,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         };
 
         let build_fns = invisible({
-            if needs_declaration {
+            let builds = if needs_declaration {
                 let declaration_fn = declaration_dt_expr.map(|declaration_dt_expr| {
                 let declaration_where = if declaration_uses_params || has_const_param {
                     build_ty_where_bound.as_ref()
@@ -780,6 +821,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                         #concrete_dt_expr
                     }
                 }
+            };
+
+            quote! {
+                #builds
+                #attributes_fn
             }
         });
 
@@ -833,6 +879,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                         module_path!(),
                         #docs,
                         #deprecated_arg,
+                        #attributes_arg,
                         #build_ty_arg,
                     )
                 }
@@ -877,6 +924,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                             #generics
                             #docs
                             #deprecated_stmt
+                            #attributes_stmt
 
                             #ndt_ty
                         },
@@ -909,6 +957,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                                 __declaration_generics,
                                 #docs_arg,
                                 #deprecated_arg,
+                                #attributes_arg,
                                 #params,
                                 #identities,
                                 #has_const_param,
@@ -965,6 +1014,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                                 #generics,
                                 #docs_arg,
                                 #deprecated_borrowed_arg,
+                                #attributes_arg,
                                 #params,
                                 #identities,
                                 #has_const_param,

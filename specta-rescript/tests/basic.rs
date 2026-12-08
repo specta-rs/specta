@@ -531,12 +531,16 @@ fn test_named_variant_with_only_skipped_fields_is_unit() {
 #[test]
 fn test_duplicate_rescript_type_names_are_rejected() {
     let mut types = Types::default();
-    NamedDataType::new("Duplicate", &mut types, |_, ty| {
+    {
+        let mut ty = NamedDataType::new("Duplicate");
         ty.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("Duplicate", &mut types, |_, ty| {
+        types.declare(ty)
+    };
+    {
+        let mut ty = NamedDataType::new("Duplicate");
         ty.ty = Some(Primitive::i32.into());
-    });
+        types.declare(ty)
+    };
 
     assert!(matches!(
         ReScript::default().export(&types),
@@ -547,8 +551,9 @@ fn test_duplicate_rescript_type_names_are_rejected() {
 #[test]
 fn test_hidden_named_references_are_rejected() {
     let mut types = Types::default();
-    let hidden = NamedDataType::new("Hidden", &mut types, |_, _| {});
-    NamedDataType::new("UsesHidden", &mut types, |_, datatype| {
+    let hidden = types.declare(NamedDataType::new("Hidden"));
+    {
+        let mut datatype = NamedDataType::new("UsesHidden");
         datatype.ty = Some(
             Struct::named()
                 .field(
@@ -557,7 +562,8 @@ fn test_hidden_named_references_are_rejected() {
                 )
                 .build(),
         );
-    });
+        types.declare(datatype)
+    };
 
     assert!(matches!(
         ReScript::default().without_serde().export(&types),

@@ -3,13 +3,12 @@ use std::{
     borrow::Cow,
     mem,
     panic::{self, AssertUnwindSafe, Location},
-    sync::Arc,
 };
 
 use crate::{
     Types,
     datatype::{
-        DataType, Generic, NamedReference, NamedReferenceType, RecursiveInlineFrame,
+        Attributes, DataType, Generic, NamedReference, NamedReferenceType, RecursiveInlineFrame,
         RecursiveInlineType, Reference, generic::GenericDefinition, reference::NamedId,
     },
     types::Slot,
@@ -35,13 +34,13 @@ pub fn inline<R>(types: &mut Types, func: impl FnOnce(&mut Types) -> R) -> R {
 ///
 /// # Invariants
 ///
-/// The `id` is the stable identity used by [`Types`] and [`NamedReference`]. The
-/// human-readable `name` alone is not guaranteed to be globally unique.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A declaration's identity is the [`NamedReference`] returned when it is
+/// registered and the key it is stored under in [`Types`]; it is not part of
+/// this value. The human-readable `name` alone is not guaranteed to be
+/// globally unique.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct NamedDataType {
-    /// Stable identity for resolving references to this datatype.
-    pub(crate) id: NamedId,
     /// Exported type name.
     pub name: Cow<'static, str>,
     /// Documentation comments attached to the source type.
@@ -54,6 +53,12 @@ pub struct NamedDataType {
     pub location: Location<'static>,
     /// Generic parameters declared by this named datatype.
     pub generics: Cow<'static, [GenericDefinition]>,
+    /// Metadata attached to the declaration itself rather than to its shape.
+    ///
+    /// Container attributes normally live on the [`Struct`](crate::datatype::Struct)
+    /// or [`Enum`](crate::datatype::Enum) node. They are recorded here only when an
+    /// override such as `#[specta(type = ...)]` replaced that node.
+    pub attributes: Attributes,
     /// The generalised datatype of this specific named data type.
     /// This is what will be used for creating `export Type = ...;` statements.
     ///
@@ -62,17 +67,42 @@ pub struct NamedDataType {
 }
 
 impl NamedDataType {
-    /// Constructs a new named datatype and register it into the [`Types`] collection.
+    /// Constructs a named datatype with no body.
+    ///
+    /// The value is only the declaration's contents. Register it with
+    /// [`Types::declare`], which returns the [`NamedReference`] other datatypes
+    /// use to refer to it.
+    ///
+    /// The module path and source location are taken from the caller.
+    ///
+    /// ```rust
+    /// use specta::{
+    ///     Types,
+    ///     datatype::{Field, NamedDataType, Primitive, Struct},
+    /// };
+    ///
+    /// let mut types = Types::default();
+    ///
+    /// let mut user = NamedDataType::new("User");
+    /// user.ty = Some(
+    ///     Struct::named()
+    ///         .field("id", Field::new(Primitive::u32.into()))
+    ///         .build(),
+    /// );
+    /// let user = types.declare(user);
+    ///
+    /// // A recursive type is declared first, then refers to itself.
+    /// let node = types.declare(NamedDataType::new("Node"));
+    /// let next = Field::new(node.reference(vec![]).into());
+    /// types.get_mut(&node).expect("declared").ty =
+    ///     Some(Struct::named().field("next", next).build());
+    ///
+    /// assert_eq!(types.get(&user).map(|ndt| ndt.name.as_ref()), Some("User"));
+    /// ```
     #[track_caller]
-    pub fn new(
-        name: impl Into<Cow<'static, str>>,
-        types: &mut Types,
-        build: impl FnOnce(&mut Types, &mut NamedDataType),
-    ) -> Self {
+    pub fn new(name: impl Into<Cow<'static, str>>) -> Self {
         let location = Location::caller();
-        let id = NamedId::Dynamic(Arc::new(()));
-        let mut ndt = Self {
-            id: id.clone(),
+        Self {
             name: name.into(),
             docs: Cow::Borrowed(""),
             deprecated: None,
@@ -81,22 +111,9 @@ impl NamedDataType {
                 .unwrap_or(Cow::Borrowed("virtual")),
             location: location.to_owned(),
             generics: Cow::Borrowed(&[]),
+            attributes: Attributes::default(),
             ty: None,
-        };
-        build(types, &mut ndt);
-        // The closure receives the whole value, so it can replace it with a
-        // clone of another named type. Restore the identity the closure may
-        // have used for self-references before inserting.
-        ndt.id = id.clone();
-        types.types.insert(
-            id,
-            Slot::Done {
-                version: 0,
-                ndt: Box::new(ndt.clone()),
-            },
-        );
-        types.len += 1;
-        ndt
+        }
     }
 
     /// Initializes a named type for `identity`.
@@ -239,10 +256,10 @@ impl NamedDataType {
 
         if build {
             let mut ndt = NamedDataType {
-                id: id.clone(),
                 location,
                 // `build_ndt` will just override all of this.
                 generics: Cow::Borrowed(&[]),
+                attributes: Default::default(),
                 ty: None,
                 name: Cow::Borrowed(""),
                 docs: Cow::Borrowed(""),
@@ -281,11 +298,6 @@ impl NamedDataType {
                 }
                 panic::resume_unwind(payload);
             };
-            // `build_ndt` receives the whole value and may have replaced it
-            // with a clone of another type. The key is already registered as
-            // this declaration's identity, so the stored value must match it.
-            ndt.id = id.clone();
-
             // Patch legacy Tauri channels, but preserve explicit opaque definitions.
             let is_tauri_type = ndt.name == "TAURI_CHANNEL"
                 && ndt.module_path.starts_with("tauri::")
@@ -401,15 +413,6 @@ impl NamedDataType {
                 },
             })
         }
-    }
-
-    /// Constructs a [`Reference`] to this named datatype.
-    /// The reference returned by this will error in the language exporter if `Self.ty` is `None` as the type can't generate a named export.
-    pub fn reference(&self, generics: Vec<(Generic, DataType)>) -> Reference {
-        Reference::Named(NamedReference {
-            id: self.id.clone(),
-            inner: NamedReferenceType::Reference { generics },
-        })
     }
 }
 
@@ -538,9 +541,9 @@ mod tests {
             inline,
         );
 
-        assert_eq!(types.len(), 1);
+        assert_eq!(types.named_len(), 1);
         let ndt = types
-            .into_sorted_iter()
+            .iter_sorted()
             .next()
             .expect("the definition is registered");
         assert_eq!(ndt.name, "Dup");
@@ -608,9 +611,9 @@ mod tests {
             inline,
         );
 
-        // `Types::len` checks its count against the map, so a double count
+        // `Types::named_len` checks its count against the map, so a double count
         // shows up here rather than as a wrong length in an exporter.
-        assert_eq!(types.len(), 1);
+        assert_eq!(types.named_len(), 1);
     }
 
     #[test]
@@ -641,6 +644,7 @@ mod tests {
             "test",
             "",
             None,
+            None,
             u32_data_type,
         );
 
@@ -652,6 +656,7 @@ mod tests {
             "V2",
             "test",
             "",
+            None,
             None,
             u32_data_type,
         );
@@ -676,9 +681,9 @@ mod tests {
 
         // The version 2 definition imported during the failed build is a better
         // fallback than the version 1 definition the build replaced.
-        let declaration = types.into_sorted_iter().next().expect("restored");
+        let declaration = types.iter_sorted().next().expect("restored");
         assert_eq!(declaration.name, "V2");
-        assert_eq!(types.len(), 1);
+        assert_eq!(types.named_len(), 1);
     }
 
     #[test]

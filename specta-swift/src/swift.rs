@@ -219,7 +219,11 @@ impl Swift {
     /// Export types to a Swift string.
     pub fn export(&self, types: &Types, format: impl Format) -> Result<String, Error> {
         let exporter = self.clone();
-        let formatted_types = format_types(types, &format)?.into_owned();
+        // The graph is formatted once here; rendering must not apply the
+        // formatter a second time.
+        let formatted_types = types
+            .format(&format)
+            .map_err(|err| Error::format("type graph formatter failed", err))?;
         let raw_types = &formatted_types;
         let recursion = Recursion::new(raw_types);
         validate_type_names(&exporter, raw_types, &recursion)?;
@@ -254,7 +258,7 @@ impl Swift {
 
         // An `unknown` variant case carries an arbitrary JSON payload, so the
         // `JSONValue` type it refers to has to be injected once up front.
-        if needs_json_value(&exporter, Some(&format), raw_types) {
+        if needs_json_value(&exporter, raw_types) {
             result.push_str(&generate_json_value_helper(&exporter));
         }
 
@@ -265,8 +269,8 @@ impl Swift {
         }
 
         // Export types
-        for ndt in raw_types.into_sorted_iter() {
-            let exported = export_type(&exporter, Some(&format), raw_types, ndt, &recursion)?;
+        for ndt in raw_types.iter_sorted() {
+            let exported = export_type(&exporter, raw_types, ndt, &recursion)?;
             if !exported.is_empty() {
                 result.push_str(&exported);
                 result.push_str("\n\n");
@@ -307,7 +311,7 @@ fn validate_type_names(
         );
     }
 
-    for ndt in types.into_sorted_iter() {
+    for ndt in types.iter_sorted() {
         if !matches!(
             ndt.ty,
             Some(DataType::Struct(_) | DataType::Enum(_) | DataType::Tuple(_))
@@ -376,7 +380,7 @@ fn is_valid_swift_identifier(name: &str) -> bool {
 /// duplicate property or enum case, so report the collision rather than emit
 /// source that cannot compile.
 fn validate_member_names(exporter: &Swift, types: &Types) -> Result<(), Error> {
-    for ndt in types.into_sorted_iter() {
+    for ndt in types.iter_sorted() {
         let Some(ty) = &ndt.ty else {
             continue;
         };
@@ -420,12 +424,6 @@ fn validate_member_names(exporter: &Swift, types: &Types) -> Result<(), Error> {
     }
 
     Ok(())
-}
-
-fn format_types<'a>(types: &'a Types, format: &'a dyn Format) -> Result<Cow<'a, Types>, Error> {
-    format
-        .map_types(types)
-        .map_err(|err| Error::format("type graph formatter failed", err))
 }
 
 impl NamingConvention {
@@ -623,7 +621,7 @@ fn escape_swift_keyword(name: &str) -> String {
 
 /// Check if the type collection contains any Duration types that need the helper
 fn needs_duration_helper(types: &Types) -> bool {
-    for ndt in types.into_sorted_iter() {
+    for ndt in types.iter_sorted() {
         if ndt.name == "Duration" {
             return true;
         }

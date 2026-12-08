@@ -1132,14 +1132,15 @@ fn semantic_absent_proto_key_does_not_leak_object_prototype_on_deserialize() {
         .expect("optional prototype-named field deserialization should require a transform");
     assert_eq!(
         deserialize,
-        "({...value,[\"__proto__\"]:Object.getOwnPropertyDescriptor(value,\"__proto__\")?.value==null?Object.getOwnPropertyDescriptor(value,\"__proto__\")?.value:new URL(Object.getOwnPropertyDescriptor(value,\"__proto__\")?.value),site:new URL(value.site)})"
+        "({...value,...(Object.prototype.hasOwnProperty.call(value,\"__proto__\")?{[\"__proto__\"]:Object.getOwnPropertyDescriptor(value,\"__proto__\")?.value==null?Object.getOwnPropertyDescriptor(value,\"__proto__\")?.value:new URL(Object.getOwnPropertyDescriptor(value,\"__proto__\")?.value)}:{}),site:new URL(value.site)})"
     );
 
-    // Key absent: must not throw, and the field stays undefined.
+    // Key absent: must not throw, and the field stays absent (reading it would
+    // find Object.prototype, which is exactly what the guard prevents).
     assert_runtime_js(
         &deserialize,
         "{ site: \"https://example.com/s\" }",
-        "out[\"__proto__\"] === undefined && out.site instanceof URL && Object.getPrototypeOf(out) === Object.prototype",
+        "!Object.prototype.hasOwnProperty.call(out,\"__proto__\") && out.site instanceof URL && Object.getPrototypeOf(out) === Object.prototype",
     );
     // Key present: still rewritten.
     assert_runtime_js(
@@ -1406,5 +1407,34 @@ fn optional_transformed_fields_stay_absent_when_omitted() {
         &deserialize,
         "{ site: \"https://example.com/\" }",
         "out.site instanceof URL",
+    );
+}
+
+specta_typescript::branded!(struct BrandedCounter(u64) as "counter");
+
+/// A branded type is an ordinary inline datatype, so semantic rules reach its
+/// payload: lossless bigints rewrite the `u64` inside the brand instead of the
+/// export failing on a forbidden bigint.
+/// https://github.com/specta-rs/specta/pull/645#issuecomment-7475448795
+#[test]
+fn semantic_rules_apply_inside_branded_payloads() {
+    #[derive(Type)]
+    #[specta(collect = false)]
+    struct HoldsBrandedCounter {
+        count: BrandedCounter,
+    }
+
+    let types = Types::default().register::<HoldsBrandedCounter>();
+    let semantic_types = Configuration::empty()
+        .enable_lossless_bigints()
+        .apply_types(&types)
+        .into_owned();
+    let rendered = Typescript::default()
+        .export(&semantic_types, specta_serde::Format)
+        .expect("the branded u64 is rewritten to a bigint");
+
+    assert!(
+        rendered.contains(r#"count: bigint & { readonly __brand: "counter" }"#),
+        "{rendered}"
     );
 }

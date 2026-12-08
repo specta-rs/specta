@@ -598,10 +598,12 @@ fn valibot_layout_duplicate_typenames() {
 #[test]
 fn valibot_module_prefixed_duplicate_checks_use_rendered_names() {
     fn add_type(types: &mut Types, name: &'static str, module_path: &'static str) {
-        NamedDataType::new(name, types, |_, ndt| {
+        {
+            let mut ndt = NamedDataType::new(name);
             ndt.module_path = module_path.into();
             ndt.ty = Some(Primitive::str.into());
-        });
+            types.declare(ndt)
+        };
     }
 
     let mut distinct = Types::default();
@@ -615,14 +617,18 @@ fn valibot_module_prefixed_duplicate_checks_use_rendered_names() {
     assert!(out.contains("export type foo_Bar = string"));
 
     let mut references = Types::default();
-    let root = NamedDataType::new("RootReference", &mut references, |_, ndt| {
+    let root = {
+        let mut ndt = NamedDataType::new("RootReference");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesRoot", &mut references, |_, ndt| {
+        references.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesRoot");
         ndt.module_path = "".into();
         ndt.ty = Some(DataType::Reference(root.reference(vec![])));
-    });
+        references.declare(ndt)
+    };
     let references = Valibot::default()
         .layout(Layout::ModulePrefixedName)
         .export(&references, specta_serde::Format)
@@ -675,10 +681,12 @@ fn valibot_layout_namespaces() {
 #[test]
 fn valibot_layout_namespaces_reexports_root_schema() {
     let mut types = Types::default();
-    NamedDataType::new("Root", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Root");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let rendered = Valibot::default()
         .layout(Layout::Namespaces)
@@ -719,14 +727,18 @@ fn valibot_layout_files_sanitises_the_valibot_prelude_binding() {
     let temp = temp_dir();
     let path = temp.path().join("valibot-prelude-binding");
     let mut types = Types::default();
-    let v_type = NamedDataType::new("PreludeCollision", &mut types, |_, ndt| {
+    let v_type = {
+        let mut ndt = NamedDataType::new("PreludeCollision");
         ndt.module_path = "v".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesV", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesV");
         ndt.module_path = "other".into();
         ndt.ty = Some(DataType::Reference(v_type.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
     Valibot::default()
         .layout(Layout::Files)
         .export_to(&path, &types, specta_serde::Format)
@@ -744,14 +756,18 @@ fn valibot_layout_files_qualifies_root_types_from_modules() {
     let temp = temp_dir();
     let path = temp.path().join("valibot-root-reference");
     let mut types = Types::default();
-    let root = NamedDataType::new("RootReference", &mut types, |_, ndt| {
+    let root = {
+        let mut ndt = NamedDataType::new("RootReference");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesRoot", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesRoot");
         ndt.module_path = "other".into();
         ndt.ty = Some(DataType::Reference(root.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
 
     Valibot::default()
         .layout(Layout::Files)
@@ -770,14 +786,18 @@ fn valibot_layout_files_rejects_import_alias_binding_collisions() {
     let temp = temp_dir();
     let path = temp.path().join("valibot-import-alias-collision");
     let mut types = Types::default();
-    let other = NamedDataType::new("Other", &mut types, |_, ndt| {
+    let other = {
+        let mut ndt = NamedDataType::new("Other");
         ndt.module_path = "target".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("target", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("target");
         ndt.module_path = "source".into();
         ndt.ty = Some(DataType::Reference(other.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
 
     let err = Valibot::default()
         .layout(Layout::Files)
@@ -790,25 +810,31 @@ fn valibot_layout_files_rejects_import_alias_binding_collisions() {
     );
 
     let mut types = Types::default();
-    let other = NamedDataType::new("Other", &mut types, |_, ndt| {
+    let other = {
+        let mut ndt = NamedDataType::new("Other");
         ndt.module_path = "target".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("Root", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("Root");
         ndt.module_path = "".into();
         ndt.ty = Some(DataType::Reference(other.reference(vec![])));
-    });
-    NamedDataType::new("target", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("target");
         ndt.module_path = "source".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let err = Valibot::default()
         .layout(Layout::Files)
         .framework_runtime(|exporter| {
             let target = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .filter(|ndt| ndt.name == "target");
             Ok(Cow::Owned(exporter.export(target, "")?))
         })
@@ -835,14 +861,18 @@ fn valibot_layout_files_rejects_import_alias_binding_collisions() {
         .unwrap();
 
     let mut helper_collision = Types::default();
-    let helper = NamedDataType::new("Helper", &mut helper_collision, |_, ndt| {
+    let helper = {
+        let mut ndt = NamedDataType::new("Helper");
         ndt.module_path = "$spectaObject".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesHelper", &mut helper_collision, |_, ndt| {
+        helper_collision.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesHelper");
         ndt.module_path = "".into();
         ndt.ty = Some(DataType::Reference(helper.reference(vec![])));
-    });
+        helper_collision.declare(ndt)
+    };
     let err = Valibot::default()
         .layout(Layout::Files)
         .export_to(
@@ -859,10 +889,12 @@ fn valibot_layout_files_rejects_import_alias_binding_collisions() {
 
     let mut separate_declaration_spaces = Types::default();
     for name in ["Foo", "FooSchema"] {
-        NamedDataType::new(name, &mut separate_declaration_spaces, |_, ndt| {
+        {
+            let mut ndt = NamedDataType::new(name);
             ndt.module_path = "source".into();
             ndt.ty = Some(Primitive::str.into());
-        });
+            separate_declaration_spaces.declare(ndt)
+        };
     }
     Valibot::default()
         .layout(Layout::Files)
@@ -881,17 +913,19 @@ fn valibot_layout_files_rejects_manual_type_name_collisions() {
 
     let mut manual_collision = Types::default();
     for module_path in ["first", "second"] {
-        NamedDataType::new("Foo", &mut manual_collision, |_, ndt| {
+        {
+            let mut ndt = NamedDataType::new("Foo");
             ndt.module_path = module_path.into();
             ndt.ty = Some(Primitive::str.into());
-        });
+            manual_collision.declare(ndt)
+        };
     }
     let err = Valibot::default()
         .layout(Layout::Files)
         .framework_runtime(|exporter| {
             let foo = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .filter(|ndt| ndt.name == "Foo");
             Ok(Cow::Owned(exporter.export(foo, "")?))
         })
@@ -909,17 +943,19 @@ fn valibot_layout_files_rejects_manual_type_name_collisions() {
 
     let mut root_collision = Types::default();
     for module_path in ["", "nested"] {
-        NamedDataType::new("Foo", &mut root_collision, |_, ndt| {
+        {
+            let mut ndt = NamedDataType::new("Foo");
             ndt.module_path = module_path.into();
             ndt.ty = Some(Primitive::str.into());
-        });
+            root_collision.declare(ndt)
+        };
     }
     let err = Valibot::default()
         .layout(Layout::Files)
         .framework_runtime(|exporter| {
             let nested_foo = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .filter(|ndt| ndt.name == "Foo" && !ndt.module_path.is_empty());
             Ok(Cow::Owned(exporter.export(nested_foo, "")?))
         })
@@ -936,16 +972,18 @@ fn valibot_layout_files_rejects_manual_type_name_collisions() {
     );
 
     let mut repeated_export = Types::default();
-    NamedDataType::new("Foo", &mut repeated_export, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Foo");
         ndt.module_path = "nested".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        repeated_export.declare(ndt)
+    };
     let err = Valibot::default()
         .layout(Layout::Files)
         .framework_runtime(|exporter| {
             let foo = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .find(|ndt| ndt.name == "Foo")
                 .unwrap();
             let first = exporter.export(std::iter::once(foo), "")?;
@@ -965,17 +1003,19 @@ fn valibot_layout_files_rejects_manual_type_name_collisions() {
     );
 
     let mut repeated_render = Types::default();
-    NamedDataType::new("Foo", &mut repeated_render, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Foo");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        repeated_render.declare(ndt)
+    };
     let err = Valibot::default()
         .layout(Layout::Files)
         .framework_runtime(|mut exporter| {
             let rendered = exporter.render_types()?;
             let foo = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .filter(|ndt| ndt.name == "Foo");
             let repeated = exporter.export(foo, "")?;
             Ok(Cow::Owned(format!("{rendered}{repeated}")))
@@ -994,16 +1034,18 @@ fn valibot_layout_files_rejects_manual_type_name_collisions() {
 
     let mut separate_declaration_spaces = Types::default();
     for (name, module_path) in [("Foo", "first"), ("FooSchema", "second")] {
-        NamedDataType::new(name, &mut separate_declaration_spaces, |_, ndt| {
+        {
+            let mut ndt = NamedDataType::new(name);
             ndt.module_path = module_path.into();
             ndt.ty = Some(Primitive::str.into());
-        });
+            separate_declaration_spaces.declare(ndt)
+        };
     }
     Valibot::default()
         .layout(Layout::Files)
         .framework_runtime(|exporter| {
             Ok(Cow::Owned(
-                exporter.export(exporter.types.into_unsorted_iter(), "")?,
+                exporter.export(exporter.types.iter_unsorted(), "")?,
             ))
         })
         .export_to(
@@ -1020,18 +1062,24 @@ fn valibot_layout_files_preserves_a_top_level_index_module() {
     let temp = temp_dir();
     let path = temp.path().join("valibot-index-module");
     let mut types = Types::default();
-    let index_type = NamedDataType::new("IndexType", &mut types, |_, ndt| {
+    let index_type = {
+        let mut ndt = NamedDataType::new("IndexType");
         ndt.module_path = "index".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesIndex", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesIndex");
         ndt.module_path = "other".into();
         ndt.ty = Some(DataType::Reference(index_type.reference(vec![])));
-    });
-    NamedDataType::new("ChildUsesIndex", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("ChildUsesIndex");
         ndt.module_path = "index::child".into();
         ndt.ty = Some(DataType::Reference(index_type.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
 
     Valibot::default()
         .layout(Layout::Files)
@@ -1054,14 +1102,18 @@ fn valibot_layout_files_imports_parent_module_files() {
     let temp = temp_dir();
     let path = temp.path().join("valibot-parent-reference");
     let mut types = Types::default();
-    let parent = NamedDataType::new("ParentReference", &mut types, |_, ndt| {
+    let parent = {
+        let mut ndt = NamedDataType::new("ParentReference");
         ndt.module_path = "parent".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("UsesParent", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("UsesParent");
         ndt.module_path = "parent::child".into();
         ndt.ty = Some(DataType::Reference(parent.reference(vec![])));
-    });
+        types.declare(ndt)
+    };
 
     Valibot::default()
         .layout(Layout::Files)
@@ -1091,10 +1143,12 @@ fn valibot_layout_files_empty_export_allows_a_missing_directory() {
 #[test]
 fn valibot_layout_namespaces_rejects_module_type_collisions() {
     let mut types = Types::default().register::<Testing>();
-    NamedDataType::new("test", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("test");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let err = Valibot::default()
         .layout(Layout::Namespaces)
@@ -1106,14 +1160,18 @@ fn valibot_layout_namespaces_rejects_module_type_collisions() {
 #[test]
 fn valibot_layout_namespaces_rejects_nested_schema_module_collisions() {
     let mut types = Types::default();
-    NamedDataType::new("Foo", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Foo");
         ndt.module_path = "outer".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("Nested", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("Nested");
         ndt.module_path = "outer::FooSchema".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        types.declare(ndt)
+    };
 
     let err = Valibot::default()
         .layout(Layout::Namespaces)
@@ -1327,7 +1385,7 @@ fn valibot_inline_recursive_generics_keep_schema_arguments() {
     let mut types = Types::default();
     let holder = ConcreteHolder::definition(&mut types);
     let ty = types
-        .into_unsorted_iter()
+        .iter_unsorted()
         .find(|ndt| ndt.name == "GenericNode")
         .and_then(|ndt| ndt.ty.as_ref())
         .expect("generic node definition should be registered");
@@ -1388,9 +1446,11 @@ fn valibot_reserved_type_name_errors() {
         "undefined",
     ] {
         let mut types = Types::default();
-        NamedDataType::new(name, &mut types, |_, ndt| {
+        {
+            let mut ndt = NamedDataType::new(name);
             ndt.ty = Some(DataType::Primitive(Primitive::i8));
-        });
+            types.declare(ndt)
+        };
         let err = Valibot::default()
             .export(&types, specta_serde::Format)
             .unwrap_err();
@@ -1401,11 +1461,13 @@ fn valibot_reserved_type_name_errors() {
     }
 
     let mut types = Types::default();
-    NamedDataType::new("GenericV", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("GenericV");
         let generic = specta::datatype::GenericDefinition::new("v".into(), None);
         ndt.generics = Cow::Owned(vec![generic.clone()]);
         ndt.ty = Some(DataType::Generic(generic.reference()));
-    });
+        types.declare(ndt)
+    };
     let err = Valibot::default()
         .export(&types, specta_serde::Format)
         .unwrap_err();
@@ -1447,12 +1509,16 @@ fn valibot_integers_use_integer_pipeline() {
 #[test]
 fn valibot_narrow_floats_use_representable_ranges() {
     let mut types = Types::default();
-    NamedDataType::new("Half", &mut types, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("Half");
         ndt.ty = Some(DataType::Primitive(Primitive::f16));
-    });
-    NamedDataType::new("Single", &mut types, |_, ndt| {
+        types.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("Single");
         ndt.ty = Some(DataType::Primitive(Primitive::f32));
-    });
+        types.declare(ndt)
+    };
 
     let out = Valibot::default()
         .export(&types, specta_serde::Format)
@@ -1776,7 +1842,7 @@ fn valibot_framework_export_formats_generic_named_datatypes() {
         .framework_runtime(|exporter| {
             let generic_defaults = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .filter(|ndt| ndt.name == "ValibotGenericDefaults");
             Ok(Cow::Owned(exporter.export(generic_defaults, "")?))
         })
@@ -1825,20 +1891,24 @@ fn valibot_framework_export_formats_generic_named_datatypes() {
     );
 
     let mut colliding = Types::default();
-    NamedDataType::new("foo_Bar", &mut colliding, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("foo_Bar");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("Bar", &mut colliding, |_, ndt| {
+        colliding.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("Bar");
         ndt.module_path = "foo".into();
         ndt.ty = Some(Primitive::str.into());
-    });
+        colliding.declare(ndt)
+    };
     let err = Valibot::default()
         .layout(Layout::ModulePrefixedName)
         .framework_runtime(|mut exporter| {
             let root = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .filter(|ndt| ndt.name == "foo_Bar");
             Ok(Cow::Owned(exporter.export(root, "")?))
         })
@@ -1847,20 +1917,24 @@ fn valibot_framework_export_formats_generic_named_datatypes() {
     assert!(err.to_string().contains("Detected multiple types"));
 
     let mut references = Types::default();
-    let manual = NamedDataType::new("Manual", &mut references, |_, ndt| {
+    let manual = {
+        let mut ndt = NamedDataType::new("Manual");
         ndt.module_path = "".into();
         ndt.ty = Some(Primitive::str.into());
-    });
-    NamedDataType::new("Automatic", &mut references, |_, ndt| {
+        references.declare(ndt)
+    };
+    {
+        let mut ndt = NamedDataType::new("Automatic");
         ndt.module_path = "".into();
         ndt.ty = Some(DataType::Reference(manual.reference(vec![])));
-    });
+        references.declare(ndt)
+    };
     let rendered = Valibot::default()
         .layout(Layout::Namespaces)
         .framework_runtime(|exporter| {
             let manual = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .filter(|ndt| ndt.name == "Manual");
             Ok(Cow::Owned(exporter.export(manual, "")?))
         })
@@ -1891,14 +1965,16 @@ fn valibot_framework_export_formats_generic_named_datatypes() {
     );
 
     let mut non_exportable = Types::default();
-    NamedDataType::new("NonExportable", &mut non_exportable, |_, ndt| {
+    {
+        let mut ndt = NamedDataType::new("NonExportable");
         ndt.module_path = "".into();
-    });
+        non_exportable.declare(ndt)
+    };
     let rendered = Valibot::default()
         .layout(Layout::Namespaces)
         .framework_runtime(|exporter| {
             Ok(Cow::Owned(
-                exporter.export(exporter.types.into_unsorted_iter(), "")?,
+                exporter.export(exporter.types.iter_unsorted(), "")?,
             ))
         })
         .export(&non_exportable, specta_serde::Format)
@@ -1923,7 +1999,7 @@ fn valibot_render_types_omits_types_exported_earlier_in_the_callback() {
             .framework_runtime(move |mut exporter| {
                 let manual_type = exporter
                     .types
-                    .into_unsorted_iter()
+                    .iter_unsorted()
                     .find(|ndt| ndt.name == "ValibotGenericDefaults")
                     .unwrap();
                 let manual = exporter.export(std::iter::once(manual_type), "")?;
@@ -1967,7 +2043,7 @@ fn valibot_render_types_omits_types_exported_earlier_in_the_callback() {
     let mut types = Types::default()
         .register::<FilesManualRoot>()
         .register::<FilesRemainingRoot>();
-    types.iter_mut(|ndt| {
+    types.for_each_named_mut(|ndt| {
         if matches!(ndt.name.as_ref(), "FilesManualRoot" | "FilesRemainingRoot") {
             ndt.module_path = "".into();
         }
@@ -1981,7 +2057,7 @@ fn valibot_render_types_omits_types_exported_earlier_in_the_callback() {
         .framework_runtime(|mut exporter| {
             let manual_type = exporter
                 .types
-                .into_unsorted_iter()
+                .iter_unsorted()
                 .find(|ndt| ndt.name == "FilesManualRoot")
                 .unwrap();
             let manual = exporter.export(std::iter::once(manual_type), "")?;
@@ -2105,7 +2181,7 @@ fn valibot_files_framework_runtime_deduplicates_body_imports() {
     }
 
     let mut types = Types::default().register::<FrameworkRoot>();
-    types.iter_mut(|ndt| {
+    types.for_each_named_mut(|ndt| {
         if ndt.name == "FrameworkRoot" {
             ndt.module_path = Cow::Borrowed("");
         }

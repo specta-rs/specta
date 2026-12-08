@@ -5,6 +5,29 @@ use crate::{Types, datatype::DataType};
 /// Error type returned by [`Format`] callbacks.
 pub type FormatError = Box<dyn error::Error + Send + Sync + 'static>;
 
+/// A formatting failure annotated with what was being formatted.
+#[derive(Debug)]
+pub(crate) struct FormatContext {
+    context: String,
+    source: FormatError,
+}
+
+impl std::fmt::Display for FormatContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "while formatting {}: {}", self.context, self.source)
+    }
+}
+
+impl error::Error for FormatContext {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
+pub(crate) fn with_context(context: String, source: FormatError) -> FormatError {
+    Box::new(FormatContext { context, source })
+}
+
 /// The format is used to inform Specta how the Serialize/Deserialization layer handles types.
 ///
 /// This allows them to rewrite the collected types and encountered datatypes to apply format-specific macro attributes or behaviour.
@@ -24,14 +47,23 @@ pub trait Format {
 
     /// Map an individual [`DataType`] with access to the surrounding [`Types`].
     ///
-    /// `types` must be the collection returned by [`map_types`](Format::map_types)
-    /// for the same graph, not the collection that was passed into it. Formats
+    /// `types` must belong to the same formatting run as `dt`: either the
+    /// collection returned by [`map_types`](Format::map_types), or a graph
+    /// [`Types::format`] produced from that result. Exporters that format a
+    /// single datatype without walking a whole graph pass the latter. Formats
     /// may rely on this to skip work `map_types` already did, such as
-    /// validating the declarations `dt` references, so passing any other
-    /// collection can silently accept datatypes the format would reject.
+    /// validating the declarations `dt` references, so passing a collection
+    /// from anywhere else can silently accept datatypes the format would
+    /// reject.
     ///
     /// Returns [`Cow::Borrowed`] when no changes are needed, or
     /// [`Cow::Owned`] when the formatter produces a transformed datatype.
+    ///
+    /// [`Types::format`] then descends into the children of a result equal to
+    /// `dt`, borrowed or owned. A result that differs from `dt`, borrowed or
+    /// owned, ends the walk at that node: the formatter owns that subtree, so a
+    /// formatter that rewrites a struct's fields never sees the nodes inside
+    /// it, and the children of a replacement it returns are not formatted.
     fn map_type<'a>(
         &'a self,
         types: &'a Types,

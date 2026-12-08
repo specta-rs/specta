@@ -1,7 +1,7 @@
 use std::{borrow::Cow, collections::HashMap, path::Path};
 
 use specta::{
-    Format as FormatTrait, Types,
+    Types,
     datatype::{DataType, Fields, NamedReferenceType, Reference},
 };
 
@@ -59,10 +59,12 @@ impl ReScript {
             validate_serde_enum_representations(types)?;
         }
         let processed: Cow<Types> = if self.serde {
-            let processed = specta_serde::Format
-                .map_types(types)
+            let mut processed = types
+                .format(&specta_serde::Format)
                 .map_err(|e| Error::format("serde apply failed", e))?;
-            preserve_serde_unit_enums(types, preserve_standard_result(types, processed))
+            preserve_standard_result(types, &mut processed);
+            preserve_serde_unit_enums(types, &mut processed);
+            Cow::Owned(processed)
         } else {
             Cow::Borrowed(types)
         };
@@ -138,7 +140,7 @@ impl ReScript {
 
 fn validate_serde_enum_representations(types: &Types) -> Result<()> {
     types
-        .into_unsorted_iter()
+        .iter_unsorted()
         .filter(|ty| !(ty.name == "Result" && ty.module_path == "std::result"))
         .filter_map(|ty| ty.ty.as_ref())
         .try_for_each(validate_serde_datatype)
@@ -157,7 +159,7 @@ fn validate_serde_datatype(dt: &DataType) -> Result<()> {
         DataType::Enum(enumeration) => {
             let untagged = enumeration
                 .attributes
-                .get_named_as::<bool>("serde:container:untagged")
+                .get_as::<bool>("serde:container:untagged")
                 == Some(&true);
             if untagged {
                 return Err(Error::UnsupportedType(
@@ -215,28 +217,29 @@ fn validate_serde_fields(fields: &Fields) -> Result<()> {
     }
 }
 
-fn preserve_standard_result<'a>(original: &Types, processed: Cow<'a, Types>) -> Cow<'a, Types> {
-    let Some(result) = original
-        .into_unsorted_iter()
-        .find(|ty| ty.name == "Result" && ty.module_path == "std::result")
-        .cloned()
+/// Restores `std::result::Result` to its unformatted declaration, which ReScript
+/// renders as its built-in `result`.
+fn preserve_standard_result(original: &Types, processed: &mut Types) {
+    let Some((reference, result)) = original
+        .iter_references()
+        .find(|(_, ty)| ty.name == "Result" && ty.module_path == "std::result")
     else {
-        return processed;
+        return;
     };
-
-    Cow::Owned(processed.into_owned().map(|ty| {
-        if ty.name == result.name && ty.module_path == result.module_path {
-            result.clone()
-        } else {
-            ty
-        }
-    }))
+    if let Some(target) = processed.get_mut(&reference) {
+        *target = result.clone();
+    }
 }
 
-fn preserve_serde_unit_enums<'a>(original: &Types, processed: Cow<'a, Types>) -> Cow<'a, Types> {
-    let locations = original
-        .into_unsorted_iter()
-        .filter(|ty| {
+/// Keeps every variant of an enum that only has unit variants a unit variant
+/// after formatting.
+///
+/// Declarations are matched by identity: macro-generated twins share a name and
+/// source location but are distinct declarations.
+fn preserve_serde_unit_enums(original: &Types, processed: &mut Types) {
+    let unit_enums = original
+        .iter_references()
+        .filter(|(_, ty)| {
             matches!(
                 &ty.ty,
                 Some(DataType::Enum(enumeration))
@@ -247,29 +250,23 @@ fn preserve_serde_unit_enums<'a>(original: &Types, processed: Cow<'a, Types>) ->
                         .all(|(_, variant)| matches!(variant.fields, Fields::Unit))
             )
         })
-        .map(|ty| (ty.location.file(), ty.location.line(), ty.location.column()))
+        .map(|(reference, _)| reference)
         .collect::<Vec<_>>();
 
-    if locations.is_empty() {
-        return processed;
-    }
-
-    Cow::Owned(processed.into_owned().map(|mut ty| {
-        let location = (ty.location.file(), ty.location.line(), ty.location.column());
-        if locations.contains(&location)
-            && let Some(DataType::Enum(enumeration)) = &mut ty.ty
+    for reference in unit_enums {
+        if let Some(DataType::Enum(enumeration)) =
+            processed.get_mut(&reference).and_then(|ty| ty.ty.as_mut())
         {
             for (_, variant) in &mut enumeration.variants {
                 variant.fields = Fields::Unit;
             }
         }
-        ty
-    }))
+    }
 }
 
 fn validate_type_names(types: &Types) -> Result<()> {
     let mut names = HashMap::<String, String>::new();
-    for ty in types.into_sorted_iter().filter(|ty| ty.ty.is_some()) {
+    for ty in types.iter_sorted().filter(|ty| ty.ty.is_some()) {
         validate_generic_names(ty)?;
 
         let name = type_name(&ty.name);

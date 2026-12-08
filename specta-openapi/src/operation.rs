@@ -1,6 +1,6 @@
 //! Description of a single endpoint, for the `paths` object.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use specta::{Type, Types, datatype::DataType};
 
@@ -124,6 +124,12 @@ pub(crate) struct Body {
     /// Rust's name for the type, which stays available even when the type cannot be resolved and is
     /// the only useful thing to say in that error.
     pub(crate) type_name: &'static str,
+    /// The collection `dt` was resolved against, when resolving it declared anything. It holds the
+    /// identity declarations of inline types the exported collection may not know (a built-in's
+    /// `Uuid`, say), which the resolver needs to annotate those use sites with their `format`.
+    /// Absent for primitives and other anonymous shapes, and shared so cloning an operation does
+    /// not copy the graph.
+    pub(crate) types: Option<Arc<Types>>,
 }
 
 #[derive(Debug, Clone)]
@@ -351,22 +357,20 @@ impl Operation {
         self
     }
 
-    /// Every request-side type this operation references - the request body
+    /// Every request-side body this operation references - the request body
     /// and the parameters, the shapes the server deserializes.
-    pub(crate) fn request_types(&self) -> impl Iterator<Item = (&DataType, &'static str)> {
+    pub(crate) fn request_bodies(&self) -> impl Iterator<Item = &Body> {
         self.request_body
             .iter()
             .chain(self.parameters.iter().map(|parameter| &parameter.ty))
-            .map(|body| (&body.dt, body.type_name))
     }
 
-    /// Every response-side type this operation references - the shapes the
+    /// Every response-side body this operation references - the shapes the
     /// server serializes.
-    pub(crate) fn response_types(&self) -> impl Iterator<Item = (&DataType, &'static str)> {
+    pub(crate) fn response_bodies(&self) -> impl Iterator<Item = &Body> {
         self.responses
             .iter()
             .filter_map(|response| response.body.as_ref())
-            .map(|body| (&body.dt, body.type_name))
     }
 
     /// Declares a response with no body, such as a `204`.
@@ -385,14 +389,47 @@ impl Operation {
     }
 }
 
-/// Captures `T`'s datatype so it can be resolved against the exporter's collection later.
+/// Captures `T`'s datatype, and the collection that defined it, so it can be resolved against the
+/// exporter's collection later.
 ///
-/// Taken from a scratch collection: a derived type's identity is its module path and name, so the
-/// result stays resolvable against whichever collection is exported.
+/// A declaration's identity is a per-`impl` marker, which is the same in every collection, so the
+/// captured datatype stays resolvable against whichever collection is exported. The scratch
+/// collection is kept because an inline type's declaration is only registered when a use site
+/// resolves it: resolving a `Uuid` parameter against a collection whose models never mention
+/// `Uuid` would otherwise have no declaration to annotate the parameter's `format` from.
 fn capture<T: Type>() -> Body {
     let mut scratch = Types::default();
+    let dt = T::definition(&mut scratch);
     Body {
-        dt: T::definition(&mut scratch),
+        dt,
         type_name: std::any::type_name::<T>(),
+        // A primitive or another anonymous shape declares nothing, so there is no
+        // collection worth keeping.
+        types: (!scratch.is_empty()).then(|| Arc::new(scratch)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_capture_keeps_only_a_shared_collection_when_it_declares_something() {
+        // A primitive resolves to a datatype, not a declaration.
+        assert!(capture::<u32>().types.is_none());
+
+        // Any inline type registers its own body-less declaration.
+        let captured = capture::<Vec<u32>>();
+        assert_eq!(
+            captured.types.as_ref().map(|types| types.named_len()),
+            Some(1)
+        );
+
+        // Cloning a body shares the collection instead of copying every declaration.
+        let cloned = captured.clone();
+        assert!(Arc::ptr_eq(
+            captured.types.as_ref().expect("captured collection"),
+            cloned.types.as_ref().expect("captured collection"),
+        ));
     }
 }

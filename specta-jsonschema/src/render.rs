@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
 };
 
 use serde_json::{Map, Number, Value};
@@ -34,13 +34,68 @@ impl DefinitionSource {
     }
 }
 
+/// A definition reserved by `ensure_definition` and rendered by the stack driver.
+///
+/// Bodies are rendered from an explicit stack rather than at the referencing
+/// site: a long chain of references would otherwise nest one Rust stack frame
+/// per link. The body is kept here so the driver never has to look it up again.
+struct DefinitionJob<'a> {
+    ndt: &'a NamedDataType,
+    ty: &'a DataType,
+    key: String,
+    generics: Generics,
+    /// The reference's path, used for the body's errors.
+    path: String,
+    /// The entry in `Renderer::definition_frames` this definition was found under.
+    frame: usize,
+}
+
+/// A reserved definition key whose source still has to be checked.
+///
+/// The key is reserved at the reference site so `$ref`s and deduplication see
+/// it immediately, but the duplicate-key check runs on the render stack: the
+/// recursive renderer registered an earlier sibling's source only after that
+/// sibling's whole subtree had rendered.
+struct DefinitionCheck {
+    key: String,
+    source: DefinitionSource,
+    /// The declaration has no body, so its empty definition is inserted when
+    /// the check runs.
+    empty: bool,
+}
+
+/// One item of the render stack.
+enum Pending<'a> {
+    /// A definition body to render.
+    Body(DefinitionJob<'a>),
+    /// A reserved definition's source registration and duplicate check.
+    Check(DefinitionCheck),
+    /// An error found after the bodies below it were queued.
+    ///
+    /// Those bodies were reached before the failing node by the old recursion,
+    /// so their errors are reported first.
+    Error(Error),
+}
+
+/// A definition that can contain references, and the definition it was found
+/// under.
+///
+/// The chain replaces the old render stack for `ExpandingRecursiveGeneric`:
+/// it records which declarations a reference is nested inside.
+struct DefinitionFrame {
+    source: DefinitionSource,
+    parent: Option<usize>,
+}
+
 pub(crate) struct Renderer<'a> {
     schema_version: SchemaVersion,
     types: &'a Types,
     definitions: Map<String, Value>,
     definition_sources: BTreeMap<String, DefinitionSource>,
-    in_progress: Vec<String>,
-    in_progress_types: Vec<DefinitionSource>,
+    pending: Vec<Pending<'a>>,
+    queued_keys: HashSet<String>,
+    definition_frames: Vec<DefinitionFrame>,
+    current_frame: Option<usize>,
     name_counts: BTreeMap<Cow<'static, str>, usize>,
     allow_additional_properties: bool,
     number_formats: bool,
@@ -55,9 +110,18 @@ impl<'a> Renderer<'a> {
         number_formats: bool,
         string_formats: bool,
     ) -> Self {
+        let targets = definition_targets(types);
         let mut name_counts = BTreeMap::new();
-        for ndt in types.into_sorted_iter() {
-            *name_counts.entry(ndt.name.clone()).or_default() += 1;
+        for (reference, ndt) in types.iter_references() {
+            // Only declarations that can become definitions take part in
+            // duplicate-name qualification: one with a body, or a body-less one
+            // a plain `$ref` points at. A declaration that is only inlined never
+            // defines anything, so counting it would qualify a same-named
+            // component for nothing. Exporters that resolve a type against
+            // another collection add inline identities on that basis.
+            if ndt.ty.is_some() || targets.contains(&reference) {
+                *name_counts.entry(ndt.name.clone()).or_default() += 1;
+            }
         }
 
         Self {
@@ -65,8 +129,10 @@ impl<'a> Renderer<'a> {
             types,
             definitions: Map::new(),
             definition_sources: BTreeMap::new(),
-            in_progress: Vec::new(),
-            in_progress_types: Vec::new(),
+            pending: Vec::new(),
+            queued_keys: HashSet::new(),
+            definition_frames: Vec::new(),
+            current_frame: None,
             name_counts,
             allow_additional_properties,
             number_formats,
@@ -78,17 +144,29 @@ impl<'a> Renderer<'a> {
         mut self,
         roots: &[DataType],
     ) -> Result<(Map<String, Value>, Vec<Value>), Error> {
+        let types = self.types;
         let mut rendered_roots = Vec::with_capacity(roots.len());
         for root in roots {
-            rendered_roots.push(self.render_datatype(
-                root,
-                &Generics::new(),
-                "registered root",
-                0,
-            )?);
+            let start = self.pending.len();
+            let rendered = self.render_datatype(root, &Generics::new(), "registered root", 0);
+            self.pending[start..].reverse();
+            match rendered {
+                Ok(value) => {
+                    // Finish the definitions this root reached before the next
+                    // one, as the recursive render did.
+                    self.drain_pending()?;
+                    rendered_roots.push(value);
+                }
+                Err(err) => {
+                    // The definitions below were reached before the failing
+                    // node, so their errors win; otherwise report this one.
+                    self.drain_pending()?;
+                    return Err(err);
+                }
+            }
         }
 
-        for ndt in self.types.into_sorted_iter() {
+        for ndt in types.iter_sorted() {
             if ndt.ty.is_none() {
                 continue;
             }
@@ -102,14 +180,25 @@ impl<'a> Renderer<'a> {
             let key = self.definition_key(ndt, &generics);
             let path = format!("{}.{}", self.schema_version.definitions_key(), key);
             self.ensure_definition(ndt, key, generics, &path)?;
+            // Finish this declaration and everything it references before the
+            // next declaration.
+            self.drain_pending()?;
         }
 
         Ok((self.definitions, rendered_roots))
     }
 
+    /// Reserves `key`, queues its source check, and pushes its definition onto
+    /// the render stack.
+    ///
+    /// The referencing site only needs the key: rendering the body here would
+    /// nest one Rust stack frame per reference link, and resetting the inline
+    /// depth per definition also hid those links from the recursion limit. The
+    /// source check is queued rather than run here so a duplicate is reported
+    /// at the depth-first position the recursive renderer checked it.
     fn ensure_definition(
         &mut self,
-        ndt: &NamedDataType,
+        ndt: &'a NamedDataType,
         key: String,
         generics: Generics,
         path: &str,
@@ -122,29 +211,32 @@ impl<'a> Renderer<'a> {
             column: ndt.location.column(),
             generics: generics.clone(),
         };
-        if let Some(first) = self.definition_sources.get(&key) {
-            if first != &source {
-                return Err(Error::DuplicateDefinitionName {
-                    key,
-                    first: first.type_path.clone(),
-                    second: source.type_path,
-                });
-            }
-        } else {
-            self.definition_sources.insert(key.clone(), source.clone());
-        }
-
-        if self.definitions.contains_key(&key) || self.in_progress.contains(&key) {
+        if self.definitions.contains_key(&key) || self.queued_keys.contains(&key) {
+            // A repeat reference still checks its source, at this reference's
+            // depth-first position.
+            self.pending.push(Pending::Check(DefinitionCheck {
+                key,
+                source,
+                empty: false,
+            }));
             return Ok(());
         }
 
-        let (same_type_count, maximum_complexity) = self
-            .in_progress_types
-            .iter()
-            .filter(|candidate| candidate.is_same_type_as(&source))
-            .fold((0, 0), |(count, maximum), source| {
-                (count + 1, maximum.max(generic_complexity(&source.generics)))
-            });
+        // The frames are the definitions this reference is nested inside: the
+        // chain the old render stack held. A recursive instantiation whose
+        // generic arguments keep growing would push definitions forever.
+        let mut same_type_count = 0;
+        let mut maximum_complexity = 0;
+        let mut parent = self.current_frame;
+        while let Some(index) = parent {
+            let frame = &self.definition_frames[index];
+            if frame.source.is_same_type_as(&source) {
+                same_type_count += 1;
+                maximum_complexity =
+                    maximum_complexity.max(generic_complexity(&frame.source.generics));
+            }
+            parent = frame.parent;
+        }
         if same_type_count >= 2 && generic_complexity(&source.generics) > maximum_complexity {
             return Err(Error::ExpandingRecursiveGeneric {
                 path: path.to_string(),
@@ -152,24 +244,91 @@ impl<'a> Renderer<'a> {
             });
         }
 
-        let Some(ty) = &ndt.ty else {
-            self.definitions.insert(key, Value::Object(Map::new()));
+        self.queued_keys.insert(key.clone());
+        self.pending.push(Pending::Check(DefinitionCheck {
+            key: key.clone(),
+            source: source.clone(),
+            empty: ndt.ty.is_none(),
+        }));
+
+        let Some(ty) = ndt.ty.as_ref() else {
             return Ok(());
         };
 
-        self.in_progress.push(key.clone());
-        self.in_progress_types.push(source);
-        let schema = self.render_datatype(ty, &generics, path, 0);
-        self.in_progress_types.pop();
-        self.in_progress.pop();
-        let mut schema = schema?;
-        self.apply_metadata(
-            &mut schema,
-            Some(ndt.name.as_ref()),
-            &ndt.docs,
-            ndt.deprecated.as_ref(),
-        );
-        self.definitions.insert(key, schema);
+        let frame = self.definition_frames.len();
+        self.definition_frames.push(DefinitionFrame {
+            source,
+            parent: self.current_frame,
+        });
+        self.pending.push(Pending::Body(DefinitionJob {
+            ndt,
+            ty,
+            key,
+            generics,
+            path: path.to_string(),
+            frame,
+        }));
+        Ok(())
+    }
+
+    /// Registers a definition's source in depth-first order and reports a key
+    /// collision with the source registered before it.
+    fn check_definition(&mut self, check: DefinitionCheck) -> Result<(), Error> {
+        if let Some(first) = self.definition_sources.get(&check.key) {
+            if first != &check.source {
+                return Err(Error::DuplicateDefinitionName {
+                    key: check.key,
+                    first: first.type_path.clone(),
+                    second: check.source.type_path,
+                });
+            }
+        } else {
+            self.definition_sources
+                .insert(check.key.clone(), check.source);
+        }
+
+        if check.empty {
+            self.definitions
+                .insert(check.key.clone(), Value::Object(Map::new()));
+            self.queued_keys.remove(&check.key);
+        }
+        Ok(())
+    }
+
+    /// Renders the queued definitions depth-first, without recursing per link.
+    ///
+    /// A body's own error is pushed below the bodies it queued, so a reference
+    /// reached before the failing node reports first, exactly as it did when the
+    /// render was recursive.
+    fn drain_pending(&mut self) -> Result<(), Error> {
+        while let Some(item) = self.pending.pop() {
+            match item {
+                Pending::Error(err) => return Err(err),
+                Pending::Check(check) => self.check_definition(check)?,
+                Pending::Body(job) => {
+                    let outer_frame = self.current_frame;
+                    self.current_frame = Some(job.frame);
+                    let start = self.pending.len();
+                    let rendered = self.render_datatype(job.ty, &job.generics, &job.path, 0);
+                    self.current_frame = outer_frame;
+                    self.pending[start..].reverse();
+
+                    match rendered {
+                        Ok(mut schema) => {
+                            self.apply_metadata(
+                                &mut schema,
+                                Some(job.ndt.name.as_ref()),
+                                &job.ndt.docs,
+                                job.ndt.deprecated.as_ref(),
+                            );
+                            self.definitions.insert(job.key.clone(), schema);
+                            self.queued_keys.remove(&job.key);
+                        }
+                        Err(err) => self.pending.insert(start, Pending::Error(err)),
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1305,6 +1464,115 @@ fn substitute_generics_mut(
         | DataType::Generic(_)
         | DataType::Reference(Reference::Opaque(_)) => {}
     }
+}
+
+/// Declarations whose names take part in duplicate-name qualification.
+///
+/// A body-less declaration only becomes a definition when a plain reference
+/// points at it; one that is written inline never does. Its name still counts
+/// when it appears in a definition key (`Wrapper<Foo>`) or in a generic
+/// default, because rendering substitutes both into a `$ref`.
+fn definition_targets(types: &Types) -> HashSet<NamedReference> {
+    fn fields(fields: &Fields, out: &mut HashSet<NamedReference>) {
+        match fields {
+            Fields::Unit => {}
+            Fields::Unnamed(fields) => fields.fields.iter().for_each(|field| {
+                if let Some(ty) = &field.ty {
+                    walk(ty, out);
+                }
+            }),
+            Fields::Named(fields) => fields.fields.iter().for_each(|(_, field)| {
+                if let Some(ty) = &field.ty {
+                    walk(ty, out);
+                }
+            }),
+        }
+    }
+
+    fn walk(dt: &DataType, out: &mut HashSet<NamedReference>) {
+        match dt {
+            DataType::Struct(strct) => fields(&strct.fields, out),
+            DataType::Enum(enm) => enm
+                .variants
+                .iter()
+                .for_each(|(_, variant)| fields(&variant.fields, out)),
+            DataType::Tuple(tuple) => tuple.elements.iter().for_each(|dt| walk(dt, out)),
+            DataType::List(list) => walk(&list.ty, out),
+            DataType::Map(map) => {
+                walk(map.key_ty(), out);
+                walk(map.value_ty(), out);
+            }
+            DataType::Intersection(parts) => parts.iter().for_each(|dt| walk(dt, out)),
+            DataType::Nullable(inner) => walk(inner, out),
+            DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+                NamedReferenceType::Inline { dt, .. } => walk(dt, out),
+                NamedReferenceType::Reference { generics, .. } => {
+                    // Equality includes the use site, so normalise to the
+                    // declaration alone, matching `Types::iter_references`.
+                    out.insert(reference.with_generics(Vec::new()));
+                    generics.iter().for_each(|(_, dt)| {
+                        walk(dt, out);
+                        // A generic argument names the instantiation's key.
+                        walk_key(dt, out);
+                    });
+                }
+                _ => {}
+            },
+            DataType::Reference(Reference::Opaque(_))
+            | DataType::Primitive(_)
+            | DataType::Generic(_) => {}
+        }
+    }
+
+    /// Records the declarations whose names appear in a definition key.
+    ///
+    /// `Renderer::datatype_key` resolves every named type in a key position to
+    /// its declaration's name, including one that is only inlined or recursed
+    /// at the use site. Those names therefore have to be counted too.
+    fn walk_key(dt: &DataType, out: &mut HashSet<NamedReference>) {
+        match dt {
+            DataType::List(list) => walk_key(&list.ty, out),
+            DataType::Map(map) => {
+                walk_key(map.key_ty(), out);
+                walk_key(map.value_ty(), out);
+            }
+            DataType::Tuple(tuple) => tuple.elements.iter().for_each(|dt| walk_key(dt, out)),
+            DataType::Nullable(inner) => walk_key(inner, out),
+            DataType::Reference(Reference::Named(reference)) => {
+                out.insert(reference.with_generics(Vec::new()));
+                if let NamedReferenceType::Reference { generics, .. } = &reference.inner {
+                    generics.iter().for_each(|(_, dt)| walk_key(dt, out));
+                }
+            }
+            // The remaining variants render with `Debug` in `datatype_key`, so
+            // they resolve no declarations.
+            DataType::Primitive(_)
+            | DataType::Generic(_)
+            | DataType::Struct(_)
+            | DataType::Enum(_)
+            | DataType::Intersection(_)
+            | DataType::Reference(Reference::Opaque(_)) => {}
+        }
+    }
+
+    let mut out = HashSet::new();
+    for root in types.roots() {
+        walk(root, &mut out);
+    }
+    for ndt in types.iter_unsorted() {
+        if let Some(ty) = &ndt.ty {
+            walk(ty, &mut out);
+        }
+        // A default is substituted into the declaration's key and into any
+        // value the generic renders as.
+        for generic in ndt.generics.iter() {
+            if let Some(default) = &generic.default {
+                walk(default, &mut out);
+                walk_key(default, &mut out);
+            }
+        }
+    }
+    out
 }
 
 fn substitute_fields(
