@@ -468,24 +468,36 @@ impl Deprecated {
 }
 
 fn file_path_to_module_path(file_path: &str) -> Option<String> {
-    let normalized = file_path.replace('\\', "/");
+    // `str::replace` allocates whether or not it replaces anything, so the
+    // separator normalisation only runs for a path that has a backslash. This
+    // is called for every `NamedDataType::new`.
+    let normalized = if file_path.contains('\\') {
+        Cow::Owned(file_path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(file_path)
+    };
 
-    // Try different prefixes
-    let (prefix, path) = if let Some(p) = normalized.strip_prefix("src/") {
-        ("crate", p)
+    let (prefix, path) = if let Some(path) = normalized.strip_prefix("src/") {
+        ("crate", path)
     } else {
         ("tests", normalized.strip_prefix("tests/")?)
     };
 
     let path = path.strip_suffix(".rs")?;
     let path = path.strip_suffix("/mod").unwrap_or(path);
-    let module_path = path.replace('/', "::");
 
-    if module_path.is_empty() {
-        Some(prefix.to_string())
-    } else {
-        Some(format!("{}::{}", prefix, module_path))
+    // Join the segments in place rather than replacing the separators into one
+    // String and formatting that into another.
+    let mut out =
+        String::with_capacity(prefix.len() + path.len() + 2 * path.matches('/').count() + 2);
+    out.push_str(prefix);
+    if !path.is_empty() {
+        for segment in path.split('/') {
+            out.push_str("::");
+            out.push_str(segment);
+        }
     }
+    Some(out)
 }
 
 #[cfg(test)]
