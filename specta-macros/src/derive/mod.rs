@@ -236,8 +236,19 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // does, so the context has to exist first.
     let items = { decode_items(&names, &container_attrs, data)? };
 
-    let used_type_params =
-        { used_type_params(generics, data, container_attrs.r#type.as_ref(), &items)? };
+    let used_type_params = {
+        // Parsed before the scan because a conversion type resolves through the
+        // same generic context a field type does.
+        let conversions =
+            serde::conversion_types(retained_attrs(raw_attrs, &container_attrs.skip_attrs))?;
+        used_type_params(
+            generics,
+            data,
+            container_attrs.r#type.as_ref(),
+            &items,
+            &conversions,
+        )?
+    };
     let used_generic_types = &used_type_params.idents;
 
     let (bounded, has_const_param) = {

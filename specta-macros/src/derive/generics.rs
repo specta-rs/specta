@@ -364,6 +364,7 @@ pub(crate) fn used_type_params<'a>(
     data: &Data,
     container_type: Option<&Type>,
     items: &ContainerItems,
+    conversions: &[Type],
 ) -> syn::Result<UsedTypeParams<'a>> {
     let all_generic_type_idents = all_type_param_idents(generics);
 
@@ -401,6 +402,13 @@ pub(crate) fn used_type_params<'a>(
                 }
             }
             _ => {}
+        }
+
+        // A `serde(from)`/`try_from`/`into` conversion is resolved like a field
+        // type, so the parameters it names are used even when no exported field
+        // mentions them.
+        for conversion in conversions {
+            visitor.visit_type(conversion);
         }
     }
 

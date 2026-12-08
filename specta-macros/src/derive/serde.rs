@@ -170,6 +170,26 @@ pub(crate) fn lower_declaration_attributes<'a>(
     }))
 }
 
+/// The `Type`s named by a container's serde `from`/`try_from`/`into` attributes.
+///
+/// The derive scans them exactly like a field type, because a conversion can name
+/// a type parameter that no exported field mentions — `#[serde(into = "Vec<T>")]`
+/// on a container whose only field holding `T` is skipped. That parameter still
+/// needs a `Type` bound and an entry in the declaration's generic list.
+pub(crate) fn conversion_types<'a>(
+    attrs: impl Iterator<Item = &'a Attribute>,
+) -> Result<Vec<Type>> {
+    Ok(parse_container_attrs(attrs)?
+        .map(|attrs| {
+            [attrs.from, attrs.try_from, attrs.into]
+                .into_iter()
+                .flatten()
+                .map(|conversion| conversion.ty)
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 /// How a container's serde `from`/`try_from`/`into` types are recorded.
 #[derive(Copy, Clone)]
 enum Conversions<'a> {
