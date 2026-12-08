@@ -155,3 +155,127 @@ fn flattened_external_other_uses_its_concrete_key() {
         "`other` must not widen a flattened key to any string:\n{ts}"
     );
 }
+
+// --- Newtype and `#[serde(transparent)]` wrappers around an externally
+// tagged enum are invisible to serde's `FlatMapSerializer`, so the flattened
+// value is still the enum's map entries (`{"Unit":null,...}`). The lowering
+// only contextualised a direct enum reference; through a wrapper it kept the
+// wrapper's standalone rendering (`"Unit" | { Newtype: number }`), which an
+// object intersection can never satisfy.
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct WrappedExternal(ExternalUnit);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct TransparentExternal {
+    e: ExternalUnit,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct NestedWrappedExternal(WrappedExternal);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct OptionalWrappedExternal(Option<ExternalUnit>);
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct FlattenedWrapped {
+    #[serde(flatten)]
+    e: WrappedExternal,
+    x: u8,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct FlattenedTransparent {
+    #[serde(flatten)]
+    e: TransparentExternal,
+    x: u8,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct FlattenedNested {
+    #[serde(flatten)]
+    e: NestedWrappedExternal,
+    x: u8,
+}
+
+#[derive(Type, Serialize, Deserialize)]
+#[specta(collect = false)]
+struct FlattenedOptionalWrapped {
+    #[serde(flatten)]
+    e: OptionalWrappedExternal,
+    x: u8,
+}
+
+#[test]
+fn flattened_wrapped_external_enum_serde_ground_truth() {
+    assert_eq!(
+        serde_json::to_value(&FlattenedWrapped {
+            e: WrappedExternal(ExternalUnit::Unit),
+            x: 2,
+        })
+        .unwrap(),
+        serde_json::json!({ "Unit": null, "x": 2 })
+    );
+    assert_eq!(
+        serde_json::to_value(&FlattenedNested {
+            e: NestedWrappedExternal(WrappedExternal(ExternalUnit::Newtype(1))),
+            x: 2,
+        })
+        .unwrap(),
+        serde_json::json!({ "Newtype": 1, "x": 2 })
+    );
+    assert_eq!(
+        serde_json::to_value(&FlattenedTransparent {
+            e: TransparentExternal {
+                e: ExternalUnit::Struct { z: 1 },
+            },
+            x: 2,
+        })
+        .unwrap(),
+        serde_json::json!({ "Struct": { "z": 1 }, "x": 2 })
+    );
+    assert_eq!(
+        serde_json::to_value(&FlattenedOptionalWrapped {
+            e: OptionalWrappedExternal(None),
+            x: 2,
+        })
+        .unwrap(),
+        serde_json::json!({ "x": 2 })
+    );
+    assert_eq!(
+        serde_json::to_value(&FlattenedOptionalWrapped {
+            e: OptionalWrappedExternal(Some(ExternalUnit::Unit)),
+            x: 2,
+        })
+        .unwrap(),
+        serde_json::json!({ "Unit": null, "x": 2 })
+    );
+}
+
+#[test]
+fn flattened_wrapped_external_enum_uses_map_shapes() {
+    for ts in [
+        export::<FlattenedWrapped>(&specta_serde::Format),
+        export::<FlattenedNested>(&specta_serde::Format),
+        export::<FlattenedTransparent>(&specta_serde::Format),
+    ] {
+        assert!(
+            ts.contains("{ Unit: null }") && ts.contains("Newtype: number"),
+            "a wrapped external enum flattens as its map entries:\n{ts}"
+        );
+    }
+
+    let optional = export::<FlattenedOptionalWrapped>(&specta_serde::Format);
+    assert!(
+        optional.contains("{ Unit: null }") && optional.contains("| {\n\tx: number,\n}"),
+        "the wrapped `None` case is a real branch:\n{optional}"
+    );
+}

@@ -1583,6 +1583,78 @@ fn lower_flattened_struct_inner(
     )))
 }
 
+/// The contextual map-shaped representation of a flattened value, when the
+/// value is (or wraps) an externally tagged enum whose standalone rendering
+/// cannot be merged into the surrounding object.
+///
+/// A newtype struct or `#[serde(transparent)]` container is invisible to
+/// serde's `FlatMapSerializer`, and an `Option` only decides whether anything
+/// is contributed, so all of them are followed here to find the enum that
+/// actually produces the entries.
+fn flatten_contextual_external_enum(
+    ty: &DataType,
+    types: &Types,
+    mode: PhaseRewrite,
+) -> Result<Option<DataType>, Error> {
+    fn walk(
+        ty: &DataType,
+        types: &Types,
+        mode: PhaseRewrite,
+        seen: &mut HashSet<Reference>,
+    ) -> Result<Option<DataType>, Error> {
+        match ty {
+            DataType::Nullable(payload) => walk(payload, types, mode, seen),
+            DataType::Enum(enm) => {
+                if !enm
+                    .attributes
+                    .contains_key("specta_serde:enum_repr_rewritten")
+                    && matches!(EnumRepr::from_attrs(&enm.attributes)?, EnumRepr::External)
+                    && external_enum_requires_contextual_rewrite(enm, mode)?
+                {
+                    return external_enum_tagged_payload_datatype(enm, types, mode, false)
+                        .map(Some);
+                }
+                Ok(None)
+            }
+            DataType::Struct(strct) => match transparent_struct_payload(strct, mode)? {
+                Some(payload) => walk(payload, types, mode, seen),
+                None => Ok(None),
+            },
+            DataType::Reference(Reference::Named(reference)) => {
+                let key = Reference::Named(reference.clone());
+                if !seen.insert(key.clone()) {
+                    return Ok(None);
+                }
+
+                let body = match &reference.inner {
+                    NamedReferenceType::Inline { dt, .. } => Some((**dt).clone()),
+                    NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => {
+                        types.get(reference).and_then(|ndt| ndt.ty.clone())
+                    }
+                };
+                let result = match body {
+                    Some(mut body) => {
+                        substitute_generics(&mut body, named_reference_generics(reference));
+                        walk(&body, types, mode, seen)
+                    }
+                    None => Ok(None),
+                };
+                seen.remove(&key);
+                result
+            }
+            DataType::Intersection(_)
+            | DataType::Tuple(_)
+            | DataType::Map(_)
+            | DataType::List(_)
+            | DataType::Primitive(_)
+            | DataType::Generic(_)
+            | DataType::Reference(Reference::Opaque(_)) => Ok(None),
+        }
+    }
+
+    walk(ty, types, mode, &mut HashSet::new())
+}
+
 fn flattened_payload_datatype(
     ty: DataType,
     mode: PhaseRewrite,
@@ -1636,14 +1708,10 @@ fn flattened_payload_datatype_inner(
         NamedReferenceType::Inline { dt, .. } => dt.as_ref(),
         NamedReferenceType::Reference { .. } | NamedReferenceType::Recursive(_) => &payload,
     };
-    if let DataType::Enum(enm) = contextual_payload
-        && !enm
-            .attributes
-            .contains_key("specta_serde:enum_repr_rewritten")
-        && matches!(EnumRepr::from_attrs(&enm.attributes)?, EnumRepr::External)
-        && external_enum_requires_contextual_rewrite(enm, mode)?
+    if let Some(contextual) =
+        flatten_contextual_external_enum(contextual_payload, original_types, mode)?
     {
-        return external_enum_tagged_payload_datatype(enm, original_types, mode, false);
+        return Ok(contextual);
     }
     if !datatype_has_flattened_aliases(
         &payload,
