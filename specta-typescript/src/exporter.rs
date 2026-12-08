@@ -1139,6 +1139,7 @@ fn render_types(
 
             let reexports = {
                 let mut reexports = String::new();
+                let mut reexport_names = HashSet::new();
                 for name in module
                     .children
                     .iter()
@@ -1152,6 +1153,9 @@ fn render_types(
                     )
                 {
                     let name = namespace_segment(name);
+                    if !reexport_names.insert(name.to_string()) {
+                        return Err(Error::duplicate_export_name(Cow::Owned(name.into_owned())));
+                    }
                     reexports.push_str("export import ");
                     reexports.push_str(&name);
                     reexports.push_str(" = $s$.");

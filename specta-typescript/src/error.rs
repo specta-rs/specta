@@ -169,6 +169,12 @@ enum ErrorKind {
         first: String,
         second: String,
     },
+    /// The namespace layout would re-export two items under the same name.
+    ///
+    /// TypeScript rejects the duplicate `export import` declarations (TS2300).
+    DuplicateExportName {
+        name: Cow<'static, str>,
+    },
     /// An filesystem IO error.
     /// This is possible when using `Typescript::export_to` when writing to a file or formatting the file.
     Io(io::Error),
@@ -377,6 +383,10 @@ impl Error {
         Self::new(ErrorKind::ForbiddenName { path, name })
     }
 
+    pub(crate) fn duplicate_export_name(name: Cow<'static, str>) -> Self {
+        Self::new(ErrorKind::DuplicateExportName { name })
+    }
+
     pub(crate) fn duplicate_type_name(
         name: Cow<'static, str>,
         first: Location<'static>,
@@ -513,6 +523,10 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "Detected multiple types with the same name: {name:?} at {first} and {second}"
+            ),
+            ErrorKind::DuplicateExportName { name } => write!(
+                f,
+                "Detected multiple items exported as {name:?} in the same namespace scope"
             ),
             ErrorKind::Io(err) => write!(f, "IO error: {err}"),
             ErrorKind::ReadDir { path, source } => {

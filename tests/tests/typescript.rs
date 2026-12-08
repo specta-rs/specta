@@ -1219,6 +1219,34 @@ fn module_path_segments_are_normalised_for_identifiers() {
 }
 
 #[test]
+fn namespaces_reject_duplicate_reexport_names() {
+    // A root type and a root module may share a name; TypeScript merges the
+    // declarations, but the two `export import Foo = $s$.Foo;` re-exports
+    // are a duplicate identifier (TS2300).
+    let mut types = Types::default();
+
+    let mut root_type = NamedDataType::new("Foo");
+    root_type.module_path = "".into();
+    root_type.ty = Some(Primitive::str.into());
+    types.declare(root_type);
+
+    let mut module_type = NamedDataType::new("Bar");
+    module_type.module_path = "Foo".into();
+    module_type.ty = Some(Primitive::i32.into());
+    types.declare(module_type);
+
+    let error = Typescript::default()
+        .layout(Layout::Namespaces)
+        .export(&types, specta_serde::Format)
+        .expect_err("duplicate re-exports must be rejected")
+        .to_string();
+    assert!(
+        error.contains("multiple items exported as \"Foo\""),
+        "{error}"
+    );
+}
+
+#[test]
 fn files_layout_escapes_a_top_level_index_module() {
     // The root `index.ts` holds the root types and framework runtime. A Rust
     // module named `index` used to write its file to the same path, and was
