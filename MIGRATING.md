@@ -50,6 +50,7 @@ Some features also moved to a newer version of their crate, so upgrade that crat
 | `Types::into_sorted_iter`, `Types::into_unsorted_iter` | `Types::iter_sorted`, `Types::iter_unsorted` | after rc.28 |
 | `Attributes::get_named`, `Attributes::get_named_as` | `Attributes::get`, `Attributes::get_as` | after rc.28 |
 | `datatype::GenericReference` | `datatype::Generic` | after rc.28 |
+| `Format::map_types(&self, types: &Types) -> Cow<'_, Types>`, `Format::map_type(&self, types: &Types, dt: &DataType) -> Cow<'_, DataType>` | one lifetime across `self` and the input: `map_types<'a>(&'a self, types: &'a Types) -> Cow<'a, Types>`, `map_type<'a>(&'a self, types: &'a Types, dt: &'a DataType) -> Cow<'a, DataType>`, so a formatter can return its input borrowed. An implementation that returns owned values compiles unchanged; one that returns another formatter's result needs the new signature | after rc.28 |
 
 A custom exporter formats the graph with `Types::format` and then renders the result, passing `specta_serde::Format` for output.
 
