@@ -1,8 +1,14 @@
 //! Output targets and the [`Exporter`] trait.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
-use specta::{Types, datatype::NamedReference};
+use specta::{
+    Types,
+    datatype::{DataType, Fields, NamedDataType, NamedReference, NamedReferenceType, Reference},
+};
 
 use crate::{
     Error, Project,
@@ -110,6 +116,8 @@ impl Exporter for SingleFileExporter {
     }
 
     fn render(&self, types: &Types) -> Result<FileRegistry, Error> {
+        validate_no_recursive_alias(types)?;
+
         let mut declarations = String::new();
         let mut imports = ModuleImports::default();
 
@@ -174,4 +182,165 @@ fn is_elm_module_name(name: &str) -> bool {
             chars.next().is_some_and(|c| c.is_ascii_uppercase())
                 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         })
+}
+
+/// Reject a struct that is part of a cycle of record aliases.
+///
+/// Elm type alias declarations are expanded at every use, so an alias that
+/// refers back to itself - directly or through another alias - forms an
+/// infinite type the compiler rejects. A recursive custom type is fine, and so
+/// is a record alias that reaches a recursive custom type, so only edges between
+/// struct declarations participate in the check.
+fn validate_no_recursive_alias(types: &Types) -> Result<(), Error> {
+    let structs = types
+        .iter_references()
+        .filter(|(_, ndt)| matches!(ndt.ty, Some(DataType::Struct(_))))
+        .map(|(reference, ndt)| (reference.with_generics(Vec::new()), ndt))
+        .collect::<HashMap<_, _>>();
+
+    let mut edges = HashMap::<NamedReference, Vec<NamedReference>>::new();
+    for (reference, ndt) in &structs {
+        let Some(DataType::Struct(strct)) = &ndt.ty else {
+            continue;
+        };
+        let mut targets = Vec::new();
+        collect_alias_references(&strct.fields, &structs, &mut targets);
+        edges.insert(reference.clone(), targets);
+    }
+
+    let mut state = HashMap::<NamedReference, VisitState>::new();
+    edges
+        .keys()
+        .try_for_each(|reference| visit_alias(reference, &structs, &edges, &mut state))
+}
+
+#[derive(Clone, Copy)]
+enum VisitState {
+    Visiting,
+    Done,
+}
+
+/// Mark every struct reachable from `start`, erroring on a back edge.
+///
+/// The walk keeps its own stack instead of recursing: a long chain of aliases is
+/// not recursive, so it must not overflow the thread's stack before the
+/// renderer - which renders one declaration at a time - would.
+fn visit_alias(
+    start: &NamedReference,
+    structs: &HashMap<NamedReference, &NamedDataType>,
+    edges: &HashMap<NamedReference, Vec<NamedReference>>,
+    state: &mut HashMap<NamedReference, VisitState>,
+) -> Result<(), Error> {
+    if state.contains_key(start) {
+        return Ok(());
+    }
+
+    state.insert(start.clone(), VisitState::Visiting);
+    let mut stack = vec![(start.clone(), 0usize)];
+    while let Some((node, index)) = stack.last_mut() {
+        let children = edges.get(node).map_or(&[][..], Vec::as_slice);
+        let Some(child) = children.get(*index) else {
+            state.insert(node.clone(), VisitState::Done);
+            stack.pop();
+            continue;
+        };
+        *index += 1;
+
+        match state.get(child) {
+            Some(VisitState::Done) => {}
+            Some(VisitState::Visiting) => return Err(recursive_alias_error(child, structs)),
+            None => {
+                state.insert(child.clone(), VisitState::Visiting);
+                stack.push((child.clone(), 0));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn recursive_alias_error(
+    reference: &NamedReference,
+    structs: &HashMap<NamedReference, &NamedDataType>,
+) -> Error {
+    match structs.get(reference) {
+        Some(ndt) => Error::unsupported(
+            rust_type_path(ndt),
+            "Elm type aliases are expanded at every use, so this record cannot refer back to itself",
+        ),
+        None => Error::dangling_named_reference("<alias>", format!("{reference:?}")),
+    }
+}
+
+/// Collect the struct declarations whose bodies a struct alias expands.
+fn collect_alias_references(
+    fields: &Fields,
+    structs: &HashMap<NamedReference, &NamedDataType>,
+    targets: &mut Vec<NamedReference>,
+) {
+    match fields {
+        Fields::Unit => {}
+        Fields::Unnamed(fields) => fields
+            .fields
+            .iter()
+            .filter_map(|field| field.ty.as_ref())
+            .for_each(|ty| collect_alias_references_from(ty, structs, targets)),
+        Fields::Named(fields) => fields
+            .fields
+            .iter()
+            .filter_map(|(_, field)| field.ty.as_ref())
+            .for_each(|ty| collect_alias_references_from(ty, structs, targets)),
+    }
+}
+
+fn collect_alias_references_from(
+    ty: &DataType,
+    structs: &HashMap<NamedReference, &NamedDataType>,
+    targets: &mut Vec<NamedReference>,
+) {
+    match ty {
+        DataType::Primitive(_)
+        | DataType::Generic(_)
+        | DataType::Reference(Reference::Opaque(_)) => {}
+        DataType::Nullable(inner) => collect_alias_references_from(inner, structs, targets),
+        DataType::List(list) => collect_alias_references_from(&list.ty, structs, targets),
+        DataType::Map(map) => {
+            collect_alias_references_from(map.key_ty(), structs, targets);
+            collect_alias_references_from(map.value_ty(), structs, targets);
+        }
+        DataType::Tuple(tuple) => tuple
+            .elements
+            .iter()
+            .for_each(|ty| collect_alias_references_from(ty, structs, targets)),
+        DataType::Struct(strct) => collect_alias_references(&strct.fields, structs, targets),
+        // A custom type is a real Elm type, not an expansion, so recursion
+        // through an enum is allowed.
+        DataType::Enum(_) => {}
+        DataType::Intersection(types) => types
+            .iter()
+            .for_each(|ty| collect_alias_references_from(ty, structs, targets)),
+        DataType::Reference(Reference::Named(reference)) => match &reference.inner {
+            NamedReferenceType::Inline { dt, .. } => {
+                collect_alias_references_from(dt, structs, targets);
+            }
+            NamedReferenceType::Reference { generics, .. } => {
+                let reference = reference.with_generics(Vec::new());
+                if structs.contains_key(&reference) {
+                    targets.push(reference);
+                }
+                generics
+                    .iter()
+                    .for_each(|(_, ty)| collect_alias_references_from(ty, structs, targets));
+            }
+            // The reference resolver reports an inline cycle on its own.
+            NamedReferenceType::Recursive(_) => {}
+        },
+    }
+}
+
+fn rust_type_path(ndt: &NamedDataType) -> String {
+    if ndt.module_path.is_empty() {
+        ndt.name.to_string()
+    } else {
+        format!("{}::{}", ndt.module_path, ndt.name)
+    }
 }

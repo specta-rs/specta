@@ -349,6 +349,79 @@ fn unsupported_types_return_errors() {
     assert!(module.unwrap_err().to_string().contains("module name"));
 }
 
+#[derive(Type)]
+struct RecursiveNode {
+    value: String,
+    next: Option<Box<RecursiveNode>>,
+}
+
+#[derive(Type)]
+struct MutualLeft {
+    right: Option<Box<MutualRight>>,
+}
+
+#[derive(Type)]
+struct MutualRight {
+    left: Option<Box<MutualLeft>>,
+}
+
+#[derive(Type)]
+enum RecursiveTree {
+    Leaf,
+    Branch(Box<RecursiveTree>, Box<RecursiveTree>),
+}
+
+#[derive(Type)]
+struct HoldsTree {
+    tree: RecursiveTree,
+}
+
+#[test]
+fn recursive_record_aliases_are_errors() {
+    let project = TestProject::new();
+
+    for (label, types) in [
+        ("direct", Types::default().register::<RecursiveNode>()),
+        (
+            "mutual",
+            Types::default()
+                .register::<MutualLeft>()
+                .register::<MutualRight>(),
+        ),
+    ] {
+        let error = project
+            .init(types)
+            .export(exporter::SingleFile("Types"))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("cannot refer back to itself"),
+            "{label}: {error}"
+        );
+    }
+}
+
+#[test]
+fn recursive_custom_types_still_export() {
+    let project = TestProject::new();
+    let files = project.export(
+        Types::default()
+            .register::<RecursiveTree>()
+            .register::<HoldsTree>(),
+        exporter::SingleFile("Types"),
+    );
+    let source = render(&files);
+    assert!(
+        source.contains(
+            "type RecursiveTree
+    = Leaf
+    | Branch ( RecursiveTree, RecursiveTree )"
+        ),
+        "{source}"
+    );
+    assert!(source.contains("tree: RecursiveTree"), "{source}");
+    project.assert_compiles();
+}
+
 #[test]
 fn missing_elm_json_is_an_error() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".temp");
