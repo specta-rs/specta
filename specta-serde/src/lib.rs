@@ -578,6 +578,14 @@ impl specta::Format for PhasesFormat {
         types: &'a Types,
         dt: &'a DataType,
     ) -> Result<Cow<'a, DataType>, FormatError> {
+        // A primitive, container or plain reference is unchanged, and the
+        // caller descends into it. Answering that first keeps the body index
+        // below out of the walk's hot path, which visits far more of those
+        // nodes than containers.
+        if unchanged_by_map_type(dt, types) {
+            return Ok(Cow::Borrowed(dt));
+        }
+
         // A declaration body in a graph from `map_types` is already formatted,
         // which `prefer_registered_definition` would conclude only after
         // running the whole pipeline on it and discarding the result.
@@ -592,10 +600,6 @@ impl specta::Format for PhasesFormat {
             && is_phase_wrapper(wrapper)
         {
             return Ok(Cow::Owned(dt.clone()));
-        }
-
-        if unchanged_by_map_type(dt, types) {
-            return Ok(Cow::Borrowed(dt));
         }
 
         let map = || {
