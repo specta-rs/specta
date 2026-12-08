@@ -12,11 +12,13 @@ macro_rules! register {
     }};
 }
 
+mod attributes;
 mod bound;
 mod bound_nested;
 mod builtin_wire_mappings;
 mod core_type_impls;
 mod csharp;
+mod declaration_body;
 mod declaration_identity;
 mod duplicate_names;
 mod effect;

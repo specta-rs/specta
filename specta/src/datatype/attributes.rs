@@ -7,8 +7,6 @@ use std::{
     sync::Arc,
 };
 
-use crate::hash::FastHashMap;
-
 trait DynAttributeValue: Send + Sync {
     fn value_any(&self) -> &dyn Any;
     fn eq_dyn(&self, other: &dyn DynAttributeValue) -> bool;
@@ -55,21 +53,28 @@ where
 /// [`fmt::Debug`] so attributes remain comparable, hashable, and printable as
 /// part of the surrounding datatype graph.
 ///
-#[derive(Default)]
-pub struct Attributes(FastHashMap<Cow<'static, str>, Arc<dyn DynAttributeValue>>);
-
-impl Clone for Attributes {
-    fn clone(&self) -> Self {
-        Self(
-            self.0
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        )
-    }
-}
+// A node carries a handful of entries at most, so the entries live in a vector
+// and lookups scan it. That beats hashing the key on every lookup, which
+// exporters and formats do many times per node, and cloning copies one
+// allocation instead of rebuilding a table.
+#[derive(Default, Clone)]
+pub struct Attributes(Vec<(Cow<'static, str>, Arc<dyn DynAttributeValue>)>);
 
 impl Attributes {
+    fn find(&self, key: &str) -> Option<&Arc<dyn DynAttributeValue>> {
+        self.0
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, value)| value)
+    }
+
+    fn insert_value(&mut self, key: Cow<'static, str>, value: Arc<dyn DynAttributeValue>) {
+        match self.0.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, slot)) => *slot = value,
+            None => self.0.push((key, value)),
+        }
+    }
+
     /// Returns the number of stored attribute entries.
     pub fn len(&self) -> usize {
         self.0.len()
@@ -90,8 +95,7 @@ impl Attributes {
     where
         T: Any + Clone + Eq + Hash + fmt::Debug + Send + Sync + 'static,
     {
-        self.0
-            .insert(key.into(), Arc::new(NamedAttributeValue(value)));
+        self.insert_value(key.into(), Arc::new(NamedAttributeValue(value)));
     }
 
     /// Extends `self` with entries from `other`.
@@ -100,19 +104,29 @@ impl Attributes {
     /// replaces the existing entry in `self`.
     ///
     pub fn extend(&mut self, other: Self) {
-        self.0.extend(other.0);
+        if self.0.is_empty() {
+            self.0 = other.0;
+            return;
+        }
+        for (key, value) in other.0 {
+            self.insert_value(key, value);
+        }
     }
 
     /// Removes the entry under `key`, returning `true` when an entry was
     /// present.
     ///
     pub fn remove(&mut self, key: &str) -> bool {
-        self.0.remove(key).is_some()
+        self.0
+            .iter()
+            .position(|(k, _)| k == key)
+            .map(|index| self.0.swap_remove(index))
+            .is_some()
     }
 
     /// Returns `true` if an attribute entry is present for `key`.
     pub fn contains_key(&self, key: &str) -> bool {
-        self.0.contains_key(key)
+        self.find(key).is_some()
     }
 
     /// Returns the raw type-erased value for a named attribute.
@@ -121,7 +135,19 @@ impl Attributes {
     /// Prefer [`Attributes::get_as`] when you know the concrete type.
     ///
     pub fn get(&self, key: &str) -> Option<&dyn Any> {
-        self.0.get(key).map(|value| value.value_any())
+        self.find(key).map(|value| value.value_any())
+    }
+
+    /// Iterates over the stored entries as `(key, value)` pairs, in no
+    /// particular order.
+    ///
+    /// Reading every entry once is cheaper than probing for many keys that are
+    /// mostly absent, which is what a consumer that understands a whole family
+    /// of attributes would otherwise do.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &dyn Any)> {
+        self.0
+            .iter()
+            .map(|(key, value)| (key.as_ref(), value.value_any()))
     }
 
     /// Returns a typed reference to the named attribute value.
@@ -130,19 +156,19 @@ impl Attributes {
     /// different type than `T`.
     ///
     pub fn get_as<T: Any + 'static>(&self, key: &str) -> Option<&T> {
-        self.0
-            .get(key)
+        self.find(key)
             .and_then(|value| value.value_any().downcast_ref::<T>())
     }
 }
 
 impl PartialEq for Attributes {
     fn eq(&self, other: &Self) -> bool {
+        // Keys are unique, so equal lengths plus every entry of `self` matching
+        // one of `other` means the two hold the same entries in any order.
         self.0.len() == other.0.len()
             && self.0.iter().all(|(key, value)| {
                 other
-                    .0
-                    .get(key)
+                    .find(key)
                     .is_some_and(|other| value.eq_dyn(other.as_ref()))
             })
     }
@@ -173,7 +199,7 @@ impl Hash for Attributes {
 impl fmt::Debug for Attributes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut entries = self.0.iter().collect::<Vec<_>>();
-        entries.sort_by_key(|(left, _)| *left);
+        entries.sort_by(|(left, _), (right, _)| left.cmp(right));
 
         let mut map = f.debug_map();
         for (key, value) in entries {

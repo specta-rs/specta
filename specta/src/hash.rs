@@ -68,3 +68,4 @@ impl Hasher for FastHasher {
 
 pub(crate) type FastBuildHasher = BuildHasherDefault<FastHasher>;
 pub(crate) type FastHashMap<K, V> = std::collections::HashMap<K, V, FastBuildHasher>;
+pub(crate) type FastHashSet<T> = std::collections::HashSet<T, FastBuildHasher>;

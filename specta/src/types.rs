@@ -3,8 +3,9 @@ use std::{
     borrow::Cow,
     collections::hash_map,
     fmt,
-    ops::Range,
+    ops::{Deref, DerefMut, Range},
     panic::{self, AssertUnwindSafe, Location},
+    sync::OnceLock,
 };
 
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
         self, DataType, Deprecated, Fields, Generic, GenericDefinition, NamedDataType, NamedId,
         NamedReference, NamedReferenceType, RecursiveInlineFrame, Reference,
     },
-    hash::FastHashMap,
+    hash::{FastHashMap, FastHashSet},
 };
 
 /// One entry in [`Types`].
@@ -97,6 +98,66 @@ impl Slot {
     }
 }
 
+/// The entries of [`Types`], with an index of where their bodies live.
+///
+/// The index answers [`Types::is_declaration_body`]. It is built on first use
+/// and dropped by any mutable access to the entries, because only a mutation
+/// can add, move or remove a body, so a stale index is never observed.
+#[derive(Default)]
+pub(crate) struct Slots {
+    map: FastHashMap<NamedId, Slot>,
+    /// Addresses of the completed bodies, shifted right by three bits because
+    /// the low bits of an aligned address carry no information for the hasher.
+    bodies: OnceLock<FastHashSet<usize>>,
+}
+
+impl Slots {
+    fn body_key(dt: &DataType) -> usize {
+        std::ptr::from_ref(dt).addr() >> 3
+    }
+
+    fn bodies(&self) -> &FastHashSet<usize> {
+        self.bodies.get_or_init(|| {
+            self.map
+                .values()
+                .filter_map(|slot| slot.ndt()?.ty.as_ref())
+                .map(Self::body_key)
+                .collect()
+        })
+    }
+}
+
+impl Deref for Slots {
+    type Target = FastHashMap<NamedId, Slot>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl DerefMut for Slots {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.bodies.take();
+        &mut self.map
+    }
+}
+
+impl Clone for Slots {
+    fn clone(&self) -> Self {
+        // The clone's bodies live at new addresses, so the index is not copied.
+        Self {
+            map: self.map.clone(),
+            bodies: OnceLock::new(),
+        }
+    }
+}
+
+impl fmt::Debug for Slots {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.map.fmt(f)
+    }
+}
+
 /// Collection of named datatypes that can be exported together.
 ///
 /// Resolving a [`Type`] adds every named type it depends on to this collection.
@@ -119,7 +180,7 @@ pub struct Types {
     /// definition is currently being resolved. This lets recursive definitions
     /// refer to the in-progress type without re-entering resolution
     /// indefinitely.
-    pub(crate) types: FastHashMap<NamedId, Slot>,
+    pub(crate) types: Slots,
 
     /// Cached count of [`Slot::Done`] entries in [`Self::types`].
     ///
@@ -1301,6 +1362,20 @@ impl Types {
         reference
     }
 
+    /// Returns whether `dt` is the body of one of the completed declarations
+    /// in this collection, compared by address.
+    ///
+    /// [`Types::format`] hands a [`Format`] each declaration body as it is
+    /// stored in the graph the format mapped, so this tells a format that it is
+    /// looking at a declaration rather than a copy or a nested datatype. An equal
+    /// datatype stored anywhere else is not a body.
+    ///
+    /// The first call indexes the bodies; later calls are constant time until
+    /// the collection is next modified.
+    pub fn is_declaration_body(&self, dt: &DataType) -> bool {
+        self.types.bodies().contains(&Slots::body_key(dt))
+    }
+
     /// Gets the named datatype targeted by a [`NamedReference`].
     ///
     /// Returns `None` if the reference is unknown or currently only has an
@@ -1375,7 +1450,7 @@ impl Types {
         }
 
         self.roots.extend(other.roots.iter().cloned());
-        for (id, incoming) in &other.types {
+        for (id, incoming) in other.types.iter() {
             let action = match self.types.get(id) {
                 None => {
                     if incoming.is_done() {
@@ -1493,7 +1568,7 @@ impl Types {
     where
         F: FnMut(NamedDataType) -> NamedDataType,
     {
-        self.types = std::mem::take(&mut self.types)
+        *self.types = std::mem::take(&mut *self.types)
             .into_iter()
             .map(|(id, slot)| {
                 let slot = match slot {
