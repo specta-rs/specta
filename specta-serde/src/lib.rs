@@ -128,6 +128,7 @@ use specta::{
 
 mod error;
 mod inflection;
+mod keys;
 mod parser;
 mod phased;
 mod repr;
@@ -139,6 +140,7 @@ use phased::PhasedTy;
 use repr::EnumRepr;
 
 pub use error::Error;
+pub use keys::{DeserializeKey, DeserializeKeys, OpenReason, ValueKind, deserialize_keys};
 pub use phased::{Phased, phased};
 
 /// Selects which directional type shape to use with [`PhasesFormat`].

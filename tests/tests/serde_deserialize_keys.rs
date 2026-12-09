@@ -1,0 +1,344 @@
+// `specta_serde::deserialize_keys`: the top-level keys serde reads when it
+// deserializes a struct, which a query-string or form consumer needs exactly.
+
+use std::{collections::HashMap, fmt::Write as _};
+
+use serde::{Deserialize, Deserializer};
+use specta::{Type, Types};
+use specta_serde::{DeserializeKeys, ValueKind, deserialize_keys};
+
+fn keys_of<T: Type>() -> DeserializeKeys {
+    let mut types = Types::default();
+    let dt = T::definition(&mut types);
+    deserialize_keys(&types, &dt).expect("the fixture's serde attributes are well formed")
+}
+
+fn render(keys: &DeserializeKeys) -> String {
+    let mut out = String::new();
+    for key in &keys.keys {
+        let value = match key.value {
+            ValueKind::Single => "single",
+            ValueKind::Sequence => "sequence",
+            ValueKind::Other => "other",
+            _ => "unknown",
+        };
+        let _ = write!(out, "{} ({value}", key.name);
+        if key.optional {
+            out.push_str(", optional");
+        }
+        if key.ty.is_none() {
+            out.push_str(", no type");
+        }
+        out.push(')');
+        if !key.aliases.is_empty() {
+            let _ = write!(out, " aliases {}", key.aliases.join(", "));
+        }
+        if !key.through.is_empty() {
+            let _ = write!(out, " through {}", key.through.join("."));
+        }
+        out.push('\n');
+    }
+    for reason in &keys.open {
+        let _ = writeln!(out, "open: {reason}");
+    }
+    if keys.deny_unknown_fields {
+        out.push_str("deny_unknown_fields\n");
+    }
+    out
+}
+
+/// vegify's catalog page, as `GET /api/content/recipes` deserializes it.
+#[derive(Type, Deserialize, Default)]
+#[specta(collect = false)]
+#[serde(rename_all = "camelCase", default)]
+struct Page {
+    sort: Sort,
+    cursor: Option<String>,
+    cursor_name: Option<String>,
+    limit: Option<u32>,
+    initial: Option<String>,
+}
+
+#[derive(Type, Deserialize, Default)]
+#[specta(collect = false)]
+#[serde(rename_all = "camelCase")]
+enum Sort {
+    #[default]
+    Newest,
+    Oldest,
+    NameAsc,
+    NameDesc,
+}
+
+/// A low-latency HLS playlist request's delivery directives.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct BlockingReload {
+    #[serde(rename = "_HLS_msn")]
+    msn: Option<u64>,
+    #[serde(rename = "_HLS_part")]
+    part: Option<u64>,
+    #[serde(rename = "_HLS_skip")]
+    skip: Option<Skip>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+enum Skip {
+    #[serde(rename = "YES")]
+    Yes,
+    #[serde(rename = "v2")]
+    V2,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Search {
+    q: String,
+    #[serde(alias = "p", alias = "pg")]
+    page: Option<u32>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Outer {
+    a: u32,
+    #[serde(flatten)]
+    inner: Inner,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(rename_all = "kebab-case")]
+struct Inner {
+    b_value: u32,
+    #[serde(flatten)]
+    deeper: Deeper,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Deeper {
+    c: Option<u32>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct WithOptionalFlatten {
+    a: u32,
+    #[serde(flatten)]
+    extra: Option<Extra>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Extra {
+    x: u32,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct OpenMap {
+    a: u32,
+    #[serde(flatten)]
+    rest: HashMap<String, String>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct FlattenedEnum {
+    a: u32,
+    #[serde(flatten)]
+    by: Lookup,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+enum Lookup {
+    ById(u64),
+    ByName(String),
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Skips {
+    a: u32,
+    #[serde(skip)]
+    b: u32,
+    #[serde(skip_deserializing)]
+    c: u32,
+    #[specta(skip)]
+    d: Option<bool>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Paged<T> {
+    #[serde(flatten)]
+    filter: T,
+    page: Option<u32>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct TagFilter {
+    tag: Vec<String>,
+    kind: Option<Sort>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Node {
+    a: u32,
+    #[serde(flatten)]
+    next: Option<Box<Node>>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(deny_unknown_fields)]
+struct Strict {
+    a: u32,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct DenyInFlatten {
+    a: u32,
+    #[serde(flatten)]
+    strict: Strict,
+}
+
+fn upper<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(|value| value.map(|s| s.to_uppercase()))
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct Id(String);
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Values {
+    id: Id,
+    ids: Vec<Id>,
+    lookup: Lookup,
+    pair: (u32, u32),
+    #[serde(deserialize_with = "upper")]
+    shout: Option<String>,
+    #[specta(type = String)]
+    overridden: u64,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct PageWire {
+    from_wire: String,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(from = "PageWire")]
+struct PageFrom {
+    value: String,
+}
+
+impl From<PageWire> for PageFrom {
+    fn from(wire: PageWire) -> Self {
+        Self {
+            value: wire.from_wire,
+        }
+    }
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[specta(type = String)]
+struct OverriddenContainer {
+    a: u32,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct OverriddenFlatten {
+    a: u32,
+    #[serde(flatten)]
+    #[specta(type = HashMap<String, String>)]
+    rest: Extra,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Tuple(u32, u32);
+
+#[test]
+fn deserialize_keys_for_each_shape() {
+    let cases = [
+        ("page", keys_of::<Page>()),
+        ("blocking_reload", keys_of::<BlockingReload>()),
+        ("alias", keys_of::<Search>()),
+        ("nested_flatten", keys_of::<Outer>()),
+        ("optional_flatten", keys_of::<WithOptionalFlatten>()),
+        ("flattened_map", keys_of::<OpenMap>()),
+        ("flattened_enum", keys_of::<FlattenedEnum>()),
+        ("skips", keys_of::<Skips>()),
+        ("generic_flatten", keys_of::<Paged<TagFilter>>()),
+        ("cycle", keys_of::<Node>()),
+        ("deny_unknown_fields", keys_of::<Strict>()),
+        ("deny_unknown_fields_in_flatten", keys_of::<DenyInFlatten>()),
+        ("values", keys_of::<Values>()),
+        ("from_conversion", keys_of::<PageFrom>()),
+        ("overridden_container", keys_of::<OverriddenContainer>()),
+        ("overridden_flatten", keys_of::<OverriddenFlatten>()),
+        ("tuple", keys_of::<Tuple>()),
+    ];
+    let mut out = String::new();
+    for (name, keys) in &cases {
+        let _ = writeln!(out, "## {name}\n{}", render(keys));
+    }
+    insta::assert_snapshot!("deserialize-keys-shapes", out);
+}
+
+macro_rules! rename_all_fixtures {
+    ($($ident:ident => $rule:literal),* $(,)?) => {
+        $(
+            #[derive(Type, Deserialize)]
+            #[specta(collect = false)]
+            #[serde(rename_all = $rule)]
+            struct $ident {
+                user_id: u32,
+                html2text: u32,
+                x: u32,
+                #[serde(rename = "Kept_As-Is")]
+                renamed: u32,
+                #[serde(alias = "old_name")]
+                new_name: u32,
+            }
+        )*
+
+        fn rename_all_cases() -> Vec<(&'static str, DeserializeKeys)> {
+            vec![$(($rule, keys_of::<$ident>())),*]
+        }
+    };
+}
+
+rename_all_fixtures! {
+    Lower => "lowercase",
+    Upper => "UPPERCASE",
+    Pascal => "PascalCase",
+    Camel => "camelCase",
+    Snake => "snake_case",
+    ScreamingSnake => "SCREAMING_SNAKE_CASE",
+    Kebab => "kebab-case",
+    ScreamingKebab => "SCREAMING-KEBAB-CASE",
+}
+
+#[test]
+fn deserialize_keys_under_every_rename_all_rule() {
+    let mut out = String::new();
+    for (rule, keys) in rename_all_cases() {
+        let _ = writeln!(out, "## {rule}\n{}", render(&keys));
+    }
+    insta::assert_snapshot!("deserialize-keys-rename-all", out);
+}

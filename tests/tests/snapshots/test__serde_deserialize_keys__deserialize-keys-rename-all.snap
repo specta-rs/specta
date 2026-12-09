@@ -1,0 +1,59 @@
+---
+source: tests/tests/serde_deserialize_keys.rs
+expression: out
+---
+## lowercase
+user_id (single)
+html2text (single)
+x (single)
+Kept_As-Is (single)
+new_name (single) aliases old_name
+
+## UPPERCASE
+USER_ID (single)
+HTML2TEXT (single)
+X (single)
+Kept_As-Is (single)
+NEW_NAME (single) aliases old_name
+
+## PascalCase
+UserId (single)
+Html2text (single)
+X (single)
+Kept_As-Is (single)
+NewName (single) aliases old_name
+
+## camelCase
+userId (single)
+html2text (single)
+x (single)
+Kept_As-Is (single)
+newName (single) aliases old_name
+
+## snake_case
+user_id (single)
+html2text (single)
+x (single)
+Kept_As-Is (single)
+new_name (single) aliases old_name
+
+## SCREAMING_SNAKE_CASE
+USER_ID (single)
+HTML2TEXT (single)
+X (single)
+Kept_As-Is (single)
+NEW_NAME (single) aliases old_name
+
+## kebab-case
+user-id (single)
+html2text (single)
+x (single)
+Kept_As-Is (single)
+new-name (single) aliases old_name
+
+## SCREAMING-KEBAB-CASE
+USER-ID (single)
+HTML2TEXT (single)
+X (single)
+Kept_As-Is (single)
+NEW-NAME (single) aliases old_name

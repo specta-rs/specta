@@ -1,0 +1,78 @@
+---
+source: tests/tests/serde_deserialize_keys.rs
+expression: out
+---
+## page
+sort (single, optional)
+cursor (single, optional)
+cursorName (single, optional)
+limit (single, optional)
+initial (single, optional)
+
+## blocking_reload
+_HLS_msn (single, optional)
+_HLS_part (single, optional)
+_HLS_skip (single, optional)
+
+## alias
+q (single)
+page (single, optional) aliases p, pg
+
+## nested_flatten
+a (single)
+b-value (single) through inner
+c (single, optional) through inner.deeper
+
+## optional_flatten
+a (single)
+x (single, optional) through extra
+
+## flattened_map
+a (single)
+open: a flattened map at `rest`
+
+## flattened_enum
+a (single)
+open: a flattened enum at `by`
+
+## skips
+a (single)
+d (other, optional, no type)
+
+## generic_flatten
+tag (sequence) through filter
+kind (single, optional) through filter
+page (single, optional)
+
+## cycle
+a (single)
+
+## deny_unknown_fields
+a (single)
+deny_unknown_fields
+
+## deny_unknown_fields_in_flatten
+a (single)
+a (single) through strict
+open: a flattened struct with `deny_unknown_fields` at `strict`
+
+## values
+id (single)
+ids (sequence)
+lookup (other)
+pair (other)
+shout (other)
+overridden (other)
+
+## from_conversion
+from_wire (single)
+
+## overridden_container
+open: not a struct with named fields
+
+## overridden_flatten
+a (single)
+open: a `#[specta(type = ...)]` override at `rest`
+
+## tuple
+open: not a struct with named fields
