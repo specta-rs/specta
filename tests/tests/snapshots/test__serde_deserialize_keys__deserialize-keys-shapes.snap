@@ -68,7 +68,14 @@ overridden (other)
 from_wire (single)
 
 ## overridden_container
-open: not a struct with named fields
+open: a `#[specta(type = ...)]` override
+
+## overridden_to_struct
+open: a `#[specta(type = ...)]` override
+
+## flatten_overridden_to_struct
+b (single)
+open: a `#[specta(type = ...)]` override at `inner`
 
 ## overridden_flatten
 a (single)

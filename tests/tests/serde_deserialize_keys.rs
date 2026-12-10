@@ -259,6 +259,24 @@ struct OverriddenContainer {
     a: u32,
 }
 
+// An override naming a struct with named fields must not have that struct's
+// keys reported as the ones serde reads: serde reads `a`, not `x`.
+// https://github.com/specta-rs/specta/pull/669
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[specta(type = Extra)]
+struct OverriddenToStruct {
+    a: u32,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct FlattenOverriddenToStruct {
+    b: u32,
+    #[serde(flatten)]
+    inner: OverriddenToStruct,
+}
+
 #[derive(Type, Deserialize)]
 #[specta(collect = false)]
 struct OverriddenFlatten {
@@ -290,6 +308,11 @@ fn deserialize_keys_for_each_shape() {
         ("values", keys_of::<Values>()),
         ("from_conversion", keys_of::<PageFrom>()),
         ("overridden_container", keys_of::<OverriddenContainer>()),
+        ("overridden_to_struct", keys_of::<OverriddenToStruct>()),
+        (
+            "flatten_overridden_to_struct",
+            keys_of::<FlattenOverriddenToStruct>(),
+        ),
         ("overridden_flatten", keys_of::<OverriddenFlatten>()),
         ("tuple", keys_of::<Tuple>()),
     ];

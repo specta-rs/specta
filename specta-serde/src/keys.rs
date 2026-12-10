@@ -208,11 +208,7 @@ impl Walker<'_> {
                         self.open_hidden(through, root);
                         return Ok(());
                     };
-                    if ndt
-                        .attributes
-                        .iter()
-                        .any(|(key, _)| key.starts_with("serde:container:"))
-                    {
+                    if ndt.attributes.contains_key("specta:type_override") {
                         self.out.open.push(OpenReason::TypeOverride {
                             through: through.to_vec(),
                         });

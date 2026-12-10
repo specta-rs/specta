@@ -392,13 +392,20 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // `#[specta(type = ..)]` replaces the struct/enum node the container
     // attributes are normally written to, so they are written to the declaration
     // instead, with the same lowering. Which of them still apply to the replaced
-    // shape is the format's decision, not the derive's.
+    // shape is the format's decision, not the derive's. The declaration is also
+    // marked as overridden, so a format can tell the body isn't the shape the
+    // type's own (de)serialize impls use, even when there are no serde attributes.
     let declaration_attributes = if container_attrs.r#type.is_some() {
-        serde::lower_declaration_attributes(
+        let type_override = "specta:type_override";
+        let serde_attrs = serde::lower_declaration_attributes(
             &names.ty,
             AttributeTarget::Statements(quote!(attributes)),
             retained_attrs(raw_attrs, &container_attrs.skip_attrs),
-        )?
+        )?;
+        Some(quote! {
+            attributes.insert(#type_override, true);
+            #serde_attrs
+        })
     } else {
         None
     };
