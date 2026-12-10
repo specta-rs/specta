@@ -67,18 +67,18 @@ overridden (other)
 from_wire (single)
 
 ## overridden_container
-open: a `#[specta(type = ...)]` override
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override
 
 ## overridden_to_struct
-open: a `#[specta(type = ...)]` override
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override
 
 ## flatten_overridden_to_struct
 b (single)
-open: a `#[specta(type = ...)]` override at `inner`
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `inner`
 
 ## overridden_flatten
 a (single)
-open: a `#[specta(type = ...)]` override at `rest`
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `rest`
 
 ## tuple
 open: not a struct with named fields
@@ -103,11 +103,11 @@ nullable (single, optional)
 
 ## inline_flatten_override
 b (single)
-open: a `#[specta(type = ...)]` override at `inner`
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `inner`
 
 ## flatten_inline_overridden
 b (single)
-open: a `#[specta(type = ...)]` override at `inner`
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `inner`
 
 ## inline_field_override
 x (other)
@@ -115,7 +115,7 @@ x (other)
 ## transparent_overrides
 tags (other)
 shouted (other)
-open: a `#[specta(type = ...)]` override at `wrapped`
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `wrapped`
 
 ## flatten_codec
 a (single)
@@ -181,6 +181,27 @@ deny_unknown_fields
 ## default_flatten
 a (single)
 x (single) through extra
+
+## option_spellings
+alias (single, optional)
+boxed (single, optional)
+transparent (single, optional)
+v (single, optional) through generic
+newtype (single)
+
+## lists
+array (other)
+newtype (other)
+transparent (sequence)
+
+## growing_generics
+w (single) through next
+open: a flattened field of unknown shape at `next.chain`
+
+## specta_transparent
+q (single) through tuple
+page (single, optional) aliases p, pg through tuple
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `named`
 
 ## newtype_root
 q (single)

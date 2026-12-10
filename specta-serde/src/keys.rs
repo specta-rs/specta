@@ -105,7 +105,8 @@ pub enum ValueKind {
 pub enum OpenReason {
     /// The type is not a struct with named fields.
     NotNamedStruct,
-    /// A `#[specta(type = ...)]` override hides the shape serde deserializes.
+    /// A `#[specta(type = ...)]` override, or a `#[specta(transparent)]` that
+    /// serde doesn't share, hides the shape serde deserializes.
     TypeOverride {
         /// The flattened fields that lead to the override.
         through: Vec<String>,
@@ -120,8 +121,9 @@ pub enum OpenReason {
         /// The flattened fields that lead to the enum.
         through: Vec<String>,
     },
-    /// A flattened field whose type the graph does not resolve to a struct, or
-    /// whose `deserialize_with` or `with` codec decides what it reads.
+    /// A flattened field whose type the graph does not resolve to a struct,
+    /// whose `deserialize_with` or `with` codec decides what it reads, or
+    /// whose generics grow on every step of a flatten chain.
     FlattenedHidden {
         /// The flattened fields that lead to it.
         through: Vec<String>,
@@ -132,7 +134,10 @@ impl fmt::Display for OpenReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (what, through) = match self {
             Self::NotNamedStruct => return f.write_str("not a struct with named fields"),
-            Self::TypeOverride { through } => ("a `#[specta(type = ...)]` override", through),
+            Self::TypeOverride { through } => (
+                "a `#[specta(type = ...)]` or `#[specta(transparent)]` override",
+                through,
+            ),
             Self::FlattenedMap { through } => ("a flattened map", through),
             Self::FlattenedEnum { through } => ("a flattened enum", through),
             Self::FlattenedHidden { through } => ("a flattened field of unknown shape", through),
@@ -187,7 +192,8 @@ pub fn deserialize_keys(types: &Types, dt: &DataType) -> Result<DeserializeKeys,
 }
 
 /// The attribute the derive writes on a declaration or field whose datatype a
-/// `#[specta(type = ...)]` override replaced.
+/// `#[specta(type = ...)]` override replaced, or on a `#[specta(transparent)]`
+/// declaration whose exported newtype isn't the struct serde reads.
 const TYPE_OVERRIDE: &str = "specta:type_override";
 
 struct Walker<'a> {
@@ -280,8 +286,15 @@ impl Walker<'_> {
                         declaration_key(&reference),
                         generics.iter().map(|(_, ty)| ty.clone()).collect(),
                     );
-                    if !self.visits.enter(identity.clone()) {
+                    if self.visits.active.contains(&identity) {
                         // A cycle through flatten adds no keys serde could read.
+                        return Ok(false);
+                    }
+                    if !self.visits.enter(identity.clone()) {
+                        // Generics that grow on every step look like unbounded
+                        // recursion, but the chain may still end, so its keys
+                        // are unknown rather than absent.
+                        self.open_hidden(through, root);
                         return Ok(false);
                     }
                     entered.push(identity);
@@ -394,17 +407,21 @@ impl Walker<'_> {
             }
 
             let codec = has_codec(field);
-            // `field.optional` is `#[specta(optional)]`, which serde ignores.
+            // The field's own type, when the graph shows the one serde reads.
+            let ty = field
+                .ty
+                .as_ref()
+                .filter(|_| !codec && !field.attributes.contains_key(TYPE_OVERRIDE));
+            // `field.optional` is `#[specta(optional)]`, which serde ignores. A
+            // missing field without a codec is read as `None` by any type that
+            // ends in an `Option`, however it is spelled, and the derive also
+            // records a field declared as one, whatever the graph shows.
             let optional = all_optional
                 || container_default
                 || SerdeFieldAttrs::defaults_on_deserialize(&field.attributes)
-                || (field.attributes.contains_key("specta:nullable") && !codec);
-            let value = match &field.ty {
-                Some(ty) if !codec && !field.attributes.contains_key(TYPE_OVERRIDE) => {
-                    self.classify(ty)
-                }
-                _ => ValueKind::Other,
-            };
+                || (!codec && field.attributes.contains_key("specta:nullable"))
+                || ty.is_some_and(|ty| self.accepts_missing(ty, &mut Vec::new()));
+            let value = ty.map_or(ValueKind::Other, |ty| self.classify(ty));
             entries.push(Entry::Key(DeserializeKey {
                 name: phase_field_key(name, attrs.as_ref(), rule, MODE)?.into_owned(),
                 aliases: attrs.map(|attrs| attrs.aliases).unwrap_or_default(),
@@ -481,6 +498,67 @@ impl Walker<'_> {
         });
     }
 
+    /// Whether serde reads a missing field of type `ty` as `None`: serde
+    /// answers `deserialize_option` for a missing field with `visit_none`, so
+    /// that holds for any type that deserializes through an `Option`, but not
+    /// through a newtype struct, which asks for a value.
+    fn accepts_missing(&self, ty: &DataType, seen: &mut Vec<NamedReference>) -> bool {
+        if let Ok(Some(deserialize)) = resolve_phased_type(ty, MODE, "") {
+            return self.accepts_missing(&deserialize, seen);
+        }
+        if let Ok(Some(converted)) = conversion_datatype_for_mode(ty, MODE)
+            && converted != *ty
+        {
+            return self.accepts_missing(&converted, seen);
+        }
+        match ty {
+            DataType::Nullable(_) => true,
+            DataType::Struct(strct) => {
+                let transparent = SerdeContainerAttrs::from_attributes(&strct.attributes)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|attrs| attrs.transparent);
+                match sole_live_field(strct) {
+                    Ok(Some(field))
+                        if transparent
+                            && !field.attributes.contains_key(TYPE_OVERRIDE)
+                            && !has_codec(field) =>
+                    {
+                        field.attributes.contains_key("specta:nullable")
+                            || field
+                                .ty
+                                .as_ref()
+                                .is_some_and(|ty| self.accepts_missing(ty, seen))
+                    }
+                    _ => false,
+                }
+            }
+            DataType::Reference(Reference::Named(reference)) => {
+                let ndt = self.types.get(reference);
+                if ndt.is_some_and(|ndt| ndt.attributes.contains_key(TYPE_OVERRIDE)) {
+                    return false;
+                }
+                if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
+                    return self.accepts_missing(dt, seen);
+                }
+                let key = declaration_key(reference);
+                let Some(body) = ndt.and_then(|ndt| ndt.ty.as_ref()) else {
+                    return false;
+                };
+                if seen.contains(&key) {
+                    return false;
+                }
+                seen.push(key);
+                let mut body = body.clone();
+                substitute_generics(&mut body, named_reference_generics(reference));
+                let accepts = self.accepts_missing(&body, seen);
+                seen.pop();
+                accepts
+            }
+            _ => false,
+        }
+    }
+
     fn classify(&self, ty: &DataType) -> ValueKind {
         self.classify_inner(ty, &mut Vec::new())
     }
@@ -497,7 +575,8 @@ impl Walker<'_> {
         match ty {
             DataType::Primitive(_) => ValueKind::Single,
             DataType::Nullable(inner) => self.classify_inner(inner, seen),
-            DataType::List(_) => ValueKind::Sequence,
+            // serde reads a fixed-size array as a tuple, not a sequence.
+            DataType::List(list) if list.length.is_none() => ValueKind::Sequence,
             DataType::Enum(enm) if unit_only_external(enm) => ValueKind::Single,
             DataType::Struct(strct) => {
                 let transparent = SerdeContainerAttrs::from_attributes(&strct.attributes)
@@ -509,7 +588,7 @@ impl Walker<'_> {
                 } else {
                     newtype_field(strct)
                 };
-                match field {
+                let kind = match field {
                     Ok(Some(field))
                         if !field.attributes.contains_key(TYPE_OVERRIDE) && !has_codec(field) =>
                     {
@@ -519,6 +598,12 @@ impl Walker<'_> {
                             .map_or(ValueKind::Other, |ty| self.classify_inner(ty, seen))
                     }
                     _ => ValueKind::Other,
+                };
+                // A newtype goes through `deserialize_newtype_struct`, which a
+                // format such as `serde_html_form` fills from one value only.
+                match kind {
+                    ValueKind::Sequence if !transparent => ValueKind::Other,
+                    kind => kind,
                 }
             }
             DataType::Reference(Reference::Named(reference)) => {

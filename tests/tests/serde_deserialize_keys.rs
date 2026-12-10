@@ -607,6 +607,101 @@ struct DenyRootOverMap {
     later: Later,
 }
 
+type MaybeU32 = Option<u32>;
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct TransparentOption(Option<u32>);
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct NewtypeOption(Option<u32>);
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Generic<T> {
+    v: T,
+}
+
+// serde reads a missing field as `None` whenever its type deserializes
+// through an `Option`, however that is spelled, but not through a newtype.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct OptionSpellings {
+    alias: MaybeU32,
+    boxed: Box<Option<u32>>,
+    transparent: TransparentOption,
+    #[serde(flatten)]
+    generic: Generic<Option<u32>>,
+    newtype: NewtypeOption,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct NewtypeList(Vec<u32>);
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct TransparentList {
+    items: Vec<u32>,
+}
+
+// `serde_html_form` fills neither an array nor a newtype from a repeated key.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Lists {
+    array: [u32; 2],
+    newtype: NewtypeList,
+    transparent: TransparentList,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Chain<T> {
+    #[serde(flatten)]
+    next: T,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Holder<X> {
+    k: u32,
+    list: Vec<X>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Link {
+    w: u32,
+    #[serde(flatten)]
+    chain: Chain<Holder<Link>>,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[specta(transparent)]
+struct SpectaTransparentNamed {
+    inner: Search,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[specta(transparent)]
+struct SpectaTransparentTuple(Search);
+
+// serde reads `SpectaTransparentNamed` as a struct with key `inner`, which the
+// exported newtype hides, and the tuple struct as the newtype it is.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct SpectaTransparents {
+    #[serde(flatten)]
+    named: SpectaTransparentNamed,
+    #[serde(flatten)]
+    tuple: SpectaTransparentTuple,
+}
+
 // serde ignores `default` on a flattened field, so `x` stays required.
 #[derive(Type, Deserialize)]
 #[specta(collect = false)]
@@ -678,6 +773,12 @@ fn deserialize_keys_for_each_shape() {
         ("deny_map_after_sibling", keys_of::<DenyMapAfterSibling>()),
         ("deny_root_over_map", keys_of::<DenyRootOverMap>()),
         ("default_flatten", keys_of::<DefaultFlatten>()),
+        ("option_spellings", keys_of::<OptionSpellings>()),
+        ("lists", keys_of::<Lists>()),
+        // `Chain<Holder<Link>>` inside `Chain<Link>` looks like unbounded
+        // recursion through growing generics, though serde's chain ends.
+        ("growing_generics", keys_of::<Chain<Link>>()),
+        ("specta_transparent", keys_of::<SpectaTransparents>()),
         ("newtype_root", keys_of::<NewtypeRoot>()),
     ];
     let mut out = String::new();
@@ -708,6 +809,45 @@ fn deny_unknown_fields_in_flatten_matches_serde() {
     let optional = serde_json::from_str::<DenyMapInOptionalFlatten>(junk)
         .expect("the rejection becomes `None`");
     assert!(optional.strict.is_none());
+}
+
+// Pins the serde behavior the `option_spellings`, `lists`, `growing_generics`
+// and `specta_transparent` snapshots rely on.
+#[test]
+fn optionality_values_and_wrappers_match_serde() {
+    assert!(serde_json::from_str::<OptionSpellings>(r#"{"newtype":null}"#).is_ok());
+    assert!(serde_json::from_str::<OptionSpellings>("{}").is_err());
+
+    assert!(
+        serde_json::from_str::<Lists>(r#"{"array":[1,2],"newtype":[1],"transparent":[1]}"#).is_ok()
+    );
+    #[derive(Deserialize)]
+    struct Repeated {
+        transparent: TransparentList,
+    }
+    assert!(serde_html_form::from_str::<Repeated>("transparent=1&transparent=2").is_ok());
+    #[derive(Deserialize)]
+    struct RepeatedNewtype {
+        _newtype: NewtypeList,
+    }
+    assert!(serde_html_form::from_str::<RepeatedNewtype>("_newtype=1&_newtype=2").is_err());
+    #[derive(Deserialize)]
+    struct RepeatedArray {
+        _array: [u32; 2],
+    }
+    assert!(serde_html_form::from_str::<RepeatedArray>("_array=1&_array=2").is_err());
+
+    assert!(serde_json::from_str::<Chain<Link>>(r#"{"w":1,"k":2,"list":[]}"#).is_ok());
+    assert!(serde_json::from_str::<Chain<Link>>(r#"{"w":1,"list":[]}"#).is_err());
+
+    let search = r#""q":"rust","pg":2"#;
+    assert!(
+        serde_json::from_str::<SpectaTransparents>(&format!(
+            r#"{{"inner":{{{search}}},{search}}}"#
+        ))
+        .is_ok()
+    );
+    assert!(serde_json::from_str::<SpectaTransparents>(&format!("{{{search}}}")).is_err());
 }
 
 // Pins the serde behavior the `rejected` snapshots rely on.

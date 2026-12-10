@@ -395,8 +395,8 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // shape is the format's decision, not the derive's. The declaration is also
     // marked as overridden, so a format can tell the body isn't the shape the
     // type's own (de)serialize impls use, even when there are no serde attributes.
+    let type_override = "specta:type_override";
     let declaration_attributes = if container_attrs.r#type.is_some() {
-        let type_override = "specta:type_override";
         let serde_attrs = serde::lower_declaration_attributes(
             &names.ty,
             AttributeTarget::Statements(quote!(attributes)),
@@ -406,6 +406,13 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             attributes.insert(#type_override, true);
             #serde_attrs
         })
+    } else if container_attrs.transparent
+        && !serde::is_transparent(raw_attrs.iter())?
+        && !matches!(data, Data::Struct(data) if matches!(&data.fields, syn::Fields::Unnamed(fields) if fields.unnamed.len() == 1))
+    {
+        // `#[specta(transparent)]` without serde's exports the one field as a
+        // newtype, which isn't the struct serde reads unless it is one.
+        Some(quote!(attributes.insert(#type_override, true);))
     } else {
         None
     };
