@@ -50,6 +50,18 @@ pub struct DeserializeKeys {
     /// reads every spelling first. Such a key is missing on every input, so a
     /// required one means the struct never deserializes.
     pub shadowed: Vec<DeserializeKey>,
+    /// Keys a flattened struct declares that a struct denying unknown fields
+    /// sees before anything takes them, and rejects. Such a key fails
+    /// deserialization on every input that has it, so a required one means the
+    /// struct never deserializes.
+    ///
+    /// serde reads a struct that flattens as a map, and only a plain flattened
+    /// struct takes the keys it reads out of that map. So with
+    /// `#[serde(deny_unknown_fields)]` on such a struct, it rejects the keys
+    /// of a struct that flattens in turn, which only borrows them, and those of
+    /// a sibling flattened after it. A rejection behind a flattened `Option`
+    /// only makes that field `None`, so the key stays in [`keys`](Self::keys).
+    pub rejected: Vec<DeserializeKey>,
 }
 
 /// One key serde reads, with the other spellings it accepts for it.
@@ -154,9 +166,24 @@ pub fn deserialize_keys(types: &Types, dt: &DataType) -> Result<DeserializeKeys,
         types,
         visits: FlattenedAliasVisits::default(),
         out: DeserializeKeys::default(),
+        deniers: Vec::new(),
     };
     walker.walk(dt, &[], false, true, &[])?;
-    Ok(walker.out)
+    let mut out = walker.out;
+    // A key is rejected once a struct denying unknown fields sees a spelling
+    // of it that it neither reads nor has taken by a plain flattened struct.
+    for accepted in &walker.deniers {
+        let mut kept = Vec::with_capacity(out.keys.len());
+        for mut key in out.keys {
+            if restrict(&mut key, |spelling| accepted.contains(spelling)) {
+                kept.push(key);
+            } else {
+                out.rejected.push(key);
+            }
+        }
+        out.keys = kept;
+    }
+    Ok(out)
 }
 
 /// The attribute the derive writes on a declaration or field whose datatype a
@@ -167,6 +194,10 @@ struct Walker<'a> {
     types: &'a Types,
     visits: FlattenedAliasVisits,
     out: DeserializeKeys,
+    /// For each struct whose `deny_unknown_fields` fails deserialization
+    /// outright, the spellings that never reach it or that it accepts. Any
+    /// other spelling serde hands it and it rejects.
+    deniers: Vec<Vec<String>>,
 }
 
 type Identity = (NamedReference, Vec<DataType>);
@@ -293,12 +324,17 @@ impl Walker<'_> {
                         return Ok(false);
                     }
                     let container_default = attrs.as_ref().is_some_and(|attrs| attrs.default);
-                    let plain =
+                    let (plain, accepted) =
                         self.fields(&strct, container_default, through, optional, claimed)?;
                     // A flattened plain struct is only handed its own fields,
                     // so `deny_unknown_fields` there never fires.
                     if attrs.is_some_and(|attrs| attrs.deny_unknown_fields) && (root || !plain) {
                         self.out.deny_unknown_fields = true;
+                        // Behind a flattened `Option` the rejection only makes
+                        // that field `None`.
+                        if !optional {
+                            self.deniers.push(accepted);
+                        }
                     }
                     return Ok(plain);
                 }
@@ -327,7 +363,8 @@ impl Walker<'_> {
     }
 
     /// Lists a named struct's keys and returns whether serde reads it as a
-    /// plain struct; see [`walk`](Self::walk).
+    /// plain struct, see [`walk`](Self::walk), with the spellings that never
+    /// reach it or that it, or a plain struct it flattens, reads.
     fn fields(
         &mut self,
         strct: &Struct,
@@ -335,9 +372,9 @@ impl Walker<'_> {
         through: &[String],
         all_optional: bool,
         claimed: &[String],
-    ) -> Result<bool, Error> {
+    ) -> Result<(bool, Vec<String>), Error> {
         let Fields::Named(named) = &strct.fields else {
-            return Ok(false);
+            return Ok((false, claimed.to_vec()));
         };
         let rule =
             container_rename_all_rule(&strct.attributes, MODE, "struct rename_all", "<struct>")?;
@@ -416,20 +453,16 @@ impl Walker<'_> {
                 }
             }
         }
-        Ok(plain)
+        Ok((plain, unreachable))
     }
 
     /// Records `key`, less any spelling an enclosing struct reads first.
     fn push_key(&mut self, mut key: DeserializeKey, claimed: &[String]) {
-        if spellings(&key).all(|spelling| claimed.contains(&spelling)) {
+        if restrict(&mut key, |spelling| !claimed.contains(spelling)) {
+            self.out.keys.push(key);
+        } else {
             self.out.shadowed.push(key);
-            return;
         }
-        key.aliases.retain(|alias| !claimed.contains(alias));
-        if claimed.contains(&key.name) {
-            key.name = key.aliases.remove(0);
-        }
-        self.out.keys.push(key);
     }
 
     fn open_override(&mut self, through: &[String]) {
@@ -515,6 +548,19 @@ impl Walker<'_> {
             _ => ValueKind::Other,
         }
     }
+}
+
+/// Keeps the spellings of `key` that `keep` accepts and returns true, or
+/// leaves the key untouched and returns false when it accepts none.
+fn restrict(key: &mut DeserializeKey, keep: impl Fn(&String) -> bool) -> bool {
+    if !spellings(key).any(|spelling| keep(&spelling)) {
+        return false;
+    }
+    key.aliases.retain(&keep);
+    if !keep(&key.name) {
+        key.name = key.aliases.remove(0);
+    }
+    true
 }
 
 /// Every spelling serde matches for `key`.

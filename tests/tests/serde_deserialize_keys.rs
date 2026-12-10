@@ -19,7 +19,8 @@ fn render(keys: &DeserializeKeys) -> String {
         .keys
         .iter()
         .map(|key| ("", key))
-        .chain(keys.shadowed.iter().map(|key| ("shadowed: ", key)));
+        .chain(keys.shadowed.iter().map(|key| ("shadowed: ", key)))
+        .chain(keys.rejected.iter().map(|key| ("rejected: ", key)));
     for (prefix, key) in all {
         let value = match key.value {
             ValueKind::Single => "single",
@@ -554,6 +555,58 @@ struct DenyMapInOptionalFlatten {
     strict: Option<StrictMap>,
 }
 
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Later {
+    z: u32,
+}
+
+// `strict` is read as a map and sees `z` before `later` takes it, so it
+// rejects `z`.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct DenyMapBeforeSibling {
+    a: u32,
+    #[serde(flatten)]
+    strict: StrictMap,
+    #[serde(flatten)]
+    later: Later,
+}
+
+// Taken first, `z` never reaches `strict`.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct DenyMapAfterSibling {
+    a: u32,
+    #[serde(flatten)]
+    later: Later,
+    #[serde(flatten)]
+    strict: StrictMap,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Borrowing {
+    #[serde(alias = "z")]
+    x: u32,
+    #[serde(flatten)]
+    deeper: Deeper,
+}
+
+// `borrowing` only borrows its keys from the root's buffer, so the root
+// rejects them, even behind `Option`; `later` takes `z`, so the alias
+// survives.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(deny_unknown_fields)]
+struct DenyRootOverMap {
+    a: u32,
+    #[serde(flatten)]
+    borrowing: Option<Borrowing>,
+    #[serde(flatten)]
+    later: Later,
+}
+
 // serde ignores `default` on a flattened field, so `x` stays required.
 #[derive(Type, Deserialize)]
 #[specta(collect = false)]
@@ -621,6 +674,9 @@ fn deserialize_keys_for_each_shape() {
             "deny_map_in_optional_flatten",
             keys_of::<DenyMapInOptionalFlatten>(),
         ),
+        ("deny_map_before_sibling", keys_of::<DenyMapBeforeSibling>()),
+        ("deny_map_after_sibling", keys_of::<DenyMapAfterSibling>()),
+        ("deny_root_over_map", keys_of::<DenyRootOverMap>()),
         ("default_flatten", keys_of::<DefaultFlatten>()),
         ("newtype_root", keys_of::<NewtypeRoot>()),
     ];
@@ -652,6 +708,17 @@ fn deny_unknown_fields_in_flatten_matches_serde() {
     let optional = serde_json::from_str::<DenyMapInOptionalFlatten>(junk)
         .expect("the rejection becomes `None`");
     assert!(optional.strict.is_none());
+}
+
+// Pins the serde behavior the `rejected` snapshots rely on.
+#[test]
+fn deny_unknown_fields_rejects_borrowed_keys_like_serde() {
+    let all = r#"{"a":1,"b":2,"c":3,"z":4}"#;
+    assert!(serde_json::from_str::<DenyMapBeforeSibling>(all).is_err());
+    assert!(serde_json::from_str::<DenyMapAfterSibling>(all).is_ok());
+    assert!(serde_json::from_str::<DenyRootOverMap>(r#"{"a":1,"z":4}"#).is_ok());
+    assert!(serde_json::from_str::<DenyRootOverMap>(r#"{"a":1,"x":2,"z":4}"#).is_err());
+    assert!(serde_json::from_str::<DenyRootOverMap>(r#"{"a":1,"c":3,"z":4}"#).is_err());
 }
 
 // Pins the serde behavior the `default_flatten` and `newtype_root` snapshots

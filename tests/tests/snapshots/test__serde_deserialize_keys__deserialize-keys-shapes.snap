@@ -157,6 +157,27 @@ b (single, optional) through strict
 c (single, optional) through strict.deeper
 deny_unknown_fields
 
+## deny_map_before_sibling
+a (single)
+b (single) through strict
+c (single, optional) through strict.deeper
+rejected: z (single) through later
+deny_unknown_fields
+
+## deny_map_after_sibling
+a (single)
+z (single) through later
+b (single) through strict
+c (single, optional) through strict.deeper
+deny_unknown_fields
+
+## deny_root_over_map
+a (single)
+z (single, optional) through borrowing
+z (single) through later
+rejected: c (single, optional) through borrowing.deeper
+deny_unknown_fields
+
 ## default_flatten
 a (single)
 x (single) through extra
