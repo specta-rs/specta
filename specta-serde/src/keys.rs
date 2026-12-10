@@ -66,6 +66,11 @@ pub struct DeserializeKeys {
     /// of a struct that flattens in turn, which only borrows them, and those of
     /// a sibling flattened after it. A rejection behind a flattened `Option`
     /// only makes that field `None`, so the key stays in [`keys`](Self::keys).
+    ///
+    /// The keys of a plain struct behind a flattened `Option` count as taken,
+    /// but one that fails on an earlier key leaves the rest in the buffer, so
+    /// such a struct rejects them and the input fails even though the
+    /// `Option` would have become `None`.
     pub rejected: Vec<DeserializeKey>,
 }
 
