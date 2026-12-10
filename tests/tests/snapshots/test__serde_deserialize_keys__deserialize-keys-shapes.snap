@@ -1,6 +1,5 @@
 ---
 source: tests/tests/serde_deserialize_keys.rs
-assertion_line: 347
 expression: out
 ---
 ## page
@@ -54,7 +53,7 @@ deny_unknown_fields
 
 ## deny_unknown_fields_in_flatten
 a (single)
-a (single) through strict
+shadowed: a (single) through strict
 open: a flattened struct with `deny_unknown_fields` at `strict`
 
 ## values
@@ -91,3 +90,43 @@ x (other)
 ## specta_optional
 required (single)
 nullable (single, optional)
+
+## inline_flatten_override
+b (single)
+open: a `#[specta(type = ...)]` override at `inner`
+
+## flatten_inline_overridden
+b (single)
+open: a `#[specta(type = ...)]` override at `inner`
+
+## inline_field_override
+x (other)
+
+## transparent_overrides
+tags (other)
+shouted (other)
+open: a `#[specta(type = ...)]` override at `wrapped`
+
+## flatten_codec
+a (single)
+open: a flattened field of unknown shape at `inner`
+
+## shadowed_by_parent
+x (single)
+shadowed: x (single) through inner
+
+## shadowed_by_sibling
+x (single) through first
+y (single) through second
+shadowed: x (single) through second
+
+## borrowed_by_sibling
+x (single) through first
+c (single, optional) through first.deeper
+x (single) through second
+
+## partly_shadowed
+q (single)
+page (single)
+query (single) through child
+pg (single) through child

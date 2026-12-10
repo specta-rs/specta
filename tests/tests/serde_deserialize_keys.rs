@@ -15,14 +15,19 @@ fn keys_of<T: Type>() -> DeserializeKeys {
 
 fn render(keys: &DeserializeKeys) -> String {
     let mut out = String::new();
-    for key in &keys.keys {
+    let all = keys
+        .keys
+        .iter()
+        .map(|key| ("", key))
+        .chain(keys.shadowed.iter().map(|key| ("shadowed: ", key)));
+    for (prefix, key) in all {
         let value = match key.value {
             ValueKind::Single => "single",
             ValueKind::Sequence => "sequence",
             ValueKind::Other => "other",
             _ => "unknown",
         };
-        let _ = write!(out, "{} ({value}", key.name);
+        let _ = write!(out, "{prefix}{} ({value}", key.name);
         if key.optional {
             out.push_str(", optional");
         }
@@ -309,6 +314,144 @@ struct SpectaOptional {
     nullable: Option<i32>,
 }
 
+// An inline reference carries the override body, so the override must still
+// be reported: serde reads `a`, not `x`.
+// https://github.com/specta-rs/specta/pull/669
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct InlineFlattenOverride {
+    b: u32,
+    #[serde(flatten)]
+    #[specta(inline)]
+    inner: OverriddenToStruct,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[specta(inline, type = Extra)]
+struct InlineOverridden {
+    a: u32,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct FlattenInlineOverridden {
+    b: u32,
+    #[serde(flatten)]
+    inner: InlineOverridden,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct InlineFieldOverride {
+    #[specta(inline)]
+    x: OverriddenContainer,
+}
+
+// A transparent struct's inner field override hides the shape serde reads.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct Tags(#[specta(type = Vec<String>)] String);
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct Shouted(#[serde(deserialize_with = "upper")] Option<String>);
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct WrapOverridden {
+    #[specta(type = Extra)]
+    inner: Deeper,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct TransparentOverrides {
+    tags: Tags,
+    shouted: Shouted,
+    #[serde(flatten)]
+    wrapped: WrapOverridden,
+}
+
+fn extra<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Extra, D::Error> {
+    Extra::deserialize(deserializer)
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct FlattenCodec {
+    a: u32,
+    #[serde(flatten, deserialize_with = "extra")]
+    inner: Extra,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Extra2 {
+    x: u32,
+    y: u32,
+}
+
+// The parent's own `x` is read before the flattened struct sees it, even when
+// declared after it.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct ShadowedByParent {
+    #[serde(flatten)]
+    inner: Extra,
+    x: u32,
+}
+
+// A plain struct flattened first takes `x` out of the shared buffer.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct ShadowedBySibling {
+    #[serde(flatten)]
+    first: Extra,
+    #[serde(flatten)]
+    second: Extra2,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct MapStyle {
+    x: u32,
+    #[serde(flatten)]
+    deeper: Deeper,
+}
+
+// A struct that flattens is read as a map and only borrows keys, so a later
+// sibling still reads `x` too.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct BorrowedBySibling {
+    #[serde(flatten)]
+    first: MapStyle,
+    #[serde(flatten)]
+    second: Extra,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct AliasedChild {
+    #[serde(alias = "q")]
+    query: String,
+    #[serde(alias = "pg")]
+    page: u32,
+}
+
+// Only the spellings the parent reads are dropped from the child's key.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct PartlyShadowed {
+    q: String,
+    page: u32,
+    #[serde(flatten)]
+    child: AliasedChild,
+}
 #[test]
 fn deserialize_keys_for_each_shape() {
     let cases = [
@@ -339,6 +482,21 @@ fn deserialize_keys_for_each_shape() {
             keys_of::<FieldOfOverriddenContainer>(),
         ),
         ("specta_optional", keys_of::<SpectaOptional>()),
+        (
+            "inline_flatten_override",
+            keys_of::<InlineFlattenOverride>(),
+        ),
+        (
+            "flatten_inline_overridden",
+            keys_of::<FlattenInlineOverridden>(),
+        ),
+        ("inline_field_override", keys_of::<InlineFieldOverride>()),
+        ("transparent_overrides", keys_of::<TransparentOverrides>()),
+        ("flatten_codec", keys_of::<FlattenCodec>()),
+        ("shadowed_by_parent", keys_of::<ShadowedByParent>()),
+        ("shadowed_by_sibling", keys_of::<ShadowedBySibling>()),
+        ("borrowed_by_sibling", keys_of::<BorrowedBySibling>()),
+        ("partly_shadowed", keys_of::<PartlyShadowed>()),
     ];
     let mut out = String::new();
     for (name, keys) in &cases {

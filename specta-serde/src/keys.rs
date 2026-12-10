@@ -4,7 +4,9 @@ use std::fmt;
 
 use specta::{
     Types,
-    datatype::{DataType, Enum, Fields, NamedReference, NamedReferenceType, Reference, Struct},
+    datatype::{
+        DataType, Enum, Field, Fields, NamedReference, NamedReferenceType, Reference, Struct,
+    },
 };
 
 use crate::{
@@ -24,7 +26,9 @@ const MODE: PhaseRewrite = PhaseRewrite::Deserialize;
 #[non_exhaustive]
 pub struct DeserializeKeys {
     /// Every key the struct reads, in declaration order, with the keys of
-    /// flattened structs in place of the field that flattens them.
+    /// flattened structs in place of the field that flattens them. A spelling
+    /// an enclosing struct reads first is left out; see
+    /// [`shadowed`](Self::shadowed).
     pub keys: Vec<DeserializeKey>,
     /// Why the struct may read keys beyond [`keys`](Self::keys). Empty when
     /// `keys` is exactly what serde reads.
@@ -32,6 +36,11 @@ pub struct DeserializeKeys {
     /// Whether the struct rejects keys it does not read, through
     /// `#[serde(deny_unknown_fields)]`.
     pub deny_unknown_fields: bool,
+    /// Keys a flattened struct declares that serde never hands it, because an
+    /// enclosing struct's own field, or a plain struct flattened before it,
+    /// reads every spelling first. Such a key is missing on every input, so a
+    /// required one means the struct never deserializes.
+    pub shadowed: Vec<DeserializeKey>,
 }
 
 /// One key serde reads, with the other spellings it accepts for it.
@@ -90,7 +99,8 @@ pub enum OpenReason {
         /// The flattened fields that lead to the enum.
         through: Vec<String>,
     },
-    /// A flattened field whose type the graph does not resolve to a struct.
+    /// A flattened field whose type the graph does not resolve to a struct, or
+    /// whose `deserialize_with` or `with` codec decides what it reads.
     FlattenedHidden {
         /// The flattened fields that lead to it.
         through: Vec<String>,
@@ -145,9 +155,13 @@ pub fn deserialize_keys(types: &Types, dt: &DataType) -> Result<DeserializeKeys,
         visits: FlattenedAliasVisits::default(),
         out: DeserializeKeys::default(),
     };
-    walker.walk(dt, &[], false, true)?;
+    walker.walk(dt, &[], false, true, &[])?;
     Ok(walker.out)
 }
+
+/// The attribute the derive writes on a declaration or field whose datatype a
+/// `#[specta(type = ...)]` override replaced.
+const TYPE_OVERRIDE: &str = "specta:type_override";
 
 struct Walker<'a> {
     types: &'a Types,
@@ -157,21 +171,38 @@ struct Walker<'a> {
 
 type Identity = (NamedReference, Vec<DataType>);
 
+/// A field of the struct being walked, in declaration order.
+enum Entry<'a> {
+    Key(DeserializeKey),
+    Flatten {
+        name: &'a str,
+        field: &'a Field,
+        defaulted: bool,
+    },
+}
+
 impl Walker<'_> {
     /// Follows `ty` to the struct serde deserializes and lists its keys.
     ///
     /// `root` is true for the type the caller asked about and false for a
     /// flattened field's type, which decides how a shape that is not a
-    /// struct is reported.
+    /// struct is reported. `claimed` holds the spellings an enclosing struct
+    /// reads first, which never reach `ty`.
+    ///
+    /// Returns whether serde deserializes `ty` as a plain struct, which takes
+    /// the keys it reads out of the buffer it shares with later flattened
+    /// siblings. A struct that itself flattens is read as a map and only
+    /// borrows them.
     fn walk(
         &mut self,
         ty: &DataType,
         through: &[String],
         optional: bool,
         root: bool,
-    ) -> Result<(), Error> {
+        claimed: &[String],
+    ) -> Result<bool, Error> {
         let mut entered = Vec::new();
-        let result = self.walk_entered(ty, through, optional, root, &mut entered);
+        let result = self.walk_entered(ty, through, optional, root, claimed, &mut entered);
         for identity in entered.iter().rev() {
             self.visits.exit(identity);
         }
@@ -184,8 +215,10 @@ impl Walker<'_> {
         through: &[String],
         mut optional: bool,
         root: bool,
+        claimed: &[String],
         entered: &mut Vec<Identity>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
+        let types = self.types;
         let mut current = ty.clone();
         loop {
             if let Some(deserialize) = resolve_phased_type(&current, MODE, &through.join("."))? {
@@ -200,23 +233,20 @@ impl Walker<'_> {
             }
             match current {
                 DataType::Reference(Reference::Named(reference)) => {
+                    let ndt = types.get(&reference);
+                    // An inline reference carries the override body as well,
+                    // so check the declaration before following either kind.
+                    if ndt.is_some_and(|ndt| ndt.attributes.contains_key(TYPE_OVERRIDE)) {
+                        self.open_override(through);
+                        return Ok(false);
+                    }
                     if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
                         current = (**dt).clone();
                         continue;
                     }
-                    let Some(ndt) = self.types.get(&reference) else {
+                    let Some(body) = ndt.and_then(|ndt| ndt.ty.as_ref()) else {
                         self.open_hidden(through, root);
-                        return Ok(());
-                    };
-                    if ndt.attributes.contains_key("specta:type_override") {
-                        self.out.open.push(OpenReason::TypeOverride {
-                            through: through.to_vec(),
-                        });
-                        return Ok(());
-                    }
-                    let Some(body) = ndt.ty.as_ref() else {
-                        self.open_hidden(through, root);
-                        return Ok(());
+                        return Ok(false);
                     };
                     let generics = named_reference_generics(&reference);
                     let identity: Identity = (
@@ -225,7 +255,7 @@ impl Walker<'_> {
                     );
                     if !self.visits.enter(identity.clone()) {
                         // A cycle through flatten adds no keys serde could read.
-                        return Ok(());
+                        return Ok(false);
                     }
                     entered.push(identity);
                     let mut body = body.clone();
@@ -234,30 +264,32 @@ impl Walker<'_> {
                 }
                 DataType::Struct(strct) => {
                     let attrs = SerdeContainerAttrs::from_attributes(&strct.attributes)?;
-                    if attrs.as_ref().is_some_and(|attrs| attrs.transparent) {
-                        let Some(inner) = sole_live_field(&strct)? else {
+                    let transparent = attrs.as_ref().is_some_and(|attrs| attrs.transparent);
+                    // A newtype struct flattened into its parent hands the
+                    // parent's leftover keys to its inner type.
+                    if transparent || (!root && matches!(strct.fields, Fields::Unnamed(_))) {
+                        let Some(field) = sole_live_field(&strct)? else {
                             self.open_hidden(through, root);
-                            return Ok(());
+                            return Ok(false);
                         };
-                        current = inner;
-                        continue;
-                    }
-                    match &strct.fields {
-                        Fields::Named(_) => {}
-                        // A newtype struct flattened into its parent hands the
-                        // parent's leftover keys to its inner type.
-                        Fields::Unnamed(_) if !root => {
-                            let Some(inner) = sole_live_field(&strct)? else {
+                        if field.attributes.contains_key(TYPE_OVERRIDE) {
+                            self.open_override(through);
+                            return Ok(false);
+                        }
+                        match &field.ty {
+                            Some(ty) if !has_codec(field) => {
+                                current = ty.clone();
+                                continue;
+                            }
+                            _ => {
                                 self.open_hidden(through, root);
-                                return Ok(());
-                            };
-                            current = inner;
-                            continue;
+                                return Ok(false);
+                            }
                         }
-                        Fields::Unnamed(_) | Fields::Unit => {
-                            self.open_hidden(through, root);
-                            return Ok(());
-                        }
+                    }
+                    if !matches!(strct.fields, Fields::Named(_)) {
+                        self.open_hidden(through, root);
+                        return Ok(false);
                     }
                     let deny = attrs
                         .as_ref()
@@ -270,7 +302,7 @@ impl Walker<'_> {
                         });
                     }
                     let container_default = attrs.as_ref().is_some_and(|attrs| attrs.default);
-                    return self.fields(&strct, container_default, through, optional);
+                    return self.fields(&strct, container_default, through, optional, claimed);
                 }
                 DataType::Nullable(inner) if !root => {
                     optional = true;
@@ -280,82 +312,138 @@ impl Walker<'_> {
                     self.out.open.push(OpenReason::FlattenedMap {
                         through: through.to_vec(),
                     });
-                    return Ok(());
+                    return Ok(false);
                 }
                 DataType::Enum(_) if !root => {
                     self.out.open.push(OpenReason::FlattenedEnum {
                         through: through.to_vec(),
                     });
-                    return Ok(());
+                    return Ok(false);
                 }
                 _ => {
                     self.open_hidden(through, root);
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         }
     }
 
+    /// Lists a named struct's keys and returns whether serde reads it as a
+    /// plain struct; see [`walk`](Self::walk).
     fn fields(
         &mut self,
         strct: &Struct,
         container_default: bool,
         through: &[String],
         all_optional: bool,
-    ) -> Result<(), Error> {
+        claimed: &[String],
+    ) -> Result<bool, Error> {
         let Fields::Named(named) = &strct.fields else {
-            return Ok(());
+            return Ok(false);
         };
         let rule =
             container_rename_all_rule(&strct.attributes, MODE, "struct rename_all", "<struct>")?;
+
+        let mut entries = Vec::with_capacity(named.fields.len());
         for (name, field) in &named.fields {
             if should_skip_field_for_mode(field, MODE)? {
                 continue;
             }
             let attrs = SerdeFieldAttrs::from_attributes(&field.attributes)?;
-            let overridden = field.attributes.contains_key("specta:type_override");
             if attrs.as_ref().is_some_and(|attrs| attrs.flatten) {
-                let mut path = through.to_vec();
-                path.push(name.to_string());
-                if overridden {
-                    self.out
-                        .open
-                        .push(OpenReason::TypeOverride { through: path });
-                    continue;
-                }
-                let Some(ty) = &field.ty else {
-                    self.out
-                        .open
-                        .push(OpenReason::FlattenedHidden { through: path });
-                    continue;
-                };
-                let defaulted = SerdeFieldAttrs::defaults_on_deserialize(&field.attributes);
-                self.walk(ty, &path, all_optional || defaulted, false)?;
+                entries.push(Entry::Flatten {
+                    name,
+                    field,
+                    defaulted: SerdeFieldAttrs::defaults_on_deserialize(&field.attributes),
+                });
                 continue;
             }
 
-            let codec = attrs
-                .as_ref()
-                .is_some_and(|attrs| attrs.has_deserialize_with || attrs.has_with);
+            let codec = has_codec(field);
             // `field.optional` is `#[specta(optional)]`, which serde ignores.
             let optional = all_optional
                 || container_default
                 || SerdeFieldAttrs::defaults_on_deserialize(&field.attributes)
                 || (field.attributes.contains_key("specta:nullable") && !codec);
             let value = match &field.ty {
-                Some(ty) if !codec && !overridden => self.classify(ty),
+                Some(ty) if !codec && !field.attributes.contains_key(TYPE_OVERRIDE) => {
+                    self.classify(ty)
+                }
                 _ => ValueKind::Other,
             };
-            self.out.keys.push(DeserializeKey {
+            entries.push(Entry::Key(DeserializeKey {
                 name: phase_field_key(name, attrs.as_ref(), rule, MODE)?.into_owned(),
                 aliases: attrs.map(|attrs| attrs.aliases).unwrap_or_default(),
                 optional,
                 value,
                 ty: field.ty.clone(),
                 through: through.to_vec(),
-            });
+            }));
         }
-        Ok(())
+
+        // serde matches the struct's own fields before any flattened field
+        // sees a key, whatever the declaration order, and a plain struct
+        // flattened earlier takes its keys before later siblings see them.
+        let plain = !entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Flatten { .. }));
+        let mut unreachable = claimed.to_vec();
+        unreachable.extend(entries.iter().flat_map(|entry| match entry {
+            Entry::Key(key) => spellings(key).collect(),
+            Entry::Flatten { .. } => Vec::new(),
+        }));
+
+        for entry in entries {
+            match entry {
+                Entry::Key(key) => self.push_key(key, claimed),
+                Entry::Flatten {
+                    name,
+                    field,
+                    defaulted,
+                } => {
+                    let mut path = through.to_vec();
+                    path.push(name.to_string());
+                    if field.attributes.contains_key(TYPE_OVERRIDE) {
+                        self.out
+                            .open
+                            .push(OpenReason::TypeOverride { through: path });
+                        continue;
+                    }
+                    let Some(ty) = field.ty.as_ref().filter(|_| !has_codec(field)) else {
+                        self.out
+                            .open
+                            .push(OpenReason::FlattenedHidden { through: path });
+                        continue;
+                    };
+                    let start = self.out.keys.len();
+                    let takes =
+                        self.walk(ty, &path, all_optional || defaulted, false, &unreachable)?;
+                    if takes {
+                        unreachable.extend(self.out.keys[start..].iter().flat_map(spellings));
+                    }
+                }
+            }
+        }
+        Ok(plain)
+    }
+
+    /// Records `key`, less any spelling an enclosing struct reads first.
+    fn push_key(&mut self, mut key: DeserializeKey, claimed: &[String]) {
+        if spellings(&key).all(|spelling| claimed.contains(&spelling)) {
+            self.out.shadowed.push(key);
+            return;
+        }
+        key.aliases.retain(|alias| !claimed.contains(alias));
+        if claimed.contains(&key.name) {
+            key.name = key.aliases.remove(0);
+        }
+        self.out.keys.push(key);
+    }
+
+    fn open_override(&mut self, through: &[String]) {
+        self.out.open.push(OpenReason::TypeOverride {
+            through: through.to_vec(),
+        });
     }
 
     fn open_hidden(&mut self, through: &[String], root: bool) {
@@ -393,11 +481,24 @@ impl Walker<'_> {
                     .is_some_and(|attrs| attrs.transparent) =>
             {
                 match sole_live_field(strct) {
-                    Ok(Some(inner)) => self.classify_inner(&inner, seen),
+                    Ok(Some(field))
+                        if !field.attributes.contains_key(TYPE_OVERRIDE) && !has_codec(field) =>
+                    {
+                        field
+                            .ty
+                            .as_ref()
+                            .map_or(ValueKind::Other, |ty| self.classify_inner(ty, seen))
+                    }
                     _ => ValueKind::Other,
                 }
             }
             DataType::Reference(Reference::Named(reference)) => {
+                let ndt = self.types.get(reference);
+                // The override body isn't the shape the type's own impl reads,
+                // and an inline reference carries that body too.
+                if ndt.is_some_and(|ndt| ndt.attributes.contains_key(TYPE_OVERRIDE)) {
+                    return ValueKind::Other;
+                }
                 if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
                     return self.classify_inner(dt, seen);
                 }
@@ -405,14 +506,7 @@ impl Walker<'_> {
                 if seen.contains(&key) {
                     return ValueKind::Other;
                 }
-                let Some(ndt) = self.types.get(reference) else {
-                    return ValueKind::Other;
-                };
-                // The override body isn't the shape the type's own impl reads.
-                if ndt.attributes.contains_key("specta:type_override") {
-                    return ValueKind::Other;
-                }
-                let Some(body) = ndt.ty.as_ref() else {
+                let Some(body) = ndt.and_then(|ndt| ndt.ty.as_ref()) else {
                     return ValueKind::Other;
                 };
                 seen.push(key);
@@ -427,8 +521,19 @@ impl Walker<'_> {
     }
 }
 
-/// The type of the one field serde reads from a transparent or newtype struct.
-fn sole_live_field(strct: &Struct) -> Result<Option<DataType>, Error> {
+/// Every spelling serde matches for `key`.
+fn spellings(key: &DeserializeKey) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(&key.name).chain(&key.aliases).cloned()
+}
+
+/// Whether a `deserialize_with` or `with` codec decides what the field reads.
+fn has_codec(field: &Field) -> bool {
+    let (_, deserialize_with, with) = SerdeFieldAttrs::codec_flags(&field.attributes);
+    deserialize_with || with
+}
+
+/// The one field serde reads from a transparent or newtype struct.
+fn sole_live_field(strct: &Struct) -> Result<Option<&Field>, Error> {
     let fields: Vec<_> = match &strct.fields {
         Fields::Named(named) => named.fields.iter().map(|(_, field)| field).collect(),
         Fields::Unnamed(unnamed) => unnamed.fields.iter().collect(),
@@ -441,11 +546,10 @@ fn sole_live_field(strct: &Struct) -> Result<Option<DataType>, Error> {
         }
     }
     Ok(match live.as_slice() {
-        [field] => field.ty.clone(),
+        [field] => Some(*field),
         _ => None,
     })
 }
-
 /// Whether serde reads `enm` from a bare string: an externally tagged enum
 /// whose variants that serde reads all carry no data.
 fn unit_only_external(enm: &Enum) -> bool {
