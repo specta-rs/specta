@@ -554,6 +554,20 @@ struct DenyMapInOptionalFlatten {
     strict: Option<StrictMap>,
 }
 
+// serde ignores `default` on a flattened field, so `x` stays required.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct DefaultFlatten {
+    a: u32,
+    #[serde(default, flatten)]
+    extra: Extra,
+}
+
+// serde reads a root newtype struct as its inner struct.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct NewtypeRoot(Search);
+
 #[test]
 fn deserialize_keys_for_each_shape() {
     let cases = [
@@ -607,6 +621,8 @@ fn deserialize_keys_for_each_shape() {
             "deny_map_in_optional_flatten",
             keys_of::<DenyMapInOptionalFlatten>(),
         ),
+        ("default_flatten", keys_of::<DefaultFlatten>()),
+        ("newtype_root", keys_of::<NewtypeRoot>()),
     ];
     let mut out = String::new();
     for (name, keys) in &cases {
@@ -636,6 +652,15 @@ fn deny_unknown_fields_in_flatten_matches_serde() {
     let optional = serde_json::from_str::<DenyMapInOptionalFlatten>(junk)
         .expect("the rejection becomes `None`");
     assert!(optional.strict.is_none());
+}
+
+// Pins the serde behavior the `default_flatten` and `newtype_root` snapshots
+// rely on.
+#[test]
+fn default_flatten_and_newtype_root_match_serde() {
+    assert!(serde_json::from_str::<DefaultFlatten>(r#"{"a":1}"#).is_err());
+    assert!(serde_json::from_str::<DefaultFlatten>(r#"{"a":1,"x":2}"#).is_ok());
+    assert!(serde_json::from_str::<NewtypeRoot>(r#"{"q":"rust","pg":2}"#).is_ok());
 }
 macro_rules! rename_all_fixtures {
     ($($ident:ident => $rule:literal),* $(,)?) => {

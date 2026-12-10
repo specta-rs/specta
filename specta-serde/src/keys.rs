@@ -33,8 +33,11 @@ pub struct DeserializeKeys {
     /// Why the struct may read keys beyond [`keys`](Self::keys). Empty when
     /// `keys` is exactly what serde reads.
     pub open: Vec<OpenReason>,
-    /// Whether serde rejects input carrying a key it does not read, so
-    /// dropping such a key would change the result.
+    /// Whether a key the struct does not read can change the result, so a
+    /// consumer must not drop one.
+    ///
+    /// serde rejects such input outright, except behind a flattened `Option`,
+    /// where the rejection makes that field `None` instead.
     ///
     /// This is the struct's own `#[serde(deny_unknown_fields)]`, or the same
     /// attribute on a flattened struct that flattens in turn: serde reads that
@@ -171,11 +174,7 @@ type Identity = (NamedReference, Vec<DataType>);
 /// A field of the struct being walked, in declaration order.
 enum Entry<'a> {
     Key(DeserializeKey),
-    Flatten {
-        name: &'a str,
-        field: &'a Field,
-        defaulted: bool,
-    },
+    Flatten { name: &'a str, field: &'a Field },
 }
 
 impl Walker<'_> {
@@ -262,9 +261,9 @@ impl Walker<'_> {
                 DataType::Struct(strct) => {
                     let attrs = SerdeContainerAttrs::from_attributes(&strct.attributes)?;
                     let transparent = attrs.as_ref().is_some_and(|attrs| attrs.transparent);
-                    // A newtype struct flattened into its parent hands the
-                    // parent's leftover keys to its inner type.
-                    if transparent || (!root && matches!(strct.fields, Fields::Unnamed(_))) {
+                    // serde reads a newtype struct as its inner type, whether
+                    // it is the root or flattened into a parent.
+                    if transparent || matches!(strct.fields, Fields::Unnamed(_)) {
                         let field = if transparent {
                             sole_live_field(&strct)?
                         } else {
@@ -350,11 +349,10 @@ impl Walker<'_> {
             }
             let attrs = SerdeFieldAttrs::from_attributes(&field.attributes)?;
             if attrs.as_ref().is_some_and(|attrs| attrs.flatten) {
-                entries.push(Entry::Flatten {
-                    name,
-                    field,
-                    defaulted: SerdeFieldAttrs::defaults_on_deserialize(&field.attributes),
-                });
+                // serde ignores `default` on a flattened field: the inner type
+                // is always deserialized from the leftover keys, so its own
+                // required keys stay required.
+                entries.push(Entry::Flatten { name, field });
                 continue;
             }
 
@@ -395,11 +393,7 @@ impl Walker<'_> {
         for entry in entries {
             match entry {
                 Entry::Key(key) => self.push_key(key, claimed),
-                Entry::Flatten {
-                    name,
-                    field,
-                    defaulted,
-                } => {
+                Entry::Flatten { name, field } => {
                     let mut path = through.to_vec();
                     path.push(name.to_string());
                     if field.attributes.contains_key(TYPE_OVERRIDE) {
@@ -415,8 +409,7 @@ impl Walker<'_> {
                         continue;
                     };
                     let start = self.out.keys.len();
-                    let takes =
-                        self.walk(ty, &path, all_optional || defaulted, false, &unreachable)?;
+                    let takes = self.walk(ty, &path, all_optional, false, &unreachable)?;
                     if takes {
                         unreachable.extend(self.out.keys[start..].iter().flat_map(spellings));
                     }

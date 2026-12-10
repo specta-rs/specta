@@ -156,3 +156,11 @@ a (single)
 b (single, optional) through strict
 c (single, optional) through strict.deeper
 deny_unknown_fields
+
+## default_flatten
+a (single)
+x (single) through extra
+
+## newtype_root
+q (single)
+page (single, optional) aliases p, pg
