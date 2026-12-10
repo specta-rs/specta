@@ -170,6 +170,11 @@ pub(crate) fn lower_declaration_attributes<'a>(
     }))
 }
 
+/// Whether the container is `#[serde(transparent)]`.
+pub(crate) fn is_transparent<'a>(raw_attrs: impl Iterator<Item = &'a Attribute>) -> Result<bool> {
+    Ok(parse_container_attrs(raw_attrs)?.is_some_and(|attrs| attrs.transparent))
+}
+
 /// The `Type`s named by a container's serde `from`/`try_from`/`into` attributes.
 ///
 /// The derive scans them exactly like a field type, because a conversion can name

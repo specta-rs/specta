@@ -1,0 +1,231 @@
+---
+source: tests/tests/serde_deserialize_keys.rs
+expression: out
+---
+## page
+sort (single, optional)
+cursor (single, optional)
+cursorName (single, optional)
+limit (single, optional)
+initial (single, optional)
+
+## blocking_reload
+_HLS_msn (single, optional)
+_HLS_part (single, optional)
+_HLS_skip (single, optional)
+
+## alias
+q (single)
+page (single, optional) aliases p, pg
+
+## nested_flatten
+a (single)
+b-value (single) through inner
+c (single, optional) through inner.deeper
+
+## optional_flatten
+a (single)
+x (single, optional) through extra
+
+## flattened_map
+a (single)
+open: a flattened map at `rest`
+
+## flattened_enum
+a (single)
+open: a flattened enum at `by`
+
+## skips
+a (single)
+d (other, optional, no type)
+
+## generic_flatten
+tag (sequence) through filter
+kind (single, optional) through filter
+page (single, optional)
+
+## cycle
+a (single)
+
+## deny_unknown_fields
+a (single)
+deny_unknown_fields
+
+## deny_unknown_fields_in_flatten
+a (single)
+shadowed: a (single) through strict
+
+## values
+id (single)
+ids (sequence)
+lookup (other)
+pair (other)
+shout (other)
+overridden (other)
+
+## from_conversion
+from_wire (single)
+
+## overridden_container
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override
+
+## overridden_to_struct
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override
+
+## flatten_overridden_to_struct
+b (single)
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `inner`
+
+## overridden_flatten
+a (single)
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `rest`
+
+## tuple
+open: not a struct with named fields
+
+## newtypes
+id (single)
+ids (sequence)
+skip_tuple (other)
+hidden_data (other)
+hidden_unit (single)
+
+## flatten_skip_tuple
+a (single)
+open: a flattened field of unknown shape at `rest`
+
+## field_of_overridden_container
+x (other)
+
+## specta_optional
+required (single)
+nullable (single, optional)
+
+## inline_flatten_override
+b (single)
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `inner`
+
+## flatten_inline_overridden
+b (single)
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `inner`
+
+## inline_field_override
+x (other)
+
+## transparent_overrides
+tags (other)
+shouted (other)
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `wrapped`
+
+## flatten_codec
+a (single)
+open: a flattened field of unknown shape at `inner`
+
+## shadowed_by_parent
+x (single)
+shadowed: x (single) through inner
+
+## shadowed_by_sibling
+x (single) through first
+y (single) through second
+shadowed: x (single) through second
+
+## borrowed_by_sibling
+x (single) through first
+c (single, optional) through first.deeper
+x (single) through second
+
+## partly_shadowed
+q (single)
+page (single)
+query (single) through child
+pg (single) through child
+
+## deny_plain_in_flatten
+a (single)
+b (single) through strict
+
+## deny_map_in_flatten
+a (single)
+b (single) through strict
+c (single, optional) through strict.deeper
+deny_unknown_fields
+
+## deny_map_in_optional_flatten
+a (single)
+b (single, optional) through strict
+c (single, optional) through strict.deeper
+deny_unknown_fields
+
+## deny_map_before_sibling
+a (single)
+b (single) through strict
+c (single, optional) through strict.deeper
+rejected: z (single) through later
+deny_unknown_fields
+
+## deny_map_after_sibling
+a (single)
+z (single) through later
+b (single) through strict
+c (single, optional) through strict.deeper
+deny_unknown_fields
+
+## deny_root_over_map
+a (single)
+z (single, optional) through borrowing
+z (single) through later
+rejected: c (single, optional) through borrowing.deeper
+deny_unknown_fields
+
+## default_flatten
+a (single)
+x (single) through extra
+
+## option_spellings
+alias (single, optional)
+boxed (single, optional)
+transparent (single, optional)
+v (single, optional) through generic
+newtype (single)
+
+## lists
+array (other)
+newtype (other)
+transparent (sequence)
+
+## growing_generics
+w (single) through next
+open: a flattened field of unknown shape at `next.chain`
+
+## specta_transparent
+q (single) through tuple
+page (single, optional) aliases p, pg through tuple
+open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `named`
+
+## phased_overrides
+collapsed (other, optional)
+tags (sequence)
+one (single)
+not_optional (single)
+x (single) through extra
+wrapped (other, optional)
+
+## phased_flatten_options
+x (single, optional) through real_option
+b (single) through phased_option
+z (single) through nested_option
+
+## phased_optional_deny
+b (single, optional) through strict
+c (single, optional) through strict.deeper
+z (single) through later
+deny_unknown_fields
+
+## nested_wrappers
+option (single, optional)
+scalar (single)
+
+## newtype_root
+q (single)
+page (single, optional) aliases p, pg
