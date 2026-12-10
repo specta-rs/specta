@@ -1040,7 +1040,7 @@ fn deserialize_keys_under_every_rename_all_rule() {
 
 /// The keys, aliases included, serde_derive hands `deserialize_struct` for a
 /// struct that doesn't flatten, which is exactly what it accepts.
-fn serde_fields<T: DeserializeOwned>() -> &'static [&'static str] {
+fn serde_fields<T: DeserializeOwned>() -> Option<&'static [&'static str]> {
     #[derive(Debug)]
     struct Fields(Option<&'static [&'static str]>);
 
@@ -1084,11 +1084,8 @@ fn serde_fields<T: DeserializeOwned>() -> &'static [&'static str] {
     }
 
     match T::deserialize(Recorder) {
-        Err(Fields(Some(fields))) => fields,
-        _ => panic!(
-            "{} isn't read as a plain struct",
-            std::any::type_name::<T>()
-        ),
+        Err(Fields(fields)) => fields,
+        Ok(_) => None,
     }
 }
 
@@ -1102,7 +1099,9 @@ fn assert_keys_match_serde<T: Type + DeserializeOwned>() {
             std::iter::once(key.name.as_str()).chain(key.aliases.iter().map(String::as_str))
         })
         .collect();
-    let mut serde = serde_fields::<T>().to_vec();
+    let mut serde = serde_fields::<T>()
+        .expect("the fixture is read as a plain struct")
+        .to_vec();
     listed.sort_unstable();
     serde.sort_unstable();
     assert_eq!(listed, serde, "{}", std::any::type_name::<T>());
