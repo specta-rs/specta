@@ -214,6 +214,7 @@ wrapped (other, optional)
 ## phased_flatten_options
 x (single, optional) through real_option
 b (single) through phased_option
+z (single) through nested_option
 
 ## phased_optional_deny
 b (single, optional) through strict

@@ -3,7 +3,10 @@
 
 use std::{collections::HashMap, fmt::Write as _};
 
-use serde::{Deserialize, Deserializer};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, DeserializeOwned, Visitor},
+};
 use specta::{Type, Types};
 use specta_serde::{DeserializeKeys, ValueKind, deserialize_keys};
 
@@ -750,6 +753,9 @@ struct PhasedFlattenOptions {
     #[serde(flatten)]
     #[specta(type = specta_serde::Phased<String, Option<StrictB>>)]
     phased_option: StrictB,
+    #[serde(flatten)]
+    #[specta(type = specta_serde::Phased<String, Option<Option<Later>>>)]
+    nested_option: Later,
 }
 
 // The `Option` around `strict` turns its rejection of `z` into `None`.
@@ -933,7 +939,8 @@ fn optionality_values_and_wrappers_match_serde() {
     );
 
     assert!(serde_json::from_str::<PhasedFlattenOptions>("{}").is_err());
-    assert!(serde_json::from_str::<PhasedFlattenOptions>(r#"{"b":1}"#).is_ok());
+    assert!(serde_json::from_str::<PhasedFlattenOptions>(r#"{"b":1}"#).is_err());
+    assert!(serde_json::from_str::<PhasedFlattenOptions>(r#"{"b":1,"z":2}"#).is_ok());
     let deny = serde_json::from_str::<PhasedOptionalDeny>(r#"{"b":1,"c":2,"z":3}"#)
         .expect("the rejection becomes `None`");
     assert!(deny.strict.is_none());
@@ -987,6 +994,7 @@ fn default_flatten_and_newtype_root_match_serde() {
     assert!(serde_json::from_str::<DefaultFlatten>(r#"{"a":1,"x":2}"#).is_ok());
     assert!(serde_json::from_str::<NewtypeRoot>(r#"{"q":"rust","pg":2}"#).is_ok());
 }
+
 macro_rules! rename_all_fixtures {
     ($($ident:ident => $rule:literal),* $(,)?) => {
         $(
@@ -1028,4 +1036,95 @@ fn deserialize_keys_under_every_rename_all_rule() {
         let _ = writeln!(out, "## {rule}\n{}", render(&keys));
     }
     insta::assert_snapshot!("deserialize-keys-rename-all", out);
+}
+
+/// The keys, aliases included, serde_derive hands `deserialize_struct` for a
+/// struct that doesn't flatten, which is exactly what it accepts.
+fn serde_fields<T: DeserializeOwned>() -> &'static [&'static str] {
+    #[derive(Debug)]
+    struct Fields(Option<&'static [&'static str]>);
+
+    impl std::fmt::Display for Fields {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("stopped")
+        }
+    }
+
+    impl std::error::Error for Fields {}
+
+    impl de::Error for Fields {
+        fn custom<T: std::fmt::Display>(_: T) -> Self {
+            Self(None)
+        }
+    }
+
+    struct Recorder;
+
+    impl<'de> Deserializer<'de> for Recorder {
+        type Error = Fields;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Fields> {
+            Err(Fields(None))
+        }
+
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Fields> {
+            Err(Fields(Some(fields)))
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+            byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum
+            identifier ignored_any
+        }
+    }
+
+    match T::deserialize(Recorder) {
+        Err(Fields(Some(fields))) => fields,
+        _ => panic!(
+            "{} isn't read as a plain struct",
+            std::any::type_name::<T>()
+        ),
+    }
+}
+
+fn assert_keys_match_serde<T: Type + DeserializeOwned>() {
+    let keys = keys_of::<T>();
+    assert!(keys.open.is_empty(), "{}", std::any::type_name::<T>());
+    let mut listed: Vec<_> = keys
+        .keys
+        .iter()
+        .flat_map(|key| {
+            std::iter::once(key.name.as_str()).chain(key.aliases.iter().map(String::as_str))
+        })
+        .collect();
+    let mut serde = serde_fields::<T>().to_vec();
+    listed.sort_unstable();
+    serde.sort_unstable();
+    assert_eq!(listed, serde, "{}", std::any::type_name::<T>());
+}
+
+// Pins the spellings in the snapshots of structs that don't flatten to the
+// ones serde_derive accepts, across renames, aliases, skips and conversions.
+#[test]
+fn plain_struct_keys_match_serde() {
+    assert_keys_match_serde::<Page>();
+    assert_keys_match_serde::<BlockingReload>();
+    assert_keys_match_serde::<Search>();
+    assert_keys_match_serde::<Skips>();
+    assert_keys_match_serde::<Values>();
+    assert_keys_match_serde::<PageFrom>();
+    assert_keys_match_serde::<SpectaOptional>();
+    assert_keys_match_serde::<Lower>();
+    assert_keys_match_serde::<Upper>();
+    assert_keys_match_serde::<Pascal>();
+    assert_keys_match_serde::<Camel>();
+    assert_keys_match_serde::<Snake>();
+    assert_keys_match_serde::<ScreamingSnake>();
+    assert_keys_match_serde::<Kebab>();
+    assert_keys_match_serde::<ScreamingKebab>();
 }

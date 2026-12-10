@@ -15,7 +15,7 @@ use crate::{
     parser::{SerdeContainerAttrs, SerdeFieldAttrs, SerdeVariantAttrs},
     phase_field_key,
     repr::EnumRepr,
-    resolve_phased_type, should_skip_field_for_mode, substitute_generics,
+    resolve_phased_type, should_skip_field_for_mode, strip_nullable, substitute_generics,
 };
 
 const MODE: PhaseRewrite = PhaseRewrite::Deserialize;
@@ -49,8 +49,10 @@ pub struct DeserializeKeys {
     pub deny_unknown_fields: bool,
     /// Keys a flattened struct declares that serde never hands it, because an
     /// enclosing struct's own field, or a plain struct flattened before it,
-    /// reads every spelling first. Such a key is missing on every input, so a
-    /// required one means the struct never deserializes.
+    /// reads every spelling first. Such a key is missing whenever that reader
+    /// deserializes, so a required one means the struct never does, unless the
+    /// reader is a plain struct behind a flattened `Option` that fails on an
+    /// earlier key and leaves the rest.
     pub shadowed: Vec<DeserializeKey>,
     /// Keys a flattened struct declares that a struct denying unknown fields
     /// sees before anything takes them, and rejects. Such a key fails
@@ -76,6 +78,10 @@ pub struct DeserializeKey {
     /// The `#[serde(alias = ...)]` spellings, which serde never renames.
     pub aliases: Vec<String>,
     /// Whether serde accepts input without the key.
+    ///
+    /// Under a `#[specta(type = ...)]` override, the field counts as an
+    /// `Option` only when it is declared as `Option<..>` by name, not through
+    /// a type alias, since the derive reads that from the syntax.
     pub optional: bool,
     /// How many values the key takes.
     pub value: ValueKind,
@@ -128,7 +134,8 @@ pub enum OpenReason {
     },
     /// A flattened field whose type the graph does not resolve to a struct,
     /// whose `deserialize_with` or `with` codec decides what it reads, or
-    /// whose generics grow on every step of a flatten chain.
+    /// that re-enters a flattened declaration with generics containing the
+    /// earlier ones, which the walk stops following as it may not end.
     FlattenedHidden {
         /// The flattened fields that lead to it.
         through: Vec<String>,
@@ -302,9 +309,10 @@ impl Walker<'_> {
                         return Ok(false);
                     }
                     if !self.visits.enter(identity.clone()) {
-                        // Generics that grow on every step look like unbounded
-                        // recursion, but the chain may still end, so its keys
-                        // are unknown rather than absent.
+                        // A declaration re-entered with generics that contain
+                        // the earlier ones looks like unbounded recursion, but
+                        // the chain may still end, so its keys are unknown
+                        // rather than absent.
                         self.open_hidden(through, root);
                         return Ok(false);
                     }
@@ -654,10 +662,11 @@ fn field_type(field: &Field, path: &str) -> Result<FieldType, Error> {
     };
     if field.attributes.contains_key(TYPE_OVERRIDE) {
         // A `Phased` override states the deserialize shape, codec or not.
-        let option = field.attributes.contains_key("specta:nullable");
         return Ok(match resolve_phased_type(ty, MODE, path)? {
-            Some(DataType::Nullable(inner)) => FieldType::Known { ty: *inner, option },
-            Some(ty) => FieldType::Known { ty, option },
+            Some(deserialize) => FieldType::Known {
+                ty: strip_nullable(deserialize).0,
+                option: field.attributes.contains_key("specta:nullable"),
+            },
             None => FieldType::Override,
         });
     }
