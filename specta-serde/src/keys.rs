@@ -27,8 +27,10 @@ const MODE: PhaseRewrite = PhaseRewrite::Deserialize;
 pub struct DeserializeKeys {
     /// Every key the struct reads, in declaration order, with the keys of
     /// flattened structs in place of the field that flattens them. A spelling
-    /// an enclosing struct reads first is left out; see
-    /// [`shadowed`](Self::shadowed).
+    /// serde never matches for the key, because an enclosing struct reads it
+    /// first or a struct denying unknown fields rejects it, is left out; a key
+    /// left with no spelling moves to [`shadowed`](Self::shadowed) or
+    /// [`rejected`](Self::rejected).
     pub keys: Vec<DeserializeKey>,
     /// Why the struct may read keys beyond [`keys`](Self::keys). Empty when
     /// `keys` is exactly what serde reads.
@@ -68,7 +70,8 @@ pub struct DeserializeKeys {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct DeserializeKey {
-    /// The key after `rename` and `rename_all`.
+    /// The key after `rename` and `rename_all`, or the first alias serde
+    /// still matches when it never matches that spelling here.
     pub name: String,
     /// The `#[serde(alias = ...)]` spellings, which serde never renames.
     pub aliases: Vec<String>,
@@ -89,13 +92,14 @@ pub struct DeserializeKey {
 #[non_exhaustive]
 pub enum ValueKind {
     /// One scalar value: a primitive, an `Option` of one, a unit-only enum,
-    /// or a transparent wrapper of these.
+    /// or a transparent or newtype wrapper of these.
     Single,
     /// A list, which a format such as `serde_html_form` fills from a repeated
     /// key.
     Sequence,
-    /// Anything else, including fields with a custom codec or a type override,
-    /// whose wire shape the type graph does not show.
+    /// Anything else, including fields with a custom codec or a type override
+    /// other than [`Phased`](crate::Phased), whose wire shape the type graph
+    /// does not show.
     Other,
 }
 
@@ -158,7 +162,8 @@ impl fmt::Display for OpenReason {
 /// deserialize side: `rename`, `rename_all` and `alias`, `skip_deserializing`,
 /// `default`, `flatten` (whose structs' keys are listed in place), `from` and
 /// `try_from` conversions, `transparent`, and [`Phased`](crate::Phased)
-/// overrides.
+/// types. A `#[specta(type = Phased<..>)]` override gives a field's shape, but
+/// whether its key may be missing still comes from the field's real type.
 ///
 /// Anything the walk cannot resolve is reported in
 /// [`DeserializeKeys::open`] rather than guessed at, so an empty `open` means
@@ -214,6 +219,32 @@ enum Entry<'a> {
     Flatten { name: &'a str, field: &'a Field },
 }
 
+/// One step of following a type towards the shape serde reads.
+enum Step {
+    /// Continue with this type: a [`Phased`](crate::Phased) type's deserialize
+    /// side, a conversion's source, or an inline reference's body.
+    Next(DataType),
+    /// A named declaration's body, with the reference's generics substituted.
+    Declaration(Identity, DataType),
+    /// A `#[specta(type = ...)]` override hides the shape serde reads.
+    Override,
+    /// A reference whose declaration has no body.
+    Unresolved,
+    /// None of these, so the caller looks at the shape itself.
+    Shape,
+}
+
+/// The type serde reads for a field, as far as the graph shows it.
+enum FieldType {
+    /// The field's type, or the deserialize side of a
+    /// [`Phased`](crate::Phased) override, which states it.
+    Known(DataType),
+    /// A `#[specta(type = ...)]` override hides it.
+    Override,
+    /// A codec decides it, or Specta skips the field.
+    Hidden,
+}
+
 impl Walker<'_> {
     /// Follows `ty` to the struct serde deserializes and lists its keys.
     ///
@@ -251,41 +282,15 @@ impl Walker<'_> {
         claimed: &[String],
         entered: &mut Vec<Identity>,
     ) -> Result<bool, Error> {
-        let types = self.types;
+        let path = through.join(".");
         let mut current = ty.clone();
         loop {
-            if let Some(deserialize) = resolve_phased_type(&current, MODE, &through.join("."))? {
-                current = deserialize;
-                continue;
-            }
-            if let Some(converted) = conversion_datatype_for_mode(&current, MODE)?
-                && converted != current
-            {
-                current = converted;
-                continue;
-            }
-            match current {
-                DataType::Reference(Reference::Named(reference)) => {
-                    let ndt = types.get(&reference);
-                    // An inline reference carries the override body as well,
-                    // so check the declaration before following either kind.
-                    if ndt.is_some_and(|ndt| ndt.attributes.contains_key(TYPE_OVERRIDE)) {
-                        self.open_override(through);
-                        return Ok(false);
-                    }
-                    if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
-                        current = (**dt).clone();
-                        continue;
-                    }
-                    let Some(body) = ndt.and_then(|ndt| ndt.ty.as_ref()) else {
-                        self.open_hidden(through, root);
-                        return Ok(false);
-                    };
-                    let generics = named_reference_generics(&reference);
-                    let identity: Identity = (
-                        declaration_key(&reference),
-                        generics.iter().map(|(_, ty)| ty.clone()).collect(),
-                    );
+            match self.step(&current, &path)? {
+                Step::Next(next) => {
+                    current = next;
+                    continue;
+                }
+                Step::Declaration(identity, body) => {
                     if self.visits.active.contains(&identity) {
                         // A cycle through flatten adds no keys serde could read.
                         return Ok(false);
@@ -298,39 +303,39 @@ impl Walker<'_> {
                         return Ok(false);
                     }
                     entered.push(identity);
-                    let mut body = body.clone();
-                    substitute_generics(&mut body, generics);
                     current = body;
+                    continue;
                 }
+                Step::Override => {
+                    self.open_override(through);
+                    return Ok(false);
+                }
+                Step::Unresolved => {
+                    self.open_hidden(through, root);
+                    return Ok(false);
+                }
+                Step::Shape => {}
+            }
+            match current {
                 DataType::Struct(strct) => {
                     let attrs = SerdeContainerAttrs::from_attributes(&strct.attributes)?;
                     let transparent = attrs.as_ref().is_some_and(|attrs| attrs.transparent);
                     // serde reads a newtype struct as its inner type, whether
                     // it is the root or flattened into a parent.
                     if transparent || matches!(strct.fields, Fields::Unnamed(_)) {
-                        let field = if transparent {
-                            sole_live_field(&strct)?
-                        } else {
-                            newtype_field(&strct)?
+                        let field = match wrapped_field(&strct, transparent)? {
+                            Some(field) => field_type(field, &path)?,
+                            None => FieldType::Hidden,
                         };
-                        let Some(field) = field else {
-                            self.open_hidden(through, root);
-                            return Ok(false);
-                        };
-                        if field.attributes.contains_key(TYPE_OVERRIDE) {
-                            self.open_override(through);
-                            return Ok(false);
-                        }
-                        match &field.ty {
-                            Some(ty) if !has_codec(field) => {
-                                current = ty.clone();
+                        match field {
+                            FieldType::Known(ty) => {
+                                current = ty;
                                 continue;
                             }
-                            _ => {
-                                self.open_hidden(through, root);
-                                return Ok(false);
-                            }
+                            FieldType::Override => self.open_override(through),
+                            FieldType::Hidden => self.open_hidden(through, root),
                         }
+                        return Ok(false);
                     }
                     if !matches!(strct.fields, Fields::Named(_)) {
                         self.open_hidden(through, root);
@@ -406,22 +411,16 @@ impl Walker<'_> {
                 continue;
             }
 
-            let codec = has_codec(field);
-            // The field's own type, when the graph shows the one serde reads.
-            let ty = field
-                .ty
-                .as_ref()
-                .filter(|_| !codec && !field.attributes.contains_key(TYPE_OVERRIDE));
-            // `field.optional` is `#[specta(optional)]`, which serde ignores. A
-            // missing field without a codec is read as `None` by any type that
-            // ends in an `Option`, however it is spelled, and the derive also
-            // records a field declared as one, whatever the graph shows.
+            let path = [through, &[name.to_string()]].concat().join(".");
+            // `field.optional` is `#[specta(optional)]`, which serde ignores.
             let optional = all_optional
                 || container_default
                 || SerdeFieldAttrs::defaults_on_deserialize(&field.attributes)
-                || (!codec && field.attributes.contains_key("specta:nullable"))
-                || ty.is_some_and(|ty| self.accepts_missing(ty, &mut Vec::new()));
-            let value = ty.map_or(ValueKind::Other, |ty| self.classify(ty));
+                || self.field_accepts_missing(field, &mut Vec::new());
+            let value = match field_type(field, &path)? {
+                FieldType::Known(ty) => self.classify(&ty),
+                FieldType::Override | FieldType::Hidden => ValueKind::Other,
+            };
             entries.push(Entry::Key(DeserializeKey {
                 name: phase_field_key(name, attrs.as_ref(), rule, MODE)?.into_owned(),
                 aliases: attrs.map(|attrs| attrs.aliases).unwrap_or_default(),
@@ -450,22 +449,25 @@ impl Walker<'_> {
                 Entry::Flatten { name, field } => {
                     let mut path = through.to_vec();
                     path.push(name.to_string());
-                    if field.attributes.contains_key(TYPE_OVERRIDE) {
-                        self.out
-                            .open
-                            .push(OpenReason::TypeOverride { through: path });
-                        continue;
-                    }
-                    let Some(ty) = field.ty.as_ref().filter(|_| !has_codec(field)) else {
-                        self.out
-                            .open
-                            .push(OpenReason::FlattenedHidden { through: path });
-                        continue;
-                    };
-                    let start = self.out.keys.len();
-                    let takes = self.walk(ty, &path, all_optional, false, &unreachable)?;
-                    if takes {
-                        unreachable.extend(self.out.keys[start..].iter().flat_map(spellings));
+                    match field_type(field, &path.join("."))? {
+                        FieldType::Known(ty) => {
+                            let start = self.out.keys.len();
+                            let takes = self.walk(&ty, &path, all_optional, false, &unreachable)?;
+                            if takes {
+                                unreachable
+                                    .extend(self.out.keys[start..].iter().flat_map(spellings));
+                            }
+                        }
+                        FieldType::Override => {
+                            self.out
+                                .open
+                                .push(OpenReason::TypeOverride { through: path });
+                        }
+                        FieldType::Hidden => {
+                            self.out
+                                .open
+                                .push(OpenReason::FlattenedHidden { through: path });
+                        }
                     }
                 }
             }
@@ -498,62 +500,79 @@ impl Walker<'_> {
         });
     }
 
-    /// Whether serde reads a missing field of type `ty` as `None`: serde
-    /// answers `deserialize_option` for a missing field with `visit_none`, so
-    /// that holds for any type that deserializes through an `Option`, but not
-    /// through a newtype struct, which asks for a value.
-    fn accepts_missing(&self, ty: &DataType, seen: &mut Vec<NamedReference>) -> bool {
-        if let Ok(Some(deserialize)) = resolve_phased_type(ty, MODE, "") {
-            return self.accepts_missing(&deserialize, seen);
+    /// Takes one step from `ty` towards the shape serde reads. `path` names
+    /// the field for error messages.
+    fn step(&self, ty: &DataType, path: &str) -> Result<Step, Error> {
+        if let Some(deserialize) = resolve_phased_type(ty, MODE, path)? {
+            return Ok(Step::Next(deserialize));
         }
-        if let Ok(Some(converted)) = conversion_datatype_for_mode(ty, MODE)
+        if let Some(converted) = conversion_datatype_for_mode(ty, MODE)?
             && converted != *ty
         {
-            return self.accepts_missing(&converted, seen);
+            return Ok(Step::Next(converted));
+        }
+        let DataType::Reference(Reference::Named(reference)) = ty else {
+            return Ok(Step::Shape);
+        };
+        let ndt = self.types.get(reference);
+        // An inline reference carries the override body as well, so check the
+        // declaration before following either kind.
+        if ndt.is_some_and(|ndt| ndt.attributes.contains_key(TYPE_OVERRIDE)) {
+            return Ok(Step::Override);
+        }
+        if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
+            return Ok(Step::Next((**dt).clone()));
+        }
+        let Some(body) = ndt.and_then(|ndt| ndt.ty.as_ref()) else {
+            return Ok(Step::Unresolved);
+        };
+        let generics = named_reference_generics(reference);
+        let identity = (
+            declaration_key(reference),
+            generics.iter().map(|(_, ty)| ty.clone()).collect(),
+        );
+        let mut body = body.clone();
+        substitute_generics(&mut body, generics);
+        Ok(Step::Declaration(identity, body))
+    }
+
+    /// Whether serde reads `field` as `None` when its key is missing: serde
+    /// answers `deserialize_option` for a missing field with `visit_none`, so
+    /// that holds for a field without a codec whose type deserializes through
+    /// an `Option`, however it is spelled. The derive also records a field
+    /// declared as one, whatever a `#[specta(type = ...)]` override shows.
+    fn field_accepts_missing(&self, field: &Field, seen: &mut Vec<NamedReference>) -> bool {
+        !has_codec(field)
+            && (field.attributes.contains_key("specta:nullable")
+                || (!field.attributes.contains_key(TYPE_OVERRIDE)
+                    && field
+                        .ty
+                        .as_ref()
+                        .is_some_and(|ty| self.accepts_missing(ty, seen))))
+    }
+
+    /// Whether `ty` deserializes through an `Option`. A newtype struct does
+    /// not: it goes through `deserialize_newtype_struct`, which asks for a
+    /// value.
+    fn accepts_missing(&self, ty: &DataType, seen: &mut Vec<NamedReference>) -> bool {
+        match self.step(ty, "") {
+            Ok(Step::Next(next)) => return self.accepts_missing(&next, seen),
+            Ok(Step::Declaration((key, _), body)) => {
+                return within(seen, key, |seen| self.accepts_missing(&body, seen))
+                    .unwrap_or(false);
+            }
+            Ok(Step::Shape) => {}
+            _ => return false,
         }
         match ty {
             DataType::Nullable(_) => true,
+            // Only a transparent struct hands the missing field to its inner type.
             DataType::Struct(strct) => {
-                let transparent = SerdeContainerAttrs::from_attributes(&strct.attributes)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|attrs| attrs.transparent);
-                match sole_live_field(strct) {
-                    Ok(Some(field))
-                        if transparent
-                            && !field.attributes.contains_key(TYPE_OVERRIDE)
-                            && !has_codec(field) =>
-                    {
-                        field.attributes.contains_key("specta:nullable")
-                            || field
-                                .ty
-                                .as_ref()
-                                .is_some_and(|ty| self.accepts_missing(ty, seen))
-                    }
-                    _ => false,
-                }
-            }
-            DataType::Reference(Reference::Named(reference)) => {
-                let ndt = self.types.get(reference);
-                if ndt.is_some_and(|ndt| ndt.attributes.contains_key(TYPE_OVERRIDE)) {
-                    return false;
-                }
-                if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
-                    return self.accepts_missing(dt, seen);
-                }
-                let key = declaration_key(reference);
-                let Some(body) = ndt.and_then(|ndt| ndt.ty.as_ref()) else {
-                    return false;
+                let field = match is_serde_transparent(strct) {
+                    Ok(true) => sole_live_field(strct).ok().flatten(),
+                    _ => None,
                 };
-                if seen.contains(&key) {
-                    return false;
-                }
-                seen.push(key);
-                let mut body = body.clone();
-                substitute_generics(&mut body, named_reference_generics(reference));
-                let accepts = self.accepts_missing(&body, seen);
-                seen.pop();
-                accepts
+                field.is_some_and(|field| self.field_accepts_missing(field, seen))
             }
             _ => false,
         }
@@ -564,13 +583,14 @@ impl Walker<'_> {
     }
 
     fn classify_inner(&self, ty: &DataType, seen: &mut Vec<NamedReference>) -> ValueKind {
-        if let Ok(Some(deserialize)) = resolve_phased_type(ty, MODE, "") {
-            return self.classify_inner(&deserialize, seen);
-        }
-        if let Ok(Some(converted)) = conversion_datatype_for_mode(ty, MODE)
-            && converted != *ty
-        {
-            return self.classify_inner(&converted, seen);
+        match self.step(ty, "") {
+            Ok(Step::Next(next)) => return self.classify_inner(&next, seen),
+            Ok(Step::Declaration((key, _), body)) => {
+                return within(seen, key, |seen| self.classify_inner(&body, seen))
+                    .unwrap_or(ValueKind::Other);
+            }
+            Ok(Step::Shape) => {}
+            _ => return ValueKind::Other,
         }
         match ty {
             DataType::Primitive(_) => ValueKind::Single,
@@ -579,24 +599,12 @@ impl Walker<'_> {
             DataType::List(list) if list.length.is_none() => ValueKind::Sequence,
             DataType::Enum(enm) if unit_only_external(enm) => ValueKind::Single,
             DataType::Struct(strct) => {
-                let transparent = SerdeContainerAttrs::from_attributes(&strct.attributes)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|attrs| attrs.transparent);
-                let field = if transparent {
-                    sole_live_field(strct)
-                } else {
-                    newtype_field(strct)
+                let Ok(transparent) = is_serde_transparent(strct) else {
+                    return ValueKind::Other;
                 };
-                let kind = match field {
-                    Ok(Some(field))
-                        if !field.attributes.contains_key(TYPE_OVERRIDE) && !has_codec(field) =>
-                    {
-                        field
-                            .ty
-                            .as_ref()
-                            .map_or(ValueKind::Other, |ty| self.classify_inner(ty, seen))
-                    }
+                let field = wrapped_field(strct, transparent).ok().flatten();
+                let kind = match field.map(|field| field_type(field, "")) {
+                    Some(Ok(FieldType::Known(ty))) => self.classify_inner(&ty, seen),
                     _ => ValueKind::Other,
                 };
                 // A newtype goes through `deserialize_newtype_struct`, which a
@@ -606,35 +614,59 @@ impl Walker<'_> {
                     kind => kind,
                 }
             }
-            DataType::Reference(Reference::Named(reference)) => {
-                let ndt = self.types.get(reference);
-                // The override body isn't the shape the type's own impl reads,
-                // and an inline reference carries that body too.
-                if ndt.is_some_and(|ndt| ndt.attributes.contains_key(TYPE_OVERRIDE)) {
-                    return ValueKind::Other;
-                }
-                if let NamedReferenceType::Inline { dt, .. } = &reference.inner {
-                    return self.classify_inner(dt, seen);
-                }
-                let key = declaration_key(reference);
-                if seen.contains(&key) {
-                    return ValueKind::Other;
-                }
-                let Some(body) = ndt.and_then(|ndt| ndt.ty.as_ref()) else {
-                    return ValueKind::Other;
-                };
-                seen.push(key);
-                let mut body = body.clone();
-                substitute_generics(&mut body, named_reference_generics(reference));
-                let kind = self.classify_inner(&body, seen);
-                seen.pop();
-                kind
-            }
             _ => ValueKind::Other,
         }
     }
 }
 
+/// Runs `f` with `key` marked as seen, or returns `None` if it already is,
+/// which ends a walk through a recursive type.
+fn within<T>(
+    seen: &mut Vec<NamedReference>,
+    key: NamedReference,
+    f: impl FnOnce(&mut Vec<NamedReference>) -> T,
+) -> Option<T> {
+    if seen.contains(&key) {
+        return None;
+    }
+    seen.push(key);
+    let result = f(seen);
+    seen.pop();
+    Some(result)
+}
+
+/// The type serde reads for `field`. `path` names it for error messages.
+fn field_type(field: &Field, path: &str) -> Result<FieldType, Error> {
+    let Some(ty) = &field.ty else {
+        return Ok(FieldType::Hidden);
+    };
+    if field.attributes.contains_key(TYPE_OVERRIDE) {
+        // A `Phased` override states the deserialize shape, codec or not.
+        return Ok(
+            resolve_phased_type(ty, MODE, path)?.map_or(FieldType::Override, FieldType::Known)
+        );
+    }
+    Ok(if has_codec(field) {
+        FieldType::Hidden
+    } else {
+        FieldType::Known(ty.clone())
+    })
+}
+
+/// Whether the struct is `#[serde(transparent)]`.
+fn is_serde_transparent(strct: &Struct) -> Result<bool, Error> {
+    Ok(SerdeContainerAttrs::from_attributes(&strct.attributes)?
+        .is_some_and(|attrs| attrs.transparent))
+}
+
+/// The field serde reads a transparent struct, or a newtype struct, through.
+fn wrapped_field(strct: &Struct, transparent: bool) -> Result<Option<&Field>, Error> {
+    if transparent {
+        sole_live_field(strct)
+    } else {
+        newtype_field(strct)
+    }
+}
 /// Keeps the spellings of `key` that `keep` accepts and returns true, or
 /// leaves the key untouched and returns false when it accepts none.
 fn restrict(key: &mut DeserializeKey, keep: impl Fn(&String) -> bool) -> bool {

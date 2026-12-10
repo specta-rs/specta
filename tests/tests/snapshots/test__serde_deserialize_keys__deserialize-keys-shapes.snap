@@ -203,6 +203,14 @@ q (single) through tuple
 page (single, optional) aliases p, pg through tuple
 open: a `#[specta(type = ...)]` or `#[specta(transparent)]` override at `named`
 
+## phased_overrides
+collapsed (other, optional)
+tags (sequence)
+one (single)
+not_optional (single)
+x (single) through extra
+wrapped (other, optional)
+
 ## newtype_root
 q (single)
 page (single, optional) aliases p, pg

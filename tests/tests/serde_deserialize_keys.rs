@@ -702,6 +702,41 @@ struct SpectaTransparents {
     tuple: SpectaTransparentTuple,
 }
 
+fn one_or_many<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Ok(vec![String::deserialize(deserializer)?])
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct TransparentOverriddenOption {
+    #[specta(type = String)]
+    inner: Option<u32>,
+}
+
+// A `Phased` override states the shape serde deserializes, codec or not, but
+// a missing key still depends on the real field type.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct PhasedOverrides {
+    // Equal sides collapse to a plain override, which stays opaque.
+    #[specta(type = specta_serde::Phased<Vec<String>, Vec<String>>)]
+    #[serde(default)]
+    collapsed: Vec<String>,
+    #[specta(type = specta_serde::Phased<String, Vec<String>>)]
+    tags: Vec<String>,
+    #[specta(type = specta_serde::Phased<Vec<String>, String>)]
+    #[serde(deserialize_with = "one_or_many")]
+    one: Vec<String>,
+    #[specta(type = specta_serde::Phased<String, Option<u32>>)]
+    not_optional: u32,
+    #[serde(flatten)]
+    #[specta(type = specta_serde::Phased<String, Extra>)]
+    extra: Extra,
+    // The derive records the `Option` declaration under the override.
+    wrapped: TransparentOverriddenOption,
+}
+
 // serde ignores `default` on a flattened field, so `x` stays required.
 #[derive(Type, Deserialize)]
 #[specta(collect = false)]
@@ -779,6 +814,7 @@ fn deserialize_keys_for_each_shape() {
         // recursion through growing generics, though serde's chain ends.
         ("growing_generics", keys_of::<Chain<Link>>()),
         ("specta_transparent", keys_of::<SpectaTransparents>()),
+        ("phased_overrides", keys_of::<PhasedOverrides>()),
         ("newtype_root", keys_of::<NewtypeRoot>()),
     ];
     let mut out = String::new();
@@ -839,6 +875,20 @@ fn optionality_values_and_wrappers_match_serde() {
 
     assert!(serde_json::from_str::<Chain<Link>>(r#"{"w":1,"k":2,"list":[]}"#).is_ok());
     assert!(serde_json::from_str::<Chain<Link>>(r#"{"w":1,"list":[]}"#).is_err());
+
+    #[derive(Deserialize)]
+    struct Tags {
+        #[serde(rename = "tags")]
+        _tags: Vec<String>,
+    }
+    assert!(serde_html_form::from_str::<Tags>("tags=a&tags=b").is_ok());
+    let phased = r#"{"tags":[],"one":"a","not_optional":1,"x":2}"#;
+    assert!(serde_json::from_str::<PhasedOverrides>(phased).is_ok());
+    assert!(serde_json::from_str::<PhasedOverrides>(r#"{"tags":[],"one":"a","x":2}"#).is_err());
+    assert!(
+        serde_json::from_str::<PhasedOverrides>(r#"{"tags":[],"one":"a","not_optional":1}"#)
+            .is_err()
+    );
 
     let search = r#""q":"rust","pg":2"#;
     assert!(
