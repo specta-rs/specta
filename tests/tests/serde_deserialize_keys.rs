@@ -290,6 +290,25 @@ struct OverriddenFlatten {
 #[specta(collect = false)]
 struct Tuple(u32, u32);
 
+// A field whose type has a container override reads the type's real shape,
+// not the override body, so its value kind is unknown rather than `single`.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct FieldOfOverriddenContainer {
+    x: OverriddenContainer,
+}
+
+// `#[specta(optional)]` only changes the exported type; serde still requires
+// a non-`Option` field without a default.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct SpectaOptional {
+    #[specta(optional)]
+    required: i32,
+    #[specta(optional)]
+    nullable: Option<i32>,
+}
+
 #[test]
 fn deserialize_keys_for_each_shape() {
     let cases = [
@@ -315,6 +334,11 @@ fn deserialize_keys_for_each_shape() {
         ),
         ("overridden_flatten", keys_of::<OverriddenFlatten>()),
         ("tuple", keys_of::<Tuple>()),
+        (
+            "field_of_overridden_container",
+            keys_of::<FieldOfOverriddenContainer>(),
+        ),
+        ("specta_optional", keys_of::<SpectaOptional>()),
     ];
     let mut out = String::new();
     for (name, keys) in &cases {

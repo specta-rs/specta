@@ -1,5 +1,6 @@
 ---
 source: tests/tests/serde_deserialize_keys.rs
+assertion_line: 347
 expression: out
 ---
 ## page
@@ -83,3 +84,10 @@ open: a `#[specta(type = ...)]` override at `rest`
 
 ## tuple
 open: not a struct with named fields
+
+## field_of_overridden_container
+x (other)
+
+## specta_optional
+required (single)
+nullable (single, optional)

@@ -337,8 +337,8 @@ impl Walker<'_> {
             let codec = attrs
                 .as_ref()
                 .is_some_and(|attrs| attrs.has_deserialize_with || attrs.has_with);
+            // `field.optional` is `#[specta(optional)]`, which serde ignores.
             let optional = all_optional
-                || field.optional
                 || container_default
                 || SerdeFieldAttrs::defaults_on_deserialize(&field.attributes)
                 || (field.attributes.contains_key("specta:nullable") && !codec);
@@ -405,7 +405,14 @@ impl Walker<'_> {
                 if seen.contains(&key) {
                     return ValueKind::Other;
                 }
-                let Some(body) = self.types.get(reference).and_then(|ndt| ndt.ty.as_ref()) else {
+                let Some(ndt) = self.types.get(reference) else {
+                    return ValueKind::Other;
+                };
+                // The override body isn't the shape the type's own impl reads.
+                if ndt.attributes.contains_key("specta:type_override") {
+                    return ValueKind::Other;
+                }
+                let Some(body) = ndt.ty.as_ref() else {
                     return ValueKind::Other;
                 };
                 seen.push(key);
