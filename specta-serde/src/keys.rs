@@ -33,8 +33,14 @@ pub struct DeserializeKeys {
     /// Why the struct may read keys beyond [`keys`](Self::keys). Empty when
     /// `keys` is exactly what serde reads.
     pub open: Vec<OpenReason>,
-    /// Whether the struct rejects keys it does not read, through
-    /// `#[serde(deny_unknown_fields)]`.
+    /// Whether serde rejects input carrying a key it does not read, so
+    /// dropping such a key would change the result.
+    ///
+    /// This is the struct's own `#[serde(deny_unknown_fields)]`, or the same
+    /// attribute on a flattened struct that flattens in turn: serde reads that
+    /// one as a map, so it sees every key left over and rejects the ones it
+    /// does not read. On a flattened struct that doesn't flatten, the attribute
+    /// has no effect, because serde only hands it its own fields.
     pub deny_unknown_fields: bool,
     /// Keys a flattened struct declares that serde never hands it, because an
     /// enclosing struct's own field, or a plain struct flattened before it,
@@ -105,12 +111,6 @@ pub enum OpenReason {
         /// The flattened fields that lead to it.
         through: Vec<String>,
     },
-    /// A flattened struct with `#[serde(deny_unknown_fields)]`, which serde
-    /// hands every key its parent does not read.
-    DenyUnknownFieldsInFlatten {
-        /// The flattened fields that lead to the struct.
-        through: Vec<String>,
-    },
 }
 
 impl fmt::Display for OpenReason {
@@ -121,9 +121,6 @@ impl fmt::Display for OpenReason {
             Self::FlattenedMap { through } => ("a flattened map", through),
             Self::FlattenedEnum { through } => ("a flattened enum", through),
             Self::FlattenedHidden { through } => ("a flattened field of unknown shape", through),
-            Self::DenyUnknownFieldsInFlatten { through } => {
-                ("a flattened struct with `deny_unknown_fields`", through)
-            }
         };
         if through.is_empty() {
             f.write_str(what)
@@ -291,18 +288,15 @@ impl Walker<'_> {
                         self.open_hidden(through, root);
                         return Ok(false);
                     }
-                    let deny = attrs
-                        .as_ref()
-                        .is_some_and(|attrs| attrs.deny_unknown_fields);
-                    if root {
-                        self.out.deny_unknown_fields = deny;
-                    } else if deny {
-                        self.out.open.push(OpenReason::DenyUnknownFieldsInFlatten {
-                            through: through.to_vec(),
-                        });
-                    }
                     let container_default = attrs.as_ref().is_some_and(|attrs| attrs.default);
-                    return self.fields(&strct, container_default, through, optional, claimed);
+                    let plain =
+                        self.fields(&strct, container_default, through, optional, claimed)?;
+                    // A flattened plain struct is only handed its own fields,
+                    // so `deny_unknown_fields` there never fires.
+                    if attrs.is_some_and(|attrs| attrs.deny_unknown_fields) && (root || !plain) {
+                        self.out.deny_unknown_fields = true;
+                    }
+                    return Ok(plain);
                 }
                 DataType::Nullable(inner) if !root => {
                     optional = true;

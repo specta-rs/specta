@@ -54,7 +54,6 @@ deny_unknown_fields
 ## deny_unknown_fields_in_flatten
 a (single)
 shadowed: a (single) through strict
-open: a flattened struct with `deny_unknown_fields` at `strict`
 
 ## values
 id (single)
@@ -130,3 +129,19 @@ q (single)
 page (single)
 query (single) through child
 pg (single) through child
+
+## deny_plain_in_flatten
+a (single)
+b (single) through strict
+
+## deny_map_in_flatten
+a (single)
+b (single) through strict
+c (single, optional) through strict.deeper
+deny_unknown_fields
+
+## deny_map_in_optional_flatten
+a (single)
+b (single, optional) through strict
+c (single, optional) through strict.deeper
+deny_unknown_fields

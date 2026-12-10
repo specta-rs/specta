@@ -206,6 +206,8 @@ struct Strict {
     a: u32,
 }
 
+// `deny_unknown_fields` on a flattened plain struct never fires: serde only
+// hands it its own fields, so the parent still ignores unknown keys.
 #[derive(Type, Deserialize)]
 #[specta(collect = false)]
 struct DenyInFlatten {
@@ -452,6 +454,51 @@ struct PartlyShadowed {
     #[serde(flatten)]
     child: AliasedChild,
 }
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(deny_unknown_fields)]
+struct StrictB {
+    b: u32,
+}
+
+// With nothing shadowed, the parent deserializes and ignores unknown keys.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct DenyPlainInFlatten {
+    a: u32,
+    #[serde(flatten)]
+    strict: StrictB,
+}
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(deny_unknown_fields)]
+struct StrictMap {
+    b: u32,
+    #[serde(flatten)]
+    deeper: Deeper,
+}
+
+// A flattened struct that flattens in turn is read as a map, sees every
+// leftover key and rejects the ones it doesn't read, so the whole input denies
+// unknown keys.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct DenyMapInFlatten {
+    a: u32,
+    #[serde(flatten)]
+    strict: StrictMap,
+}
+
+// Behind `Option` the rejection becomes `None`, which dropping an unknown key
+// would still change.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct DenyMapInOptionalFlatten {
+    a: u32,
+    #[serde(flatten)]
+    strict: Option<StrictMap>,
+}
+
 #[test]
 fn deserialize_keys_for_each_shape() {
     let cases = [
@@ -497,6 +544,12 @@ fn deserialize_keys_for_each_shape() {
         ("shadowed_by_sibling", keys_of::<ShadowedBySibling>()),
         ("borrowed_by_sibling", keys_of::<BorrowedBySibling>()),
         ("partly_shadowed", keys_of::<PartlyShadowed>()),
+        ("deny_plain_in_flatten", keys_of::<DenyPlainInFlatten>()),
+        ("deny_map_in_flatten", keys_of::<DenyMapInFlatten>()),
+        (
+            "deny_map_in_optional_flatten",
+            keys_of::<DenyMapInOptionalFlatten>(),
+        ),
     ];
     let mut out = String::new();
     for (name, keys) in &cases {
@@ -505,6 +558,17 @@ fn deserialize_keys_for_each_shape() {
     insta::assert_snapshot!("deserialize-keys-shapes", out);
 }
 
+// Pins the serde behavior the `deny_unknown_fields` snapshots rely on.
+#[test]
+fn deny_unknown_fields_in_flatten_matches_serde() {
+    let junk = r#"{"a":1,"b":2,"c":3,"junk":4}"#;
+    assert!(serde_json::from_str::<DenyPlainInFlatten>(r#"{"a":1,"b":2,"junk":4}"#).is_ok());
+    assert!(serde_json::from_str::<DenyMapInFlatten>(junk).is_err());
+    assert!(serde_json::from_str::<DenyMapInFlatten>(r#"{"a":1,"b":2,"c":3}"#).is_ok());
+    let optional = serde_json::from_str::<DenyMapInOptionalFlatten>(junk)
+        .expect("the rejection becomes `None`");
+    assert!(optional.strict.is_none());
+}
 macro_rules! rename_all_fixtures {
     ($($ident:ident => $rule:literal),* $(,)?) => {
         $(
