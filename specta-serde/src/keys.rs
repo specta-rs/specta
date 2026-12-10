@@ -5,7 +5,8 @@ use std::fmt;
 use specta::{
     Types,
     datatype::{
-        DataType, Enum, Field, Fields, NamedReference, NamedReferenceType, Reference, Struct,
+        Attributes, DataType, Enum, Field, Fields, NamedFields, NamedReference, NamedReferenceType,
+        Reference, Struct,
     },
 };
 
@@ -356,13 +357,19 @@ impl Walker<'_> {
                         }
                         return Ok(false);
                     }
-                    if !matches!(strct.fields, Fields::Named(_)) {
+                    let Fields::Named(named) = &strct.fields else {
                         self.open_hidden(through, root);
                         return Ok(false);
-                    }
+                    };
                     let container_default = attrs.as_ref().is_some_and(|attrs| attrs.default);
-                    let (plain, accepted) =
-                        self.fields(&strct, container_default, through, optional, claimed)?;
+                    let (plain, accepted) = self.fields(
+                        named,
+                        &strct.attributes,
+                        container_default,
+                        through,
+                        optional,
+                        claimed,
+                    )?;
                     // A flattened plain struct is only handed its own fields,
                     // so `deny_unknown_fields` there never fires.
                     if attrs.is_some_and(|attrs| attrs.deny_unknown_fields) && (root || !plain) {
@@ -404,17 +411,14 @@ impl Walker<'_> {
     /// reach it or that it, or a plain struct it flattens, reads.
     fn fields(
         &mut self,
-        strct: &Struct,
+        named: &NamedFields,
+        attributes: &Attributes,
         container_default: bool,
         through: &[String],
         all_optional: bool,
         claimed: &[String],
     ) -> Result<(bool, Vec<String>), Error> {
-        let Fields::Named(named) = &strct.fields else {
-            return Ok((false, claimed.to_vec()));
-        };
-        let rule =
-            container_rename_all_rule(&strct.attributes, MODE, "struct rename_all", "<struct>")?;
+        let rule = container_rename_all_rule(attributes, MODE, "struct rename_all", "<struct>")?;
 
         let mut entries = Vec::with_capacity(named.fields.len());
         for (name, field) in &named.fields {

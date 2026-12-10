@@ -56,7 +56,8 @@ fn render(keys: &DeserializeKeys) -> String {
     out
 }
 
-/// vegify's catalog page, as `GET /api/content/recipes` deserializes it.
+/// A paginated listing query: container `default`, `rename_all` and a
+/// unit-only enum field.
 #[derive(Type, Deserialize, Default)]
 #[specta(collect = false)]
 #[serde(rename_all = "camelCase", default)]
