@@ -83,6 +83,17 @@ open: a `#[specta(type = ...)]` override at `rest`
 ## tuple
 open: not a struct with named fields
 
+## newtypes
+id (single)
+ids (sequence)
+skip_tuple (other)
+hidden_data (other)
+hidden_unit (single)
+
+## flatten_skip_tuple
+a (single)
+open: a flattened field of unknown shape at `rest`
+
 ## field_of_overridden_container
 x (other)
 

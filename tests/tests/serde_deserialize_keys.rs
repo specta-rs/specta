@@ -297,6 +297,61 @@ struct OverriddenFlatten {
 #[specta(collect = false)]
 struct Tuple(u32, u32);
 
+// serde reads a newtype through `deserialize_newtype_struct`, which formats
+// forward to the inner value, so it needs no `transparent`.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct UserId(u32);
+
+// A tuple struct with a skipped field is not a newtype: serde reads a
+// one-element sequence.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct SkipTuple(u32, #[serde(skip)] u32);
+
+// serde still reads a variant Specta skips, so `Custom` needs more than a
+// string.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+enum HiddenData {
+    A,
+    #[specta(skip)]
+    #[allow(dead_code)]
+    Custom(String),
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+enum HiddenUnit {
+    A,
+    #[specta(skip)]
+    B,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct Newtypes {
+    id: UserId,
+    ids: Vec<UserId>,
+    skip_tuple: SkipTuple,
+    hidden_data: HiddenData,
+    hidden_unit: HiddenUnit,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct WrapSkip(Extra, #[serde(skip)] ());
+
+// Flattening a tuple struct that isn't a newtype makes serde ask for a tuple,
+// which a flattened field can't supply, so its keys aren't listed.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct FlattenSkipTuple {
+    a: u32,
+    #[serde(flatten)]
+    rest: WrapSkip,
+}
+
 // A field whose type has a container override reads the type's real shape,
 // not the override body, so its value kind is unknown rather than `single`.
 #[derive(Type, Deserialize)]
@@ -524,6 +579,8 @@ fn deserialize_keys_for_each_shape() {
         ),
         ("overridden_flatten", keys_of::<OverriddenFlatten>()),
         ("tuple", keys_of::<Tuple>()),
+        ("newtypes", keys_of::<Newtypes>()),
+        ("flatten_skip_tuple", keys_of::<FlattenSkipTuple>()),
         (
             "field_of_overridden_container",
             keys_of::<FieldOfOverriddenContainer>(),
@@ -556,6 +613,17 @@ fn deserialize_keys_for_each_shape() {
         let _ = writeln!(out, "## {name}\n{}", render(keys));
     }
     insta::assert_snapshot!("deserialize-keys-shapes", out);
+}
+
+// Pins the serde behavior the `newtypes` and `flatten_skip_tuple` snapshots
+// rely on.
+#[test]
+fn newtypes_match_serde() {
+    assert!(serde_json::from_str::<UserId>("5").is_ok());
+    assert!(serde_json::from_str::<SkipTuple>("5").is_err());
+    assert!(serde_json::from_str::<SkipTuple>("[5]").is_ok());
+    assert!(serde_json::from_str::<FlattenSkipTuple>(r#"{"a":1,"x":2}"#).is_err());
+    assert!(serde_json::from_str::<HiddenData>(r#"{"Custom":"c"}"#).is_ok());
 }
 
 // Pins the serde behavior the `deny_unknown_fields` snapshots rely on.

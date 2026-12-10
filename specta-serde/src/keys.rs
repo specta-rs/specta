@@ -265,7 +265,12 @@ impl Walker<'_> {
                     // A newtype struct flattened into its parent hands the
                     // parent's leftover keys to its inner type.
                     if transparent || (!root && matches!(strct.fields, Fields::Unnamed(_))) {
-                        let Some(field) = sole_live_field(&strct)? else {
+                        let field = if transparent {
+                            sole_live_field(&strct)?
+                        } else {
+                            newtype_field(&strct)?
+                        };
+                        let Some(field) = field else {
                             self.open_hidden(through, root);
                             return Ok(false);
                         };
@@ -468,13 +473,17 @@ impl Walker<'_> {
             DataType::Nullable(inner) => self.classify_inner(inner, seen),
             DataType::List(_) => ValueKind::Sequence,
             DataType::Enum(enm) if unit_only_external(enm) => ValueKind::Single,
-            DataType::Struct(strct)
-                if SerdeContainerAttrs::from_attributes(&strct.attributes)
+            DataType::Struct(strct) => {
+                let transparent = SerdeContainerAttrs::from_attributes(&strct.attributes)
                     .ok()
                     .flatten()
-                    .is_some_and(|attrs| attrs.transparent) =>
-            {
-                match sole_live_field(strct) {
+                    .is_some_and(|attrs| attrs.transparent);
+                let field = if transparent {
+                    sole_live_field(strct)
+                } else {
+                    newtype_field(strct)
+                };
+                match field {
                     Ok(Some(field))
                         if !field.attributes.contains_key(TYPE_OVERRIDE) && !has_codec(field) =>
                     {
@@ -544,8 +553,21 @@ fn sole_live_field(strct: &Struct) -> Result<Option<&Field>, Error> {
         _ => None,
     })
 }
+
+/// The inner field of a newtype struct. serde reads a newtype through
+/// `deserialize_newtype_struct`, which formats forward to the inner value, but
+/// only a tuple struct that declares exactly one field is a newtype; with
+/// skipped fields it is read as a tuple.
+fn newtype_field(strct: &Struct) -> Result<Option<&Field>, Error> {
+    match &strct.fields {
+        Fields::Unnamed(unnamed) if unnamed.fields.len() == 1 => sole_live_field(strct),
+        _ => Ok(None),
+    }
+}
+
 /// Whether serde reads `enm` from a bare string: an externally tagged enum
-/// whose variants that serde reads all carry no data.
+/// whose variants that serde reads all carry no data. A variant Specta skips
+/// still counts, because serde reads it.
 fn unit_only_external(enm: &Enum) -> bool {
     if enm
         .attributes
@@ -559,8 +581,7 @@ fn unit_only_external(enm: &Enum) -> bool {
     }
     enm.variants.iter().all(|(_, variant)| {
         let (_, skip_deserializing) = SerdeVariantAttrs::skip_flags(&variant.attributes);
-        variant.skip
-            || skip_deserializing
+        skip_deserializing
             || (matches!(variant.fields, Fields::Unit)
                 && !SerdeVariantAttrs::is_untagged(&variant.attributes))
     })
