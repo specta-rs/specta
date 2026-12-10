@@ -57,8 +57,12 @@ pub struct NamedDataType {
     ///
     /// Container attributes normally live on the [`Struct`](crate::datatype::Struct)
     /// or [`Enum`](crate::datatype::Enum) node. They are recorded here only when an
-    /// override such as `#[specta(type = ...)]` replaced that node, which the
-    /// derive marks with the `specta:type_override` attribute.
+    /// override such as `#[specta(type = ...)]` replaced that node.
+    ///
+    /// The derive also writes `specta:type_override` here whenever the exported
+    /// shape isn't the one the type's own (de)serialize impls use: for a
+    /// `#[specta(type = ...)]` override, and for a `#[specta(transparent)]` that
+    /// serde doesn't share on a struct other than a one-field tuple struct.
     pub attributes: Attributes,
     /// The generalised datatype of this specific named data type.
     /// This is what will be used for creating `export Type = ...;` statements.

@@ -510,6 +510,7 @@ struct PartlyShadowed {
     #[serde(flatten)]
     child: AliasedChild,
 }
+
 #[derive(Type, Deserialize)]
 #[specta(collect = false)]
 #[serde(deny_unknown_fields)]
@@ -525,6 +526,7 @@ struct DenyPlainInFlatten {
     #[serde(flatten)]
     strict: StrictB,
 }
+
 #[derive(Type, Deserialize)]
 #[specta(collect = false)]
 #[serde(deny_unknown_fields)]
@@ -737,6 +739,43 @@ struct PhasedOverrides {
     wrapped: TransparentOverriddenOption,
 }
 
+// Flattened through a `Phased` override, the field's own declaration still
+// decides whether it is an `Option`, whatever the deserialize side says.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct PhasedFlattenOptions {
+    #[serde(flatten)]
+    #[specta(type = specta_serde::Phased<String, Extra>)]
+    real_option: Option<Extra>,
+    #[serde(flatten)]
+    #[specta(type = specta_serde::Phased<String, Option<StrictB>>)]
+    phased_option: StrictB,
+}
+
+// The `Option` around `strict` turns its rejection of `z` into `None`.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct PhasedOptionalDeny {
+    #[serde(flatten)]
+    #[specta(type = specta_serde::Phased<String, StrictMap>)]
+    strict: Option<StrictMap>,
+    #[serde(flatten)]
+    later: Later,
+}
+
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+#[serde(transparent)]
+struct Wrap<T>(T);
+
+// Nested uses of one generic wrapper aren't recursion.
+#[derive(Type, Deserialize)]
+#[specta(collect = false)]
+struct NestedWrappers {
+    option: Wrap<Wrap<Option<u32>>>,
+    scalar: Wrap<Wrap<u32>>,
+}
+
 // serde ignores `default` on a flattened field, so `x` stays required.
 #[derive(Type, Deserialize)]
 #[specta(collect = false)]
@@ -815,6 +854,9 @@ fn deserialize_keys_for_each_shape() {
         ("growing_generics", keys_of::<Chain<Link>>()),
         ("specta_transparent", keys_of::<SpectaTransparents>()),
         ("phased_overrides", keys_of::<PhasedOverrides>()),
+        ("phased_flatten_options", keys_of::<PhasedFlattenOptions>()),
+        ("phased_optional_deny", keys_of::<PhasedOptionalDeny>()),
+        ("nested_wrappers", keys_of::<NestedWrappers>()),
         ("newtype_root", keys_of::<NewtypeRoot>()),
     ];
     let mut out = String::new();
@@ -890,6 +932,18 @@ fn optionality_values_and_wrappers_match_serde() {
             .is_err()
     );
 
+    assert!(serde_json::from_str::<PhasedFlattenOptions>("{}").is_err());
+    assert!(serde_json::from_str::<PhasedFlattenOptions>(r#"{"b":1}"#).is_ok());
+    let deny = serde_json::from_str::<PhasedOptionalDeny>(r#"{"b":1,"c":2,"z":3}"#)
+        .expect("the rejection becomes `None`");
+    assert!(deny.strict.is_none());
+    assert!(serde_json::from_str::<NestedWrappers>(r#"{"scalar":1}"#).is_ok());
+    #[derive(Deserialize)]
+    struct Scalar {
+        _scalar: Wrap<Wrap<u32>>,
+    }
+    assert!(serde_html_form::from_str::<Scalar>("_scalar=1").is_ok());
+
     let search = r#""q":"rust","pg":2"#;
     assert!(
         serde_json::from_str::<SpectaTransparents>(&format!(
@@ -898,6 +952,20 @@ fn optionality_values_and_wrappers_match_serde() {
         .is_ok()
     );
     assert!(serde_json::from_str::<SpectaTransparents>(&format!("{{{search}}}")).is_err());
+}
+
+// Pins the serde behavior the `shadowed_by_*`, `borrowed_by_sibling` and
+// `partly_shadowed` snapshots rely on.
+#[test]
+fn shadowing_matches_serde() {
+    assert!(serde_json::from_str::<ShadowedByParent>(r#"{"x":1}"#).is_err());
+    assert!(serde_json::from_str::<ShadowedBySibling>(r#"{"x":1,"y":2}"#).is_err());
+    assert!(serde_json::from_str::<BorrowedBySibling>(r#"{"x":1}"#).is_ok());
+    let partly = r#""q":"a","page":1,"pg":2"#;
+    assert!(serde_json::from_str::<PartlyShadowed>(&format!("{{{partly}}}")).is_err());
+    assert!(
+        serde_json::from_str::<PartlyShadowed>(&format!(r#"{{{partly},"query":"b"}}"#)).is_ok()
+    );
 }
 
 // Pins the serde behavior the `rejected` snapshots rely on.

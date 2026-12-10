@@ -79,7 +79,8 @@ pub struct DeserializeKey {
     pub optional: bool,
     /// How many values the key takes.
     pub value: ValueKind,
-    /// The field's type, or `None` for a field Specta skips but serde reads,
+    /// The field's exported datatype, which a `#[specta(type = ...)]`
+    /// override replaces, or `None` for a field Specta skips but serde reads,
     /// such as one marked `#[specta(skip)]`.
     pub ty: Option<DataType>,
     /// The Rust names of the flattened fields that lead to the key, outermost
@@ -98,8 +99,8 @@ pub enum ValueKind {
     /// key.
     Sequence,
     /// Anything else, including fields with a custom codec or a type override
-    /// other than [`Phased`](crate::Phased), whose wire shape the type graph
-    /// does not show.
+    /// other than a field's own [`Phased`](crate::Phased) one, whose wire
+    /// shape the type graph does not show.
     Other,
 }
 
@@ -162,8 +163,11 @@ impl fmt::Display for OpenReason {
 /// deserialize side: `rename`, `rename_all` and `alias`, `skip_deserializing`,
 /// `default`, `flatten` (whose structs' keys are listed in place), `from` and
 /// `try_from` conversions, `transparent`, and [`Phased`](crate::Phased)
-/// types. A `#[specta(type = Phased<..>)]` override gives a field's shape, but
-/// whether its key may be missing still comes from the field's real type.
+/// types. A field's `#[specta(type = Phased<..>)]` override gives its shape,
+/// but whether it is an `Option`, and so whether its key may be missing, still
+/// comes from the field's real type. Any other override, including a `Phased`
+/// one on a container or nested in another type, is reported rather than
+/// followed.
 ///
 /// Anything the walk cannot resolve is reported in
 /// [`DeserializeKeys::open`] rather than guessed at, so an empty `open` means
@@ -237,8 +241,10 @@ enum Step {
 /// The type serde reads for a field, as far as the graph shows it.
 enum FieldType {
     /// The field's type, or the deserialize side of a
-    /// [`Phased`](crate::Phased) override, which states it.
-    Known(DataType),
+    /// [`Phased`](crate::Phased) override, which states its shape. Whether an
+    /// overridden field is an `Option` still comes from its declaration, so
+    /// such a side loses its own `Option` and `option` records the field's.
+    Known { ty: DataType, option: bool },
     /// A `#[specta(type = ...)]` override hides it.
     Override,
     /// A codec decides it, or Specta skips the field.
@@ -328,12 +334,17 @@ impl Walker<'_> {
                             None => FieldType::Hidden,
                         };
                         match field {
-                            FieldType::Known(ty) => {
+                            // A root `Option` isn't a struct serde reads keys
+                            // from, as below.
+                            FieldType::Known { ty, option } if !(root && option) => {
+                                optional |= option;
                                 current = ty;
                                 continue;
                             }
                             FieldType::Override => self.open_override(through),
-                            FieldType::Hidden => self.open_hidden(through, root),
+                            FieldType::Known { .. } | FieldType::Hidden => {
+                                self.open_hidden(through, root)
+                            }
                         }
                         return Ok(false);
                     }
@@ -416,9 +427,9 @@ impl Walker<'_> {
             let optional = all_optional
                 || container_default
                 || SerdeFieldAttrs::defaults_on_deserialize(&field.attributes)
-                || self.field_accepts_missing(field, &mut Vec::new());
+                || self.field_accepts_missing(field, &mut FlattenedAliasVisits::default());
             let value = match field_type(field, &path)? {
-                FieldType::Known(ty) => self.classify(&ty),
+                FieldType::Known { ty, .. } => self.classify(&ty),
                 FieldType::Override | FieldType::Hidden => ValueKind::Other,
             };
             entries.push(Entry::Key(DeserializeKey {
@@ -450,9 +461,10 @@ impl Walker<'_> {
                     let mut path = through.to_vec();
                     path.push(name.to_string());
                     match field_type(field, &path.join("."))? {
-                        FieldType::Known(ty) => {
+                        FieldType::Known { ty, option } => {
                             let start = self.out.keys.len();
-                            let takes = self.walk(&ty, &path, all_optional, false, &unreachable)?;
+                            let takes =
+                                self.walk(&ty, &path, all_optional || option, false, &unreachable)?;
                             if takes {
                                 unreachable
                                     .extend(self.out.keys[start..].iter().flat_map(spellings));
@@ -541,7 +553,7 @@ impl Walker<'_> {
     /// that holds for a field without a codec whose type deserializes through
     /// an `Option`, however it is spelled. The derive also records a field
     /// declared as one, whatever a `#[specta(type = ...)]` override shows.
-    fn field_accepts_missing(&self, field: &Field, seen: &mut Vec<NamedReference>) -> bool {
+    fn field_accepts_missing(&self, field: &Field, seen: &mut FlattenedAliasVisits) -> bool {
         !has_codec(field)
             && (field.attributes.contains_key("specta:nullable")
                 || (!field.attributes.contains_key(TYPE_OVERRIDE)
@@ -554,11 +566,11 @@ impl Walker<'_> {
     /// Whether `ty` deserializes through an `Option`. A newtype struct does
     /// not: it goes through `deserialize_newtype_struct`, which asks for a
     /// value.
-    fn accepts_missing(&self, ty: &DataType, seen: &mut Vec<NamedReference>) -> bool {
+    fn accepts_missing(&self, ty: &DataType, seen: &mut FlattenedAliasVisits) -> bool {
         match self.step(ty, "") {
             Ok(Step::Next(next)) => return self.accepts_missing(&next, seen),
-            Ok(Step::Declaration((key, _), body)) => {
-                return within(seen, key, |seen| self.accepts_missing(&body, seen))
+            Ok(Step::Declaration(identity, body)) => {
+                return within(seen, identity, |seen| self.accepts_missing(&body, seen))
                     .unwrap_or(false);
             }
             Ok(Step::Shape) => {}
@@ -579,14 +591,14 @@ impl Walker<'_> {
     }
 
     fn classify(&self, ty: &DataType) -> ValueKind {
-        self.classify_inner(ty, &mut Vec::new())
+        self.classify_inner(ty, &mut FlattenedAliasVisits::default())
     }
 
-    fn classify_inner(&self, ty: &DataType, seen: &mut Vec<NamedReference>) -> ValueKind {
+    fn classify_inner(&self, ty: &DataType, seen: &mut FlattenedAliasVisits) -> ValueKind {
         match self.step(ty, "") {
             Ok(Step::Next(next)) => return self.classify_inner(&next, seen),
-            Ok(Step::Declaration((key, _), body)) => {
-                return within(seen, key, |seen| self.classify_inner(&body, seen))
+            Ok(Step::Declaration(identity, body)) => {
+                return within(seen, identity, |seen| self.classify_inner(&body, seen))
                     .unwrap_or(ValueKind::Other);
             }
             Ok(Step::Shape) => {}
@@ -604,7 +616,7 @@ impl Walker<'_> {
                 };
                 let field = wrapped_field(strct, transparent).ok().flatten();
                 let kind = match field.map(|field| field_type(field, "")) {
-                    Some(Ok(FieldType::Known(ty))) => self.classify_inner(&ty, seen),
+                    Some(Ok(FieldType::Known { ty, .. })) => self.classify_inner(&ty, seen),
                     _ => ValueKind::Other,
                 };
                 // A newtype goes through `deserialize_newtype_struct`, which a
@@ -619,19 +631,19 @@ impl Walker<'_> {
     }
 }
 
-/// Runs `f` with `key` marked as seen, or returns `None` if it already is,
-/// which ends a walk through a recursive type.
+/// Runs `f` inside the declaration `identity`, or returns `None` when that
+/// repeats one already entered, or grows its generics, which ends a walk
+/// through a recursive type.
 fn within<T>(
-    seen: &mut Vec<NamedReference>,
-    key: NamedReference,
-    f: impl FnOnce(&mut Vec<NamedReference>) -> T,
+    seen: &mut FlattenedAliasVisits,
+    identity: Identity,
+    f: impl FnOnce(&mut FlattenedAliasVisits) -> T,
 ) -> Option<T> {
-    if seen.contains(&key) {
+    if !seen.enter(identity.clone()) {
         return None;
     }
-    seen.push(key);
     let result = f(seen);
-    seen.pop();
+    seen.exit(&identity);
     Some(result)
 }
 
@@ -642,14 +654,20 @@ fn field_type(field: &Field, path: &str) -> Result<FieldType, Error> {
     };
     if field.attributes.contains_key(TYPE_OVERRIDE) {
         // A `Phased` override states the deserialize shape, codec or not.
-        return Ok(
-            resolve_phased_type(ty, MODE, path)?.map_or(FieldType::Override, FieldType::Known)
-        );
+        let option = field.attributes.contains_key("specta:nullable");
+        return Ok(match resolve_phased_type(ty, MODE, path)? {
+            Some(DataType::Nullable(inner)) => FieldType::Known { ty: *inner, option },
+            Some(ty) => FieldType::Known { ty, option },
+            None => FieldType::Override,
+        });
     }
     Ok(if has_codec(field) {
         FieldType::Hidden
     } else {
-        FieldType::Known(ty.clone())
+        FieldType::Known {
+            ty: ty.clone(),
+            option: false,
+        }
     })
 }
 
@@ -667,6 +685,7 @@ fn wrapped_field(strct: &Struct, transparent: bool) -> Result<Option<&Field>, Er
         newtype_field(strct)
     }
 }
+
 /// Keeps the spellings of `key` that `keep` accepts and returns true, or
 /// leaves the key untouched and returns false when it accepts none.
 fn restrict(key: &mut DeserializeKey, keep: impl Fn(&String) -> bool) -> bool {

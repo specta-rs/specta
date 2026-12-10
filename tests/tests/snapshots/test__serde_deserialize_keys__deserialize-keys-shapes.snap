@@ -211,6 +211,20 @@ not_optional (single)
 x (single) through extra
 wrapped (other, optional)
 
+## phased_flatten_options
+x (single, optional) through real_option
+b (single) through phased_option
+
+## phased_optional_deny
+b (single, optional) through strict
+c (single, optional) through strict.deeper
+z (single) through later
+deny_unknown_fields
+
+## nested_wrappers
+option (single, optional)
+scalar (single)
+
 ## newtype_root
 q (single)
 page (single, optional) aliases p, pg
