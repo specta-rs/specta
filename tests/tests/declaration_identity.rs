@@ -890,3 +890,28 @@ fn rescript_keeps_macro_twins_distinct() {
     assert!(output.contains("type record = {"), "{output}");
     assert!(output.contains("value: string"), "{output}");
 }
+
+#[test]
+fn identical_shape_macro_twins_remain_distinct_declarations() {
+    let mut types = Types::default();
+    macro_rules! identical_twins {
+        ($($tag:ident),* $(,)?) => {{
+            let mut refs = Vec::new();
+            $({
+                #[derive(Type)]
+                #[specta(collect = false)]
+                struct SameShape {
+                    value: u32,
+                }
+                let _ = stringify!($tag);
+                refs.push(named_reference(<SameShape as Type>::definition(&mut types)));
+            })*
+            refs
+        }};
+    }
+
+    let refs = identical_twins!(first, second);
+    assert_eq!(refs.len(), 2);
+    assert_eq!(types.named_len(), 2);
+    assert!(!Reference::Named(refs[0].clone()).ty_eq(&Reference::Named(refs[1].clone())));
+}

@@ -137,3 +137,164 @@ fn empty_bound_disables_inferred_type_bounds() {
 
     let _ = specta::Types::default().register::<NoInferredBound<NotType>>();
 }
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct LongGenericParamNames<T, Item, SixteenCharParam, SeventeenCharName> {
+    a: T,
+    b: Vec<Item>,
+    c: Option<SixteenCharParam>,
+    d: Vec<SeventeenCharName>,
+}
+
+#[test]
+fn generic_placeholders_preserve_short_16byte_and_long_names() {
+    let types = specta::Types::default().register::<LongGenericParamNames<u8, u16, u32, u64>>();
+    let output = specta_typescript::Typescript::default()
+        .export(&types, specta_serde::Format)
+        .expect("export long generic param names");
+
+    assert!(
+        output.contains(
+            "export type LongGenericParamNames<T, Item, SixteenCharParam, SeventeenCharName> = {\n\ta: T,\n\tb: Item[],\n\tc?: SixteenCharParam | null,\n\td: SeventeenCharName[],\n};"
+        ),
+        "{output}"
+    );
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct BoundedBareParams<T: Clone, U>
+where
+    U: Send + Sync,
+{
+    a: T,
+    b: U,
+    c: Vec<u32>,
+}
+
+#[test]
+fn bounded_bare_generic_params_export_generic_declaration() {
+    let types = specta::Types::default().register::<BoundedBareParams<String, u32>>();
+    let output = specta_typescript::Typescript::default()
+        .export(&types, specta_serde::Format)
+        .expect("export bounded bare params");
+
+    assert!(
+        output.contains(
+            "export type BoundedBareParams<T, U> = {\n\ta: T,\n\tb: U,\n\tc: number[],\n};"
+        ),
+        "{output}"
+    );
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct InlinePassthroughWrapper<T>(T);
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct InlinePassthroughNamed<T> {
+    inner: T,
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct BoundedInlineWrappedVec<T: Send> {
+    #[specta(inline)]
+    b: InlinePassthroughWrapper<Vec<T>>,
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct BoundedInlineWrappedMap<T>
+where
+    T: Send,
+{
+    #[specta(inline)]
+    b: InlinePassthroughNamed<std::collections::HashMap<String, T>>,
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct BoundedInlineWrappedArcVec<T: Send> {
+    #[specta(inline)]
+    b: InlinePassthroughWrapper<std::sync::Arc<Vec<T>>>,
+}
+
+#[derive(Type)]
+#[specta(collect = false)]
+struct BoundedMapWithVecKey<K: Send, V: Send> {
+    m: std::collections::HashMap<Vec<K>, V>,
+}
+
+#[test]
+fn bounded_inline_wrapped_passthrough_builtins_keep_generic_params() {
+    let types = specta::Types::default()
+        .register::<BoundedInlineWrappedVec<u8>>()
+        .register::<BoundedInlineWrappedMap<u8>>()
+        .register::<BoundedInlineWrappedArcVec<u8>>();
+    let output = specta_typescript::Typescript::default()
+        .export(&types, specta_serde::Format)
+        .expect("export bounded inline wrapped builtins");
+
+    assert!(
+        output.contains("export type BoundedInlineWrappedVec<T> = {\n\tb: T[],\n};"),
+        "{output}"
+    );
+    assert!(
+        output.contains(
+            "export type BoundedInlineWrappedMap<T> = {\n\tb: {\n\t\tinner: Partial<{ [key in string]: T }>,\n\t},\n};"
+        ) || output.contains(
+            "export type BoundedInlineWrappedMap<T> = {\n\tb: {\n\t\tinner: { [key in string]: T },\n\t},\n};"
+        ),
+        "{output}"
+    );
+    assert!(
+        output.contains("export type BoundedInlineWrappedArcVec<T> = {\n\tb: T[],\n};"),
+        "{output}"
+    );
+
+    // Also verify top-level `HashMap<Vec<K>, V>` keeps both generic parameters distinct.
+    let map_types = specta::Types::default().register::<BoundedMapWithVecKey<String, u8>>();
+    let ndt = map_types
+        .iter_unsorted()
+        .find(|ndt| ndt.name == "BoundedMapWithVecKey")
+        .expect("BoundedMapWithVecKey registered");
+    let Some(specta::datatype::DataType::Struct(s)) = &ndt.ty else {
+        panic!("expected struct body");
+    };
+    let specta::datatype::Fields::Named(fields) = &s.fields else {
+        panic!("expected named fields");
+    };
+    fn unwrap_inline(dt: &specta::datatype::DataType) -> &specta::datatype::DataType {
+        match dt {
+            specta::datatype::DataType::Reference(specta::datatype::Reference::Named(r)) => {
+                match &r.inner {
+                    specta::datatype::NamedReferenceType::Inline { dt, .. } => dt.as_ref(),
+                    _ => dt,
+                }
+            }
+            _ => dt,
+        }
+    }
+    let specta::datatype::DataType::Map(map) =
+        unwrap_inline(fields.fields[0].1.ty.as_ref().expect("field ty"))
+    else {
+        panic!("expected map field, got {:?}", fields.fields[0].1.ty);
+    };
+    assert!(
+        matches!(
+            unwrap_inline(map.key_ty()),
+            specta::datatype::DataType::List(list)
+                if matches!(&*list.ty, specta::datatype::DataType::Generic(g) if g.name() == "K")
+        ),
+        "expected Vec<K> map key, got {:?}",
+        map.key_ty()
+    );
+    assert!(
+        matches!(map.value_ty(), specta::datatype::DataType::Generic(g) if g.name() == "V"),
+        "expected V map value, got {:?}",
+        map.value_ty()
+    );
+}
