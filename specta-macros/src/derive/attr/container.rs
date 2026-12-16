@@ -1,32 +1,20 @@
 use proc_macro2::TokenStream;
 use quote::ToTokens;
-use syn::Result;
-use syn::Type;
+use syn::{Ident, Result, Token, Type, ext::IdentExt, spanned::Spanned, token::Paren};
 
-use crate::derive::attr::parse::{AttrExtract, Attribute, AttributeValue, parse_attrs};
+use crate::derive::{
+    attr::{
+        Scope,
+        parse::{
+            parse_bool_or_true_spanned, parse_path, parse_specta_attrs, parse_string, parse_type,
+            parse_u32,
+        },
+        unsupported_specta_attr,
+    },
+    serde,
+};
 
 use super::RustCAttr;
-
-/// The `#[specta(skip_attr = "...")]` names, read before the other attributes.
-///
-/// A skipped attribute can use syntax the shared metadata parser cannot
-/// represent (`#[tracing::instrument(fields(x = %x))]` is the motivating case),
-/// so the list has to be known before the full attribute list is decoded. Only
-/// the `specta` attributes are parsed here: they use this crate's grammar, which
-/// understands every key they can contain.
-pub(crate) fn skip_attr_names(attrs: &[syn::Attribute]) -> Result<Vec<String>> {
-    let specta = attrs
-        .iter()
-        .filter(|attr| attr.path().is_ident("specta"))
-        .cloned()
-        .collect::<Vec<_>>();
-
-    parse_attrs(&specta)?
-        .extract_all("specta", "skip_attr")
-        .into_iter()
-        .map(|attr| attr.parse_string())
-        .collect()
-}
 
 /// `#[specta(identity(key = "...", version = N))]`.
 pub(crate) struct IdentityAttr {
@@ -52,124 +40,154 @@ pub(crate) struct ContainerAttr {
 
     // Custom where clause bounds (None = automatic, Some(vec) = custom)
     pub bound: Option<Vec<syn::WherePredicate>>,
+
+    /// Parsed `#[serde(...)]` container attributes (decoded once and reused everywhere).
+    pub serde: Option<serde::ContainerAttrs>,
 }
 
 impl ContainerAttr {
-    pub(crate) fn from_attrs(attrs: &mut Vec<Attribute>) -> Result<Self> {
-        let mut result = Self {
-            common: RustCAttr::from_attrs(attrs)?,
-            ..Default::default()
-        };
+    /// Decodes all container-level `#[specta]`, `#[doc]`, `#[deprecated]`, and `#[serde]`
+    /// attributes in a single pass with no intermediate attribute AST or cloning.
+    pub(crate) fn from_syn_attrs(attrs: &[syn::Attribute]) -> Result<Self> {
+        let mut result = Self::default();
+        let mut specta_transparent: Option<bool> = None;
 
-        if let Some(attr) = attrs.extract("specta", "crate") {
-            result.crate_name = Some(attr.parse_path()?);
-        }
+        // First decode every `#[specta(...)]` attribute so `skip_attrs` is complete
+        // before touching `doc`, `deprecated`, or `serde`.
+        parse_specta_attrs(attrs, |key, input| {
+            let key_span = key.span();
+            if key == "crate" {
+                let (path, _) = parse_path(key_span, input)?;
+                result.crate_name = Some(path);
+            } else if key == "type" {
+                result.r#type = Some(parse_type(key_span, input)?);
+            } else if key == "identity" {
+                if !input.peek(Paren) {
+                    let span = if input.peek(Token![=]) {
+                        let _ = input.parse::<Token![=]>();
+                        input
+                            .parse::<syn::Expr>()
+                            .map(|e| e.span())
+                            .unwrap_or(key_span)
+                    } else {
+                        key_span
+                    };
+                    return Err(syn::Error::new(
+                        span,
+                        "specta: expected `identity(key = \"\", version = N)`",
+                    ));
+                }
 
-        if let Some(attr) = attrs.extract("specta", "type") {
-            result.r#type = Some(attr.parse_type()?);
-        }
+                let content;
+                syn::parenthesized!(content in input);
+                let mut id_key: Option<String> = None;
+                let mut version: u32 = 0;
 
-        if let Some(attr) = attrs.extract("specta", "identity") {
-            let value_span = attr.value_span();
-            let Some(AttributeValue::Attribute { attr: fields, span }) = attr.value else {
-                return Err(syn::Error::new(
-                    value_span,
-                    "specta: expected `identity(key = \"\", version = N)`",
-                ));
-            };
-
-            let mut key = None;
-            let mut version = 0;
-            for field in fields {
-                match field.key.to_string().as_str() {
-                    "key" => {
-                        let value = field.parse_string()?;
+                while !content.is_empty() {
+                    if !content.peek(Ident::peek_any) {
+                        return Err(syn::Error::new(
+                            content.span(),
+                            "specta: unsupported attribute syntax",
+                        ));
+                    }
+                    let field = content.call(Ident::parse_any)?;
+                    if field == "key" {
+                        let (value, val_span) = parse_string(field.span(), &content)?;
                         if value.is_empty() {
                             return Err(syn::Error::new(
-                                field.value_span(),
+                                val_span,
                                 "specta: `identity(key = ...)` must not be empty",
                             ));
                         }
-                        key = Some(value);
-                    }
-                    "version" => version = field.parse_u32()?,
-                    other => {
+                        id_key = Some(value);
+                    } else if field == "version" {
+                        version = parse_u32(field.span(), &content)?;
+                    } else {
                         return Err(syn::Error::new(
-                            field.key.span(),
-                            format!("specta: unknown `identity` field `{other}`"),
+                            field.span(),
+                            format!("specta: unknown `identity` field `{field}`"),
+                        ));
+                    }
+                    if content.peek(Token![,]) {
+                        content.parse::<Token![,]>()?;
+                    } else if !content.is_empty() {
+                        return Err(syn::Error::new(
+                            content.span(),
+                            "specta: unsupported attribute syntax",
                         ));
                     }
                 }
-            }
 
-            let Some(key) = key else {
-                return Err(syn::Error::new(
-                    span,
-                    "specta: `identity` requires `key = \"...\"`",
-                ));
-            };
-            result.identity = Some(IdentityAttr { key, version });
-        }
-
-        if let Some(attr) = attrs.extract("specta", "inline") {
-            result.inline = attr.parse_bool_or_true()?;
-        }
-
-        if let Some(attr) = attrs.extract("specta", "remote") {
-            let path = attr.parse_path()?;
-            // The generated impl appends the derive input's own parameters, so a
-            // path that already has arguments produced `Remote<T><T>`.
-            if path
-                .segments
-                .iter()
-                .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
-            {
-                return Err(syn::Error::new(
-                    attr.value_span(),
-                    "specta: `remote` must be a path without generic arguments; the derive input's parameters are applied automatically",
-                ));
-            }
-            result.remote = Some(path.to_token_stream());
-        }
-
-        if let Some(attr) = attrs.extract("specta", "collect") {
-            result.collect = Some(attr.parse_bool_or_true()?);
-        }
-
-        for attr in attrs.extract_all("specta", "skip_attr") {
-            result.skip_attrs.push(attr.parse_string()?);
-        }
-
-        if let Some(attr) = attrs.extract("specta", "transparent") {
-            result.transparent = attr.parse_bool_or_true()?;
-        } else if let Some(attr) = attrs.extract("serde", "transparent") {
-            // We generally want `#[serde(...)]` attributes to only be handled by the runtime but,
-            // we make an exception for `#[serde(transparent)]`.
-            result.transparent = attr.parse_bool_or_true()?;
-        }
-
-        if let Some(attr) = attrs.extract("specta", "bound") {
-            let bound_str = attr.parse_string()?;
-            if bound_str.is_empty() {
-                // Empty string means explicitly no automatic bounds
-                result.bound = Some(Vec::new());
+                let Some(id_key) = id_key else {
+                    return Err(syn::Error::new(
+                        key_span,
+                        "specta: `identity` requires `key = \"...\"`",
+                    ));
+                };
+                result.identity = Some(IdentityAttr {
+                    key: id_key,
+                    version,
+                });
+            } else if key == "inline" {
+                result.inline = parse_bool_or_true_spanned(key_span, input)?;
+            } else if key == "remote" {
+                let (path, value_span) = parse_path(key_span, input)?;
+                // The generated impl appends the derive input's own parameters, so a
+                // path that already has arguments produced `Remote<T><T>`.
+                if path
+                    .segments
+                    .iter()
+                    .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
+                {
+                    return Err(syn::Error::new(
+                        value_span,
+                        "specta: `remote` must be a path without generic arguments; the derive input's parameters are applied automatically",
+                    ));
+                }
+                result.remote = Some(path.to_token_stream());
+            } else if key == "collect" {
+                result.collect = Some(parse_bool_or_true_spanned(key_span, input)?);
+            } else if key == "skip_attr" {
+                let (name, _) = parse_string(key_span, input)?;
+                result.skip_attrs.push(name);
+            } else if key == "transparent" {
+                specta_transparent = Some(parse_bool_or_true_spanned(key_span, input)?);
+            } else if key == "bound" {
+                let (bound_str, val_span) = parse_string(key_span, input)?;
+                if bound_str.is_empty() {
+                    result.bound = Some(Vec::new());
+                } else {
+                    let where_clause_str = format!("where {bound_str}");
+                    match syn::parse_str::<syn::WhereClause>(&where_clause_str) {
+                        Ok(where_clause) => {
+                            result.bound = Some(where_clause.predicates.into_iter().collect());
+                        }
+                        Err(e) => {
+                            return Err(syn::Error::new(
+                                val_span,
+                                format!("Failed to parse bound attribute: {e}"),
+                            ));
+                        }
+                    }
+                }
             } else {
-                // Parse where predicates from string
-                let where_clause_str = format!("where {}", bound_str);
-                match syn::parse_str::<syn::WhereClause>(&where_clause_str) {
-                    Ok(where_clause) => {
-                        result.bound = Some(where_clause.predicates.into_iter().collect());
-                    }
-                    Err(e) => {
-                        return Err(syn::Error::new(
-                            attr.value_span(),
-                            format!("Failed to parse bound attribute: {}", e),
-                        ));
-                    }
-                }
+                return Err(unsupported_specta_attr(Scope::Container, key));
             }
-        }
+            Ok(())
+        })?;
+
+        result.common = RustCAttr::from_syn_attrs(attrs, &result.skip_attrs)?;
+        result.serde = serde::parse_container_attrs(attrs, &result.skip_attrs)?;
+
+        result.transparent = match specta_transparent {
+            Some(v) => v,
+            None => result.serde.as_ref().is_some_and(|s| s.transparent),
+        };
 
         Ok(result)
+    }
+
+    pub(crate) fn serde_transparent(&self) -> bool {
+        self.serde.as_ref().is_some_and(|s| s.transparent)
     }
 }

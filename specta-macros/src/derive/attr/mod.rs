@@ -4,56 +4,11 @@ pub(crate) use parse::*;
 pub(crate) use rustc::*;
 pub(crate) use variant::*;
 
-use crate::derive::attr::parse::{Attribute, AttributeValue};
-
 mod container;
 mod field;
 pub(crate) mod parse;
 mod rustc;
 mod variant;
-
-pub(crate) fn reject_unknown_specta_attrs(attrs: &[Attribute], scope: Scope) -> syn::Result<()> {
-    let Some(attr) = attrs
-        .iter()
-        .find(|attr| attr.source == crate::derive::attr::parse::AttributeSource::Specta)
-    else {
-        return Ok(());
-    };
-
-    match &attr.value {
-        None
-        | Some(AttributeValue::Lit(_))
-        | Some(AttributeValue::Path(_))
-        | Some(AttributeValue::Expr(_))
-        | Some(AttributeValue::Type(_)) => Err(syn::Error::new(
-            attr.key.span(),
-            "specta: invalid formatted attribute",
-        )),
-        Some(AttributeValue::Attribute {
-            attr: inner_attrs, ..
-        }) => {
-            if let Some(inner_attr) = inner_attrs.first() {
-                if let Some(message) = migration_hint(scope, &inner_attr.key.to_string()) {
-                    return Err(syn::Error::new(inner_attr.key.span(), message));
-                }
-
-                return Err(syn::Error::new(
-                    inner_attr.key.span(),
-                    format!(
-                        "specta: Found unsupported {} attribute '{}'",
-                        scope.as_str(),
-                        inner_attr.key
-                    ),
-                ));
-            }
-
-            Err(syn::Error::new(
-                attr.key.span(),
-                "specta: invalid formatted attribute",
-            ))
-        }
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Scope {
@@ -70,6 +25,22 @@ impl Scope {
             Scope::Variant => "variant",
         }
     }
+}
+
+pub(crate) fn unsupported_specta_attr(scope: Scope, key: &syn::Ident) -> syn::Error {
+    let key_str = key.to_string();
+    if let Some(message) = migration_hint(scope, &key_str) {
+        return syn::Error::new(key.span(), message);
+    }
+
+    syn::Error::new(
+        key.span(),
+        format!(
+            "specta: Found unsupported {} attribute '{}'",
+            scope.as_str(),
+            key_str
+        ),
+    )
 }
 
 pub(crate) fn migration_hint(scope: Scope, key: &str) -> Option<String> {

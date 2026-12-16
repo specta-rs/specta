@@ -1,39 +1,29 @@
-use super::{
-    Names,
-    attr::*,
-    field::construct_field_with_variant_skip,
-    generics::{BuildKind, resolve_ty_expr, type_with_inferred_lifetimes},
-    r#struct::{VariantInfo, builder_statements},
-};
-use proc_macro2::TokenStream;
+use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 use syn::{DataEnum, Fields, spanned::Spanned};
 
-use crate::derive::attr::parse::invisible;
+use super::{
+    FIELD_ISOLATE, FIELD_SKIP, Names, VARIANT_SKIP, VARIANT_TYPE_OVERRIDE,
+    attr::*,
+    field::push_field_ops,
+    generics::{BuildKind, ResolvedTy, resolve_ty_spec, type_with_inferred_ref_lifetimes},
+    serde::ContainerRuntimeAttrs,
+    r#struct::{VariantInfo, push_resolved_container_ops},
+};
 
-/// Lowers an enum to the expression that builds its datatype.
-///
-/// `variants` are the decoded variant metadata, parallel to `data.variants`.
-///
-/// `attrs_apply` is the container's runtime attributes, already targeting the
-/// `Enum` value this function binds as `e`. Writing them there keeps the whole
-/// body one level shallower than converting to a `DataType` first.
-///
-/// Also reports whether the expression names one of the container's type
-/// parameters, so the caller knows whether the function holding it must be
-/// generic.
+/// Encodes an enum into a flat sequence of `#o::*` bytecode ops starting with `#o::E`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn parse_enum(
+pub(crate) fn encode_enum_ops(
     names: &Names,
     container_attrs: &ContainerAttr,
+    container_runtime_attrs: &ContainerRuntimeAttrs,
     data: &DataEnum,
     variants: &[VariantInfo],
     used_generic_types: &[&syn::Ident],
     bounded_params: &[&syn::Ident],
-    build_lifetimes: &[&syn::LifetimeParam],
-    attrs_apply: Option<&TokenStream>,
     build: BuildKind,
-) -> syn::Result<(TokenStream, bool)> {
+    has_lifetimes: bool,
+) -> syn::Result<Vec<TokenStream>> {
     if container_attrs.transparent {
         return Err(syn::Error::new(
             data.enum_token.span(),
@@ -41,76 +31,109 @@ pub(crate) fn parse_enum(
         ));
     }
 
-    let mut uses_params = false;
-    let mut variant_steps = Vec::with_capacity(variants.len());
+    let s = &names.internal;
+    let o = &names.op;
+    let ty_trait = &names.ty;
+    let mut ops = Vec::with_capacity(
+        1 + variants.len() * 3
+            + container_runtime_attrs.static_ops.len()
+            + container_runtime_attrs.resolved_ops.len(),
+    );
+
+    ops.push(quote!(#o::E));
+    ops.extend(container_runtime_attrs.static_ops.iter().cloned());
 
     for (variant, info) in data.variants.iter().zip(variants) {
         let attrs = &info.attrs;
-        let binding = &info.binding;
+        let name = &info.name;
 
-        // A skipped variant is not exported, so resolving its override would add
-        // an unnecessary `Type` bound to the container. It still keeps the Rust
-        // field layout with untyped fields, because Serde may serialize that
-        // payload even when Specta hides it, and specta-serde reads the layout to
-        // recognise the wire shape.
-        let variant_value = if attrs.skip {
-            let dt = &names.dt;
-            let calls = info
-                .fields
-                .iter()
-                .map(|field| (field.name.as_deref(), quote!(#dt::Field::default())))
-                .collect::<Vec<_>>();
-            // A unit variant is already a value; the other shapes need the
-            // builder to be finalised.
-            let variant = match &variant.fields {
-                Fields::Unit => quote!(#dt::Variant::unit()),
-                Fields::Unnamed(_) => variant_builder(quote!(#dt::Variant::unnamed()), calls),
-                Fields::Named(_) => variant_builder(quote!(#dt::Variant::named()), calls),
-            };
-            invisible(variant)
+        let mut vflags: u8 = 0;
+        if attrs.skip {
+            vflags |= VARIANT_SKIP;
+        }
+        if attrs.r#type.is_some() {
+            vflags |= VARIANT_TYPE_OVERRIDE;
+        }
+        let vflags_lit = Literal::u8_unsuffixed(vflags);
+
+        let header = if attrs.r#type.is_some() {
+            quote!(#o::VU(#name, #vflags_lit))
+        } else {
+            match &variant.fields {
+                Fields::Unit => quote!(#o::V(#name, #vflags_lit)),
+                Fields::Unnamed(_) => quote!(#o::VU(#name, #vflags_lit)),
+                Fields::Named(_) => quote!(#o::VN(#name, #vflags_lit)),
+            }
+        };
+        ops.push(header);
+
+        if !attrs.common.doc.is_empty() {
+            let docs = &attrs.common.doc;
+            ops.push(quote!(#o::Doc(#docs)));
+        }
+        if let Some(dep) = deprecated_op_tokens(o, attrs.common.deprecated.as_ref()) {
+            ops.push(dep);
+        }
+        ops.extend(info.runtime_attrs.iter().cloned());
+
+        if attrs.skip {
+            let skip_flag = Literal::u8_unsuffixed(FIELD_SKIP);
+            match &variant.fields {
+                Fields::Unit => {}
+                Fields::Unnamed(_) => {
+                    for _ in &info.fields {
+                        ops.push(quote!(#o::U(#s::skip, #skip_flag)));
+                    }
+                }
+                Fields::Named(_) => {
+                    for f in &info.fields {
+                        let fname = f.name.as_deref().unwrap_or("");
+                        ops.push(quote!(#o::F(#fname, #s::skip, #skip_flag)));
+                    }
+                }
+            }
         } else if let Some(ref variant_ty) = attrs.r#type {
-            let variant_ty = type_with_inferred_lifetimes(variant_ty, build_lifetimes);
-            let resolved = resolve_ty_expr(
+            let variant_ty = type_with_inferred_ref_lifetimes(variant_ty);
+            match resolve_ty_spec(
                 names,
                 &variant_ty,
                 used_generic_types,
                 bounded_params,
                 build,
-            );
-            uses_params |= resolved.uses_params;
-            let dt = &names.dt;
-            let resolve = resolved.tokens;
-            invisible(quote!(#dt::Variant::unnamed().field(#resolve).build()))
+            ) {
+                ResolvedTy::Plain { ty, isolate } => {
+                    let flag = Literal::u8_unsuffixed(if isolate { FIELD_ISOLATE } else { 0 });
+                    ops.push(quote!(#o::U(<#ty as #ty_trait>::definition, #flag)));
+                }
+                ResolvedTy::DeclRoot { decl_ty, slots } => {
+                    ops.push(quote!(#o::FD(
+                        "",
+                        ::std::any::type_name::<#decl_ty>,
+                        <#decl_ty as #ty_trait>::definition,
+                        0,
+                        &[#(#slots),*],
+                    )));
+                }
+            }
         } else {
             match &variant.fields {
-                Fields::Unit => {
-                    let dt = &names.dt;
-                    invisible(quote!(#dt::Variant::unit()))
-                }
+                Fields::Unit => {}
                 Fields::Unnamed(fields) => {
-                    let mut calls = Vec::with_capacity(fields.unnamed.len());
-
-                    for (field, field_info) in fields.unnamed.iter().zip(&info.fields) {
-                        let field = construct_field_with_variant_skip(
+                    for (f, fi) in fields.unnamed.iter().zip(&info.fields) {
+                        push_field_ops(
+                            &mut ops,
                             names,
-                            field_info,
-                            &field.ty,
+                            fi,
+                            &f.ty,
+                            None,
                             used_generic_types,
                             bounded_params,
-                            build_lifetimes,
-                            attrs.skip,
                             build,
-                        )?;
-                        uses_params |= field.uses_params;
-                        calls.push((None, field.value));
+                            has_lifetimes,
+                        );
                     }
-
-                    let dt = &names.dt;
-                    invisible(variant_builder(quote!(#dt::Variant::unnamed()), calls))
                 }
                 Fields::Named(fields) => {
-                    let mut calls = Vec::with_capacity(fields.named.len());
-
                     for (field, field_info) in fields.named.iter().zip(&info.fields) {
                         let field_name = field_info.name.as_deref().ok_or_else(|| {
                             syn::Error::new(
@@ -118,108 +141,23 @@ pub(crate) fn parse_enum(
                                 "specta: named field must have an identifier",
                             )
                         })?;
-
-                        let field = construct_field_with_variant_skip(
+                        push_field_ops(
+                            &mut ops,
                             names,
                             field_info,
                             &field.ty,
+                            Some(field_name),
                             used_generic_types,
                             bounded_params,
-                            build_lifetimes,
-                            attrs.skip,
                             build,
-                        )?;
-                        uses_params |= field.uses_params;
-                        calls.push((Some(field_name), field.value));
+                            has_lifetimes,
+                        );
                     }
-
-                    let dt = &names.dt;
-                    invisible(variant_builder(quote!(#dt::Variant::named()), calls))
                 }
             }
-        };
-
-        let variant_skip = attrs.skip.then(|| quote!( #binding.skip = true;));
-
-        let variant_docs = (!attrs.common.doc.is_empty()).then(|| {
-            let docs = &attrs.common.doc;
-            quote! {
-                #binding.docs = ::std::borrow::Cow::Borrowed(#docs);
-            }
-        });
-        let field_deprecated = attrs.common.deprecated.as_ref().map(|deprecated| {
-            let tokens = deprecated_as_tokens(&names.dt, deprecated);
-            quote!(#binding.deprecated = (#tokens).map(::std::boxed::Box::new);)
-        });
-
-        let type_overridden_attribute = attrs
-            .r#type
-            .as_ref()
-            .map(|_| quote!(#binding.attributes.insert("specta:type_override", true);));
-
-        let variant_metadata = attrs.skip
-            || attrs.r#type.is_some()
-            || !attrs.common.doc.is_empty()
-            || field_deprecated.is_some()
-            || info.runtime_attrs.is_some();
-
-        // Each variant is pushed as soon as it is built, so only `e` and the
-        // variant being built are live across a call that can unwind. Binding
-        // every variant first and collecting them at the end kept all of them
-        // alive, which gave each call its own cleanup path. The name is a
-        // `Cow::Borrowed` constructor rather than `.into()` so pushing makes no
-        // call of its own while the variant is live.
-        let name = &info.name;
-        let runtime_attrs = info.runtime_attrs.as_ref();
-        let steps = if !variant_metadata {
-            quote! {
-                let #binding = #variant_value;
-                e.variants.push((::std::borrow::Cow::Borrowed(#name), #binding));
-            }
-        } else {
-            quote! {{
-                let mut #binding = #variant_value;
-                #variant_skip
-                #field_deprecated
-                #variant_docs
-                #runtime_attrs
-                #type_overridden_attribute
-                e.variants.push((::std::borrow::Cow::Borrowed(#name), #binding));
-            }}
-        };
-
-        variant_steps.push(invisible(steps));
+        }
     }
 
-    let dt = &names.dt;
-    if variant_steps.is_empty() && attrs_apply.is_none() {
-        return Ok((quote!(#dt::Enum::default().into()), uses_params));
-    }
-
-    // Reserved up front so the list is allocated once at its exact size, as
-    // collecting an array into it did.
-    let reserve = (!variant_steps.is_empty()).then(|| {
-        let len = variant_steps.len();
-        quote!(e.variants.reserve_exact(#len);)
-    });
-    Ok((
-        quote!({
-            let mut e = #dt::Enum::default();
-            #reserve
-            #(#variant_steps)*
-            #attrs_apply
-            e.into()
-        }),
-        uses_params,
-    ))
-}
-
-/// The expression that builds a variant's value.
-///
-/// Built like a struct: see [`builder_statements`].
-fn variant_builder(
-    constructor: TokenStream,
-    fields: Vec<(Option<&str>, TokenStream)>,
-) -> TokenStream {
-    builder_statements(constructor, fields)
+    push_resolved_container_ops(&mut ops, o, container_runtime_attrs);
+    Ok(ops)
 }

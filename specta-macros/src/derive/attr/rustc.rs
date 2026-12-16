@@ -2,15 +2,15 @@ use std::borrow::Cow;
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Lit, Result};
+use syn::{Expr, ExprLit, Lit, Meta, Result, spanned::Spanned};
 
-use crate::derive::attr::parse::{Attribute, AttributeValue};
+use super::parse::{attr_ident, is_attr_skipped};
 
 // Copy of `specta/src/datatype/named.rs`
 #[derive(Clone)]
 pub(crate) struct Deprecated {
-    note: Option<Cow<'static, str>>,
-    since: Option<Cow<'static, str>>,
+    pub(crate) note: Option<Cow<'static, str>>,
+    pub(crate) since: Option<Cow<'static, str>>,
 }
 
 impl Deprecated {
@@ -43,114 +43,139 @@ pub(crate) struct RustCAttr {
 }
 
 impl RustCAttr {
-    pub fn from_attrs(attrs: &mut Vec<Attribute>) -> Result<Self> {
-        let doc = attrs
-            .extract_if(.., |attr| {
-                attr.key == "doc" && matches!(attr.value, Some(AttributeValue::Lit(Lit::Str(_))))
-            })
-            .try_fold(String::new(), |mut s, doc| {
-                let doc = doc.parse_string()?;
-                if !s.is_empty() {
-                    s.push('\n');
-                }
-                s.push_str(&doc);
-                Ok(s) as syn::Result<_>
-            })?;
-
+    /// Reads `#[doc = "..."]` and `#[deprecated...]` directly from `syn::Attribute`s
+    /// in a single pass, avoiding intermediate AST allocation or cloning.
+    pub fn from_syn_attrs(attrs: &[syn::Attribute], skip_attrs: &[String]) -> Result<Self> {
+        let mut doc = String::new();
         let mut deprecated = None;
-        if let Some(pos) = attrs.iter().position(|attr| attr.key == "deprecated") {
-            // Removed rather than cloned: an `Attribute` owns an `Ident` and a
-            // nested attribute list, and the value is not used again.
-            let attr_value = attrs.swap_remove(pos);
 
-            match &attr_value.value {
-                Some(AttributeValue::Lit(lit)) => {
-                    deprecated = Some(Deprecated::with_note(match lit {
-                        Lit::Str(s) => s.value().into(),
-                        _ => return Err(syn::Error::new_spanned(lit, "expected string")),
-                    }));
+        for attr in attrs {
+            let ident = attr_ident(attr);
+            if ident == "doc" {
+                if !is_attr_skipped(attr, skip_attrs) {
+                    append_doc_attr(&mut doc, attr);
                 }
-                Some(AttributeValue::Path(_)) => {
-                    unreachable!("deprecated attribute can't be a path!")
-                }
-                Some(AttributeValue::Expr(_)) | Some(AttributeValue::Type(_)) => {
-                    unreachable!("deprecated attribute can't be an expression or type!")
-                }
-                Some(AttributeValue::Attribute { attr, .. }) => {
-                    let since = parse_deprecated_string_attr(attr, "since")?;
-                    let note = parse_deprecated_string_attr(attr, "note")?.unwrap_or_default();
-
-                    deprecated = Some(Deprecated::with_since_note(since, note));
-                }
-                None => deprecated = Some(Deprecated::new()),
+            } else if ident == "deprecated"
+                && deprecated.is_none()
+                && !is_attr_skipped(attr, skip_attrs)
+            {
+                deprecated = Some(parse_deprecated(attr)?);
             }
-        };
+        }
 
         Ok(RustCAttr { doc, deprecated })
     }
 }
 
-fn parse_deprecated_string_attr(
-    attrs: &[Attribute],
-    key: &str,
-) -> Result<Option<Cow<'static, str>>> {
-    let Some(attr) = attrs.iter().find(|attr| attr.key == key) else {
-        return Ok(None);
-    };
-
-    match &attr.value {
-        Some(AttributeValue::Lit(syn::Lit::Str(s))) => Ok(Some(Cow::Owned(s.value()))),
-        _ => Err(syn::Error::new(
-            attr.value_span(),
-            format!("specta: deprecated `{key}` must be a string literal"),
-        )),
+pub(crate) fn append_doc_attr(doc: &mut String, attr: &syn::Attribute) {
+    if let Meta::NameValue(nv) = &attr.meta
+        && let Expr::Lit(ExprLit {
+            lit: Lit::Str(s), ..
+        }) = &nv.value
+    {
+        let line = s.value();
+        if doc.is_empty() {
+            *doc = line;
+        } else {
+            doc.push('\n');
+            doc.push_str(&line);
+        }
     }
 }
 
-/// `dt` is the path the generated code uses for the `datatype` module.
-pub(crate) fn deprecated_as_tokens(
-    dt: &syn::Ident,
-    Deprecated { note, since }: &Deprecated,
-) -> TokenStream {
-    let since = since
-        .as_deref()
-        .map(|v| quote!(Some(#v.into())))
-        .unwrap_or(quote!(None));
+pub(crate) fn parse_deprecated(attr: &syn::Attribute) -> Result<Deprecated> {
+    match &attr.meta {
+        Meta::Path(_) => Ok(Deprecated::new()),
+        Meta::NameValue(nv) => match &nv.value {
+            Expr::Lit(ExprLit {
+                lit: Lit::Str(s), ..
+            }) => Ok(Deprecated::with_note(s.value().into())),
+            Expr::Lit(ExprLit { lit, .. }) => Err(syn::Error::new_spanned(lit, "expected string")),
+            other => Err(syn::Error::new_spanned(other, "expected string")),
+        },
+        Meta::List(list) => {
+            let mut since: Option<Cow<'static, str>> = None;
+            let mut note: Option<Cow<'static, str>> = None;
 
-    // `with_since_note` takes a `Cow`, so an empty note is an empty `&str`
-    // converted into one, without needing `Cow` in the generated scope. The
-    // empty case interpolates a `&str` rather than writing a literal in the
-    // template, which `quote!` would have to lex.
-    let empty = "";
-    let note = note
-        .as_deref()
-        .map(|note| quote!(#note.into()))
-        .unwrap_or(quote!(#empty.into()));
+            list.parse_nested_meta(|meta| {
+                if meta.path.is_ident("since") {
+                    if since.is_none() {
+                        since = Some(Cow::Owned(parse_deprecated_str("since", &meta)?));
+                    } else {
+                        skip_meta_value(&meta)?;
+                    }
+                } else if meta.path.is_ident("note") {
+                    if note.is_none() {
+                        note = Some(Cow::Owned(parse_deprecated_str("note", &meta)?));
+                    } else {
+                        skip_meta_value(&meta)?;
+                    }
+                } else {
+                    skip_meta_value(&meta)?;
+                }
+                Ok(())
+            })?;
 
-    quote!(Some(#dt::Deprecated::with_since_note(#since, #note)))
+            Ok(Deprecated::with_since_note(since, note.unwrap_or_default()))
+        }
+    }
 }
 
-/// The same value as [`deprecated_as_tokens`], as a `const` expression.
-///
-/// The generated code keeps it in a `static` and passes a reference to it, so a
-/// `definition` body does not build an owned `Option<Deprecated>` temporary (and
-/// the drop flag, drop glue and cleanup path that come with it) once per
-/// monomorphisation. `Into::into` is not callable in a const context, so the
-/// `Cow` is built directly.
-pub(crate) fn deprecated_as_const_tokens(
-    dt: &syn::Ident,
-    Deprecated { note, since }: &Deprecated,
-) -> TokenStream {
-    let since = since
-        .as_deref()
-        .map(|v| quote!(Some(::std::borrow::Cow::Borrowed(#v))))
-        .unwrap_or(quote!(None));
+fn parse_deprecated_str(key: &str, meta: &syn::meta::ParseNestedMeta<'_>) -> Result<String> {
+    if meta.input.peek(syn::Token![=]) {
+        let value = meta.value()?;
+        if value.peek(syn::LitStr) {
+            return Ok(value.parse::<syn::LitStr>()?.value());
+        }
+        let span = value
+            .parse::<Expr>()
+            .map(|e| syn::spanned::Spanned::span(&e))
+            .unwrap_or_else(|_| meta.path.span());
+        return Err(syn::Error::new(
+            span,
+            format!("specta: deprecated `{key}` must be a string literal"),
+        ));
+    }
 
-    let empty = "";
-    let note = note
-        .as_deref()
-        .map(|note| quote!(::std::borrow::Cow::Borrowed(#note)))
-        .unwrap_or(quote!(::std::borrow::Cow::Borrowed(#empty)));
+    Err(syn::Error::new(
+        meta.path.span(),
+        format!("specta: deprecated `{key}` must be a string literal"),
+    ))
+}
 
-    quote!(#dt::Deprecated::with_since_note(#since, #note))
+fn skip_meta_value(meta: &syn::meta::ParseNestedMeta<'_>) -> Result<()> {
+    if meta.input.peek(syn::Token![=]) {
+        let _ = meta.value()?.parse::<Expr>()?;
+    } else if meta.input.peek(syn::token::Paren) {
+        meta.parse_nested_meta(|nested| skip_meta_value(&nested))?;
+    }
+    Ok(())
+}
+
+/// Encodes `Option<&Deprecated>` as a `Copy` `Option<DepSpec>` literal:
+/// `None` or `Some((Option<&'static str>, &'static str))`.
+pub(crate) fn deprecated_spec_tokens(deprecated: Option<&Deprecated>) -> TokenStream {
+    let Some(Deprecated { note, since }) = deprecated else {
+        return quote!(None);
+    };
+    let since = match since.as_deref() {
+        Some(v) => quote!(Some(#v)),
+        None => quote!(None),
+    };
+    let note = note.as_deref().unwrap_or("");
+    quote!(Some((#since, #note)))
+}
+
+/// Encodes `Option<&Deprecated>` as an `#op::Dep(since, note)` bytecode op when present.
+pub(crate) fn deprecated_op_tokens(
+    op: &syn::Ident,
+    deprecated: Option<&Deprecated>,
+) -> Option<TokenStream> {
+    let Deprecated { note, since } = deprecated?;
+    let since = match since.as_deref() {
+        Some(v) => quote!(Some(#v)),
+        None => quote!(None),
+    };
+    let note = note.as_deref().unwrap_or("");
+    Some(quote!(#op::Dep(#since, #note)))
 }
