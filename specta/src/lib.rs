@@ -7,6 +7,9 @@
 #![cfg_attr(is_nightly, feature(f16))]
 #![cfg_attr(is_nightly, feature(f128))]
 
+#[doc(hidden)]
+#[path = "internal.rs"]
+pub mod __internal;
 #[cfg(feature = "collect")]
 #[cfg_attr(docsrs, doc(cfg(feature = "collect")))]
 #[doc(hidden)]

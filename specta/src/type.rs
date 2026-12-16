@@ -1,6 +1,6 @@
 use crate::{Types, datatype::DataType};
 
-mod impls;
+pub(crate) mod impls;
 mod legacy_impls;
 mod macros;
 

@@ -195,7 +195,7 @@ impl NamedDataType {
             Location::caller().to_owned(),
             types,
             &build_ndt,
-            build_ty,
+            &build_ty,
         )
     }
 
@@ -222,7 +222,7 @@ impl NamedDataType {
         location: Location<'static>,
         types: &mut Types,
         build_ndt: &dyn Fn(&mut Types, &mut NamedDataType),
-        mut build_ty: fn(&mut Types) -> DataType,
+        mut build_ty: &dyn Fn(&mut Types) -> DataType,
     ) -> Reference {
         types.set_generic_substitution_cursor(generic_substitution_base);
         let caller_inline = types.should_inline;
@@ -310,9 +310,9 @@ impl NamedDataType {
             if is_tauri_type {
                 ndt.ty = None;
                 inline = true;
-                build_ty = |_| {
+                build_ty = &|_| {
                     unreachable!("Specta `build_ty` shouldn't be callable with `tauri::Channel`")
-                }
+                };
             }
 
             // A nested build of a higher version may have replaced this slot,
@@ -729,7 +729,7 @@ mod tests {
                 std::panic::Location::caller().to_owned(),
                 &mut types,
                 &build_extend_then_panic,
-                u32_data_type,
+                &u32_data_type,
             )
         }));
         assert!(result.is_err());
