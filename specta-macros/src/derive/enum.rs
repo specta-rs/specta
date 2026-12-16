@@ -12,6 +12,8 @@ use super::{
 };
 
 /// Encodes an enum into a flat sequence of `#o::*` bytecode ops starting with `#o::E`.
+///
+/// `variants` are the decoded variant metadata, parallel to `data.variants`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_enum_ops(
     names: &Names,
@@ -77,6 +79,11 @@ pub(crate) fn encode_enum_ops(
         ops.extend(info.runtime_attrs.iter().cloned());
 
         if attrs.skip {
+            // A skipped variant is not exported, so resolving its override would add
+            // an unnecessary `Type` bound to the container. It still keeps the Rust
+            // field layout with untyped fields, because Serde may serialize that
+            // payload even when Specta hides it, and specta-serde reads the layout to
+            // recognise the wire shape.
             let skip_flag = Literal::u8_unsuffixed(FIELD_SKIP);
             match &variant.fields {
                 Fields::Unit => {}

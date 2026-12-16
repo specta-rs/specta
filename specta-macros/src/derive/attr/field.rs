@@ -79,6 +79,10 @@ impl FieldAttr {
             }
         }
 
+        // We generally want `#[serde(...)]` attributes to only be handled by the runtime but,
+        // we make an exception for `#[serde(skip)]` because it's usually used on fields
+        // that would fail a `T: Type` bound so handling it at runtime would prevent your code
+        // from compiling.
         if let Some(ref s) = serde_attrs {
             match specta_skip {
                 Some(v) => result.skip = v,

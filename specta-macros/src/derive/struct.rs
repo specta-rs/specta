@@ -11,6 +11,15 @@ use super::{
 };
 
 /// One field's metadata, decoded once for the whole derive.
+///
+/// A container with used type parameters encodes its datatype twice — once per
+/// concrete instantiation and once as the canonical declaration — and the scan
+/// that finds those parameters also has to read `#[specta(skip)]` and
+/// `#[specta(type = ...)]`. None of that depends on which build is being emitted,
+/// so decoding it in each pass made an attribute-heavy generic container parse
+/// the same attributes three times. The lowered `serde:*` metadata is included
+/// for the same reason: field-level serde attributes carry no type expressions
+/// affected by placeholder rewriting, so both builds emit the identical ops.
 pub(crate) struct FieldInfo {
     pub attrs: FieldAttr,
     pub runtime_attrs: Vec<TokenStream>,
@@ -18,7 +27,7 @@ pub(crate) struct FieldInfo {
     pub name: Option<String>,
 }
 
-/// One variant's metadata, decoded once for the whole derive.
+/// One variant's metadata, decoded once for the whole derive. See [`FieldInfo`].
 pub(crate) struct VariantInfo {
     pub attrs: VariantAttr,
     pub runtime_attrs: Vec<TokenStream>,
@@ -182,6 +191,8 @@ impl EncodedStruct {
 }
 
 /// Encodes a struct into a plain slice when possible, or a flat `Op` bytecode stream.
+///
+/// `fields` are the decoded field metadata, parallel to `data.fields`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_struct(
     names: &Names,

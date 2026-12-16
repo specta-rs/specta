@@ -42,13 +42,30 @@ const GENERIC_INLINE: u8 = 1 << 1;
 const GENERIC_ISOLATE_BODY: u8 = 1 << 2;
 
 /// The generic context a container's runtime attributes are lowered in.
+///
+/// A `serde(from)`/`try_from`/`into` conversion type may mention the container's
+/// type parameters, so it is resolved exactly like a field type: through the
+/// declaration/concrete substitution of the build it lands in.
 pub(crate) type GenericsContext<'a> = (&'a [&'a syn::Ident], &'a [&'a syn::Ident], BuildKind);
 
 /// The paths the generated code uses.
+///
+/// Almost all of a derive's output lands in the body of `fn definition`, which
+/// refers to `Type`, `__internal`, and `__internal::Op` several thousand times
+/// across a crate. That body therefore imports them under three short aliases
+/// (`__T`, `__S`, `__O`) and uses those everywhere, instead of repeating
+/// `<crate>::` and the module path at every reference.
+///
+/// The aliases live in `fn definition`'s body only. The `impl` header (and its
+/// `where` clause) and the collected registration keep [`Names::crate_ref`], so
+/// a compiler message a user sees never names one of them.
 pub(crate) struct Names {
     /// The real path of the `specta` crate.
     pub(crate) crate_ref: syn::Path,
-    /// The aliased `Type` trait (`__T`).
+    /// The aliased `Type` trait (`__T`). All three aliases are single-segment
+    /// paths, so they are idents: `parse_quote!` would lex and re-parse a token
+    /// stream per name, which is an order of magnitude more work than
+    /// `Ident::new`.
     pub(crate) ty: syn::Ident,
     /// The aliased `__internal` module (`__S`).
     pub(crate) internal: syn::Ident,
@@ -56,6 +73,7 @@ pub(crate) struct Names {
     pub(crate) op: syn::Ident,
 }
 
+/// A single-segment identifier rooted at the call site.
 fn call_site_ident(name: &str) -> syn::Ident {
     syn::Ident::new(name, proc_macro2::Span::call_site())
 }
@@ -70,6 +88,7 @@ impl Names {
         }
     }
 
+    /// The aliases `fn definition`'s body imports.
     fn imports(&self, needs_ty: bool, needs_op: bool) -> TokenStream {
         let crate_ref = &self.crate_ref;
         match (needs_ty, needs_op) {
@@ -91,6 +110,9 @@ pub(crate) fn expand(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 }
 
 /// Lowers one `#[derive(Type)]` input to the tokens it expands to.
+///
+/// Split from [`expand`] so the expansion works on `proc_macro2` tokens, which
+/// the `proc_macro` entry point only converts at its boundary.
 fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     let parsed = parse2::<DeriveInput>(input)?;
     let DeriveInput {
@@ -135,6 +157,13 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         .unwrap_or_else(|| raw_ident.to_token_stream());
     let name = unraw_raw_ident(raw_ident);
 
+    // Every item's attributes are decoded once here. The type-parameter scan and
+    // both datatype builds read the same `FieldAttr`/`VariantAttr`, and for a
+    // generic container that used to mean parsing every attribute three times.
+    //
+    // The scan runs before the container attributes are lowered: a serde
+    // conversion type resolves through the same generic context a field type
+    // does, so the context has to exist first.
     let items = decode_items(&names, &container_attrs, data)?;
 
     let has_lifetimes = generics.lifetimes().next().is_some();
@@ -172,6 +201,12 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         used_generic_types,
     );
 
+    // Whether a container attribute resolves a user type naming one of the
+    // parameters. Only a serde `from`/`try_from`/`into` conversion can: it
+    // records the resolved type as a `DataType`, so a build at the placeholder
+    // parameters would record the placeholder instead of the argument. Every
+    // other attribute is a string or a flag, so both builds record the same
+    // value and the declaration can be built from the concrete one.
     let container_names_param = if container_attrs.r#type.is_none()
         && !used_generic_types.is_empty()
         && container_attrs
@@ -187,13 +222,31 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         false
     };
 
+    // `#[specta(bound = "")]` erases the parameters from the exported
+    // declaration: without the `Type` bound they cannot be resolved as arguments,
+    // so the container is shaped like a non-generic one. Field types still
+    // resolve as written, which is what lets a wrapper erase the parameter.
     let erase_generics = container_attrs.bound.as_ref().is_some_and(Vec::is_empty);
 
+    // A container with no type parameters at all (or erased ones), no const
+    // parameter, and no container-wide inline request collapses to a single
+    // `__define_*_plain` / `__define_ops` call. That call enters the empty
+    // substitution scope a non-generic container needs by itself (issue #609).
     let uses_define_named =
         (!has_type_param || erase_generics) && !has_const_param && !container_attrs.inline;
 
     let needs_declaration = !used_generic_types.is_empty() && !erase_generics;
 
+    // When the placeholders can stand in for every parameter, the declaration is
+    // exactly the concrete body instantiated at the placeholder types: a
+    // placeholder's own definition *is* its `Generic`. That saves emitting the
+    // declaration descriptor table a second time (via `struct __B`).
+    //
+    // This needs a parameter that no declared bound can make a field type
+    // require (see `resolve_ty_spec`), no const parameter (`[T; N]` names it),
+    // no opaque field type (it can't be rewritten to a placeholder) and no
+    // container attribute resolving a user type (it would resolve it at the
+    // placeholder instead of the concrete argument).
     let declaration_from_placeholders = needs_declaration
         && !used_type_params.opaque
         && container_attrs.bound.is_none()
@@ -205,6 +258,14 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             .iter()
             .all(|param| !matches!(param, GenericParam::Type(param) if !param.bounds.is_empty()));
 
+    // `#[specta(type = ..)]` replaces the struct/enum node the container
+    // attributes are normally written to, so they are written to the declaration
+    // instead, with the same lowering. Which of them still apply to the replaced
+    // shape is the format's decision, not the derive's. The declaration is also
+    // marked as overridden, so a format can tell the body isn't the shape the
+    // type's own (de)serialize impls use, even when there are no serde attributes.
+    // `#[specta(transparent)]` without serde's exports the one field as a
+    // newtype, which isn't the struct serde reads unless it is one.
     let decl_attrs: Vec<TokenStream> = if container_attrs.r#type.is_some() {
         let mut entries = vec![quote!(#o::AB("specta:type_override"))];
         if let Some(serde_attrs) = &container_attrs.serde {
@@ -222,8 +283,17 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         Vec::new()
     };
 
+    // Lowering is per build: a serde `from`/`try_from`/`into` conversion type may
+    // name a type parameter and its recorded value is a `DataType`, so the
+    // declaration build has to resolve the placeholder form while the concrete
+    // build resolves the real argument. One shared table would bake whichever
+    // resolution it was built with into both.
     let lower_container_attrs = |build: BuildKind| -> ContainerRuntimeAttrs {
         if container_attrs.r#type.is_some() {
+            // `#[specta(type = ...)]` replaces the container shape, so the
+            // shape-level attributes have nothing to attach to. The
+            // declaration keeps its name and rename; tagging, conversion and
+            // field rules described the replaced shape.
             return ContainerRuntimeAttrs::default();
         }
         let Some(serde_attrs) = &container_attrs.serde else {
@@ -301,6 +371,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         }
     };
 
+    // A declaration is identified by the address of a `static _M` declared
+    // inside `fn definition` (unless it opts into a shared key). Because a
+    // static inside a function body does not depend on enclosing generics, a
+    // generic type shares one identity across all instantiations while each
+    // `macro_rules!` expansion gets its own.
     let (body_tokens, imports) = if uses_define_named {
         let plain_fast_path = if !has_meta
             && container_attrs.r#type.is_none()
@@ -454,6 +529,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                 .iter()
                 .any(|param| matches!(param, GenericParam::Type(ty) if ty.default.is_some()));
 
+        // `static_generics` / `default_generics` describe the declaration's
+        // generic list; `instantiation_params` is the per-parameter table
+        // `Types::__define_generic*` resolves. A parameter the implementation
+        // does not resolve is stepped over in place (`P::S`) so the parameters
+        // after it stay aligned (issue #609).
         let mut static_generics: Vec<TokenStream> = Vec::new();
         let mut default_generics: Vec<TokenStream> = Vec::new();
         let mut instantiation_params: Vec<TokenStream> = Vec::new();
@@ -468,6 +548,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
 
                 let i = &t.ident;
                 let used = used_generic_types.contains(&i);
+                // Most parameters carry no attributes at all, so skip parsing them.
                 let skip_default = if t.attrs.is_empty() {
                     false
                 } else {
@@ -477,6 +558,9 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                 if !used {
                     instantiation_params.push(quote!(#s::P::S));
                     if skip_default {
+                        // Only this branch and the resolved one below name the
+                        // parameter as a string; a parameter the implementation
+                        // skips and does not declare never needs one.
                         let i_str = i.to_string();
                         if has_generic_default {
                             default_generics.push(quote!(#s::GD::P(#i_str)));
@@ -498,6 +582,13 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     let gd_entry = match (&t.default, skip_default) {
                         (_, true) | (None, false) => quote!(#s::GD::P(#i_str)),
                         (Some(default), false) => {
+                            // The declaration omits parameters the type does not use,
+                            // so a default that references one of them cannot be
+                            // represented. Dropping the default avoids emitting a
+                            // dangling name or requiring a `Type` bound for a parameter
+                            // that is not exported;
+                            // `generic_defaults_do_not_reference_erased_parameters`
+                            // covers it.
                             let erased_default =
                                 TypeScan::of(default, all_params.as_deref().unwrap_or(&[]))
                                     .mentioned()
@@ -507,6 +598,8 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                             if erased_default {
                                 quote!(#s::GD::P(#i_str))
                             } else {
+                                // A default may reference another parameter (`U = T`),
+                                // so resolve it with the same placeholder rewriting.
                                 let default = type_with_inferred_ref_lifetimes(default);
                                 match resolve_ty_spec(
                                     &names,
@@ -612,6 +705,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         };
         let dep = deprecated_spec_tokens(container_attrs.common.deprecated.as_ref());
 
+        // Everything that does not depend on the concrete arguments lives in a
+        // `static` (`GM`), and the metadata builder, inline wrapping, and
+        // parameter resolution are compiled once in `specta`. A parameter
+        // default can name another parameter (`U = T`), so `default_generics`
+        // is passed alongside `&_M` instead of living in the `static`.
         let meta_static = quote! {
             static _M: #s::GM<'static> = #s::GM(
                 #s::Id::new(module_path!(), #name),
@@ -665,6 +763,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         used_generic_types,
     );
 
+    // A declaration with generic parameters is not collected. The `()`
+    // placeholders this used to register broke any parameter with a real
+    // bound (`(): Display` does not hold), and a const parameter cannot be
+    // guessed at all; the application registers the instantiations it
+    // actually exports.
     let has_generic_params = has_type_param || has_const_param;
     let collect = (cfg!(feature = "DO_NOT_USE_collect")
         && !has_generic_params
@@ -690,6 +793,8 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         }
     });
 
+    // The aliases are imported into the body, so this signature — which is
+    // checked against the trait's — keeps the real paths.
     Ok(quote! {
         #[automatically_derived]
         #allow_deprecated
@@ -713,6 +818,11 @@ fn attr_allows_deprecated(attr: &syn::Attribute) -> bool {
                 .is_ok_and(|lints| lints.iter().any(|lint| lint.path().is_ident("deprecated")))
 }
 
+/// Whether the derived items allow `deprecated`, which the user cannot do for
+/// them. Like serde's derive, that is when the container, one of its variants
+/// or one of its fields is `#[deprecated]` or allows `deprecated` (with
+/// `allow` or `expect`), so a deprecated path the user names elsewhere (e.g.
+/// `#[specta(type = ...)]`) still warns.
 fn allows_deprecated(input: &DeriveInput) -> bool {
     if input.attrs.iter().any(attr_allows_deprecated) {
         return true;
@@ -764,6 +874,7 @@ fn fallback_placeholder_definitions(names: &Names, params: &[&syn::Ident]) -> To
     out
 }
 
+/// Whether any of the `predicates` bounds `ident`.
 fn predicates_bound_param<'a>(
     predicates: impl Iterator<Item = &'a syn::WherePredicate>,
     ident: &syn::Ident,
@@ -784,6 +895,8 @@ fn predicates_bound_param<'a>(
     })
 }
 
+/// Generic parameters that declare at least one bound, inline, in the
+/// container's `where` clause, or via `#[specta(bound = "...")]`.
 fn bounded_params<'a>(
     generics: &'a syn::Generics,
     custom_bounds: Option<&[syn::WherePredicate]>,
@@ -817,6 +930,8 @@ mod tests {
     use super::*;
     use quote::quote;
 
+    /// A skipped attribute is filtered before the full list is decoded, so its
+    /// syntax only has to be valid for whatever registered it.
     #[test]
     fn container_skip_attr_filters_before_parsing() {
         let input = quote! {
@@ -830,6 +945,8 @@ mod tests {
         expand_tokens(input).expect("a skipped container attribute should not be parsed");
     }
 
+    /// The impl appends the input's parameters to the remote path, so a path
+    /// with its own arguments used to emit `Remote<T><T>`.
     #[test]
     fn remote_rejects_generic_arguments() {
         let input = quote! {

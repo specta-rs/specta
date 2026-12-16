@@ -73,6 +73,10 @@ impl VariantAttr {
             }
         }
 
+        // We generally want `#[serde(...)]` attributes to only be handled by the runtime but,
+        // we make an exception for `#[serde(skip)]` because it's usually used on variants
+        // whose fields would fail a `T: Type` bound so handling it at runtime would prevent
+        // your code from compiling.
         result.skip = match specta_skip {
             Some(v) => v,
             None => serde_attrs.as_ref().is_some_and(|s| s.skip),

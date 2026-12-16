@@ -52,8 +52,13 @@ impl ContainerAttr {
         let mut result = Self::default();
         let mut specta_transparent: Option<bool> = None;
 
-        // First decode every `#[specta(...)]` attribute so `skip_attrs` is complete
-        // before touching `doc`, `deprecated`, or `serde`.
+        // First decode every `#[specta(...)]` attribute so `skip_attrs` is
+        // complete before touching `doc`, `deprecated`, or `serde`. A skipped
+        // attribute can use syntax other metadata parsers cannot represent
+        // (`#[tracing::instrument(fields(x = %x))]` is the motivating case),
+        // so the skip list has to be known first. Only `#[specta(...)]`
+        // attributes are parsed here: they use this crate's grammar, which
+        // understands every key they can contain.
         parse_specta_attrs(attrs, |key, input| {
             let key_span = key.span();
             if key == "crate" {
@@ -155,8 +160,10 @@ impl ContainerAttr {
             } else if key == "bound" {
                 let (bound_str, val_span) = parse_string(key_span, input)?;
                 if bound_str.is_empty() {
+                    // Empty string means explicitly no automatic bounds
                     result.bound = Some(Vec::new());
                 } else {
+                    // Parse where predicates from string
                     let where_clause_str = format!("where {bound_str}");
                     match syn::parse_str::<syn::WhereClause>(&where_clause_str) {
                         Ok(where_clause) => {
@@ -179,6 +186,8 @@ impl ContainerAttr {
         result.common = RustCAttr::from_syn_attrs(attrs, &result.skip_attrs)?;
         result.serde = serde::parse_container_attrs(attrs, &result.skip_attrs)?;
 
+        // We generally want `#[serde(...)]` attributes to only be handled by the runtime but,
+        // we make an exception for `#[serde(transparent)]`.
         result.transparent = match specta_transparent {
             Some(v) => v,
             None => result.serde.as_ref().is_some_and(|s| s.transparent),

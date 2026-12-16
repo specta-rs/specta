@@ -1,3 +1,14 @@
+//! Lowering of `#[serde(...)]` container, variant, and field attributes into
+//! inert `serde:*` runtime attributes.
+//!
+//! This is deliberately unconditional. The parsed attributes are just strings
+//! and the derive never interprets them, so gating this behind a Cargo feature
+//! only made the recorded metadata depend on graph-wide feature unification: a
+//! consumer of `specta` + `derive` + an exporter that never depended on
+//! `specta-serde` silently lost every `rename`/`rename_all`/`untagged`
+//! attribute. Interpretation stays in `specta-serde`. See
+//! <https://github.com/specta-rs/specta/issues/590>.
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, LitStr, Meta, Result, Type, meta::ParseNestedMeta};
@@ -82,6 +93,12 @@ pub(crate) struct ContainerAttrs {
 }
 
 impl ContainerAttrs {
+    /// The `Type`s named by a container's serde `from`/`try_from`/`into` attributes.
+    ///
+    /// The derive scans them exactly like a field type, because a conversion can name
+    /// a type parameter that no exported field mentions — `#[serde(into = "Vec<T>")]`
+    /// on a container whose only field holding `T` is skipped. That parameter still
+    /// needs a `Type` bound and an entry in the declaration's generic list.
     pub(crate) fn conversions(&self) -> impl Iterator<Item = &Type> {
         [
             self.from.as_ref(),
@@ -137,6 +154,11 @@ pub(crate) enum Conversions<'a> {
     /// Record the type as written and its resolved `DataType`.
     Resolve(Option<GenericsContext<'a>>),
     /// Record only the type as written.
+    ///
+    /// Used when `#[specta(type = ...)]` replaced the container's shape: the
+    /// override fixes the wire shape, so a conversion cannot change it, and
+    /// resolving the type would register it and export a declaration nothing
+    /// references.
     SourceOnly,
 }
 
@@ -313,6 +335,13 @@ fn parse_field_meta(target: &mut FieldAttrs, meta: ParseNestedMeta<'_>) -> Resul
     Ok(())
 }
 
+/// Consume the value attached to an unrecognized serde attribute so parsing of the surrounding
+/// attribute list can continue (e.g. `#[serde(expecting = "...", rename_all = "camelCase")]`).
+///
+/// These attributes don't affect the exported type's wire shape, so specta intentionally ignores
+/// them — just like it already does for unrecognized path-only attributes (e.g. `field_identifier`
+/// on a struct). Without this, `syn`'s `parse_nested_meta` would error with `expected `,`` on the
+/// leftover `= value` or `(...)` tokens.
 fn skip_unknown_meta(meta: &ParseNestedMeta<'_>) -> Result<()> {
     if meta.input.peek(syn::Token![=]) {
         meta.value()?.parse::<syn::Expr>()?;
@@ -705,6 +734,11 @@ fn push_opt_conversion(
         return;
     };
 
+    // A conversion type may mention the container's parameters, as in
+    // `serde(into = "Vec<T>")`. Resolving it directly would bake in whichever
+    // instantiation registered first, so it goes through the same
+    // declaration/concrete substitution as a field type. A container without
+    // parameters needs no resolution.
     let entry = match generics {
         Some((used_generic_types, bounded_params, build)) => {
             match resolve_ty_spec(names, &value.ty, used_generic_types, bounded_params, build) {

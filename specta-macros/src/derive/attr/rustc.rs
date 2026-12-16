@@ -154,6 +154,11 @@ fn skip_meta_value(meta: &syn::meta::ParseNestedMeta<'_>) -> Result<()> {
 
 /// Encodes `Option<&Deprecated>` as a `Copy` `Option<DepSpec>` literal:
 /// `None` or `Some((Option<&'static str>, &'static str))`.
+///
+/// The generated code keeps this inside a `static` descriptor table so a
+/// `definition` body does not build an owned `Option<Deprecated>` temporary
+/// (and the drop flag, drop glue, and cleanup path that come with it) once
+/// per monomorphisation.
 pub(crate) fn deprecated_spec_tokens(deprecated: Option<&Deprecated>) -> TokenStream {
     let Some(Deprecated { note, since }) = deprecated else {
         return quote!(None);

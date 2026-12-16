@@ -61,6 +61,17 @@ pub(crate) fn field_is_plain(
 fn base_flags(field: &FieldInfo, field_ty: &Type) -> u8 {
     let attrs = &field.attrs;
     let mut flags: u8 = 0;
+    // Checked on the *declared* Rust type, never the `#[specta(type = ...)]`
+    // override: serde only ever sees the real field type, so the override must
+    // not influence serde-behavioral markers.
+    //
+    // Whether a field was declared as `Option<T>` matters to consumers beyond
+    // the exported datatype: e.g. serde deserializes a missing value into an
+    // `Option` as `None` (both for skipped fields and for newtype enum payloads)
+    // while other types have stricter requirements. Record it syntactically --
+    // for symmetric `#[serde(skip)]` the type never even enters the datatype
+    // graph, and elsewhere the exported datatype may be overridden
+    // (`#[specta(type = ...)]`), so the real syntax is the only reliable source.
     if is_option_type(field_ty) {
         flags |= FIELD_NULLABLE;
     }
@@ -110,6 +121,8 @@ pub(crate) fn encode_field_plain(
     let mut flags = base_flags(field, field_ty);
 
     if field.attrs.skip {
+        // A skipped field never enters the datatype graph, so its type is not
+        // resolved at all.
         let flags_lit = Literal::u8_unsuffixed(flags);
         return match name {
             Some(n) => quote!((#n, #s::skip, #flags_lit)),
@@ -157,6 +170,8 @@ pub(crate) fn push_field_ops(
     let mut flags = base_flags(field, field_ty);
 
     if attrs.skip {
+        // A skipped field never enters the datatype graph, so its type is not
+        // resolved at all.
         let flags_lit = Literal::u8_unsuffixed(flags);
         ops.push(match name {
             Some(n) => quote!(#o::F(#n, #s::skip, #flags_lit)),
@@ -209,6 +224,14 @@ pub(crate) fn push_field_ops(
 }
 
 /// Whether a type is syntactically the standard `Option<T>`.
+///
+/// A bare single-segment `Option` is assumed to be the prelude's (a local
+/// type shadowing it is the accepted false-positive tradeoff of syntactic
+/// detection). Multi-segment paths only match the real
+/// `std::option::Option`/`core::option::Option` spellings -- a user-defined
+/// path that merely ends in `Option` (e.g. `wire::Option<T>`) gets none of
+/// serde's `Option` special-casing and must not match. Aliases of `Option`
+/// are not detectable and conservatively treated as non-`Option`.
 fn is_option_type(ty: &Type) -> bool {
     match ty {
         Type::Path(path) => {

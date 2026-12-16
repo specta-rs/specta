@@ -340,9 +340,11 @@ macro_rules! _impl_ndt {
     (@definition_body_inner $has_const_param:literal, $typed_generics:tt $sentinel:expr, [$($generic:ident),*], [$($type_name:tt)*], $module_path:expr, $inline:tt, $container:tt, $as_ty:ty, $types:ident) => {{
         // Everything that does not depend on the concrete arguments, shared by
         // every monomorphisation of this `definition`: a static inside a generic
-        // function is one item, and its embedded `Id` (`AtomicU8`) gives each
-        // impl block a unique, non-mergeable identity without a `TypeId::of`
-        // monomorphisation.
+        // function is one item, so a generic type has one identity across all of
+        // its instantiations while two expansions of a `macro_rules!` that emits
+        // an impl get distinct statics and never merge. Each instantiation passes
+        // one reference to it instead of all of its fields individually, and the
+        // embedded `Id` (`AtomicU8`) avoids a `TypeId::of` monomorphisation.
         static __SPECTA_DECLARATION: $crate::types::BuiltinDeclaration =
             $crate::types::BuiltinDeclaration {
                 id: $crate::__internal::Id::new("", $sentinel),
@@ -364,6 +366,9 @@ macro_rules! _impl_ndt {
         let (__specta_build_ty, __specta_build_reference_ty) =
             impl_ndt!(@builders $inline, $container [$($generic),*] $as_ty);
 
+        // Everything except the concrete `define` calls is shared by every
+        // instantiation, so it lives in `Types::define_builtin` instead of being
+        // monomorphised once per concrete argument.
         $types.define_builtin(
             &__SPECTA_DECLARATION,
             impl_ndt!(@params $typed_generics, $inline [$($generic),*]),
@@ -403,6 +408,10 @@ macro_rules! _impl_ndt {
         (<$as_ty as $crate::Type>::definition, <$as_ty as $crate::Type>::definition)
     };
     (@builders false, false [$($generic:ident),*] $as_ty:ty) => {
+        // Both are the function item `Types::define::<..>` rather than a closure
+        // around it: the method is monomorphised either way (it is what resolves the
+        // datatype), and the function item adds no closure body or `call_once` shim
+        // of its own.
         (
             $crate::Types::define::<$as_ty>,
             {

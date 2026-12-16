@@ -103,6 +103,10 @@ fn type_bound(crate_ref: &Path) -> syn::TypeParamBound {
 /// reference's own lifetime to `'_` avoids introducing a spurious `T: 'a`
 /// obligation when a `#[specta(type = &'a T)]` override names a lifetime that
 /// the container's real fields do not bind to `T`.
+///
+/// The AST is only cloned when it names a lifetime that has to be rewritten:
+/// walking it is much cheaper than cloning every node only to find nothing to
+/// do.
 pub(crate) fn type_with_inferred_ref_lifetimes(ty: &Type) -> Cow<'_, Type> {
     if let Type::Path(path) = ty
         && path.qself.is_none()
@@ -371,7 +375,15 @@ pub(crate) fn rewrite_generics_with_placeholders(
 }
 
 /// Whether the container's entire body already runs inside a single empty
-/// substitution scope shared by all of its fields.
+/// substitution scope shared by all of its fields, so a field needs no scope of
+/// its own.
+///
+/// A container with no used type parameters resolves every field concretely, so
+/// the runtime wraps its whole body in one `Types::with_generic_substitution(&[], ..)`
+/// instead of paying for a scope per field. A generic container keeps the
+/// per-field `FIELD_ISOLATE` scope for the fields that mention no parameter,
+/// because its other fields must still see the enclosing declaration's scope
+/// (issue #613).
 pub(crate) fn shares_field_isolation(used_generic_types: &[&syn::Ident]) -> bool {
     used_generic_types.is_empty()
 }
@@ -379,13 +391,37 @@ pub(crate) fn shares_field_isolation(used_generic_types: &[&syn::Ident]) -> bool
 /// One walk over a field type, reporting which of the enclosing generic
 /// parameters it mentions and whether it contains a node the derive can't see
 /// into.
+///
+/// [`resolve_ty_spec`] needs both answers, plus what
+/// [`rewrite_generics_with_placeholders`] would find, so they share a single
+/// visit instead of walking the same type multiple times.
+///
+/// `'c` is the lifetime of the candidate slice, `'i` the lifetime of the
+/// idents in it. They are separate so a caller can build the slice locally
+/// (`used_type_params` does) while the reported idents still borrow from the
+/// container's `Generics`.
 pub(crate) struct TypeScan<'c, 'i> {
     candidates: &'c [&'i syn::Ident],
+    /// Which of `candidates` were mentioned, parallel to it.
     mentioned: Mentioned,
+    /// The type contains a `macro!`/`Verbatim` node. Whatever it expands to is
+    /// invisible to the derive, so every candidate must be treated as mentioned
+    /// and none of them can be rewritten.
     pub(crate) opaque: bool,
+    /// A parameter's associated type or constant was used, which Specta can't
+    /// express. Only [`used_type_params`] reports it; the callers that merely
+    /// ask which parameters a type mentions ignore it.
     unsupported_associated_item: Option<syn::Error>,
 }
 
+/// Which of a scan's candidates a type mentioned.
+///
+/// A container almost always has one to three type parameters, and a scan runs
+/// once per field type (and once per type argument while building substitution
+/// slots), so this is the derive's hottest small allocation. A bitmask keeps it
+/// inline and allocation-free; containers with more than 64 parameters — which
+/// no real type has, but the language allows — fall back to a vector so the
+/// representation cannot silently truncate.
 enum Mentioned {
     Mask(u64),
     Wide(Vec<bool>),
@@ -434,16 +470,21 @@ impl<'c, 'i> TypeScan<'c, 'i> {
 
     pub fn of(ty: &Type, candidates: &'c [&'i syn::Ident]) -> Self {
         let mut scan = Self::new(candidates);
+        // Without candidates there is nothing to record, and no field of a
+        // container without used parameters needs the answer.
         if !candidates.is_empty() {
             scan.visit_type(ty);
         }
         scan
     }
 
+    /// Whether the type mentions no enclosing parameter at all.
     pub(crate) fn mentions_nothing(&self) -> bool {
         !self.opaque && !self.mentioned.any()
     }
 
+    /// The mentioned parameters in declaration order, or every candidate when
+    /// the type is opaque.
     pub fn mentioned(&self) -> Vec<&'i syn::Ident> {
         self.candidates
             .iter()
@@ -453,6 +494,7 @@ impl<'c, 'i> TypeScan<'c, 'i> {
             .collect()
     }
 
+    /// The index of `ident` in [`Self::candidates`], if it names one.
     fn candidate_index(&self, ident: &syn::Ident) -> Option<usize> {
         self.candidates
             .iter()
@@ -520,9 +562,15 @@ impl Visit<'_> for TypeScan<'_, '_> {
 }
 
 /// Which of a container's two datatype builds a field descriptor belongs to.
+///
+/// A generic container builds its datatype twice: once as the canonical
+/// declaration (parameters replaced by `Generic` placeholders) and once per
+/// concrete instantiation (parameters resolved as written).
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum BuildKind {
+    /// The canonical declaration: parameters become placeholders.
     Declaration,
+    /// A concrete instantiation: each parameter is resolved as written.
     Concrete,
 }
 
@@ -538,6 +586,17 @@ pub(crate) enum ResolvedTy {
 }
 
 /// Determines how `ty` is resolved in `build`.
+///
+/// For the canonical declaration, generic parameters are replaced by placeholder
+/// types that resolve to `Generic`, so the declaration stays generic without
+/// baking the concrete arguments in.
+///
+/// Parameters that declare trait bounds can't be replaced by a placeholder (the
+/// placeholder cannot satisfy an arbitrary user trait) — the field's own type
+/// declaration may require the bound — so those are resolved through the
+/// scoped generic substitution on `specta::Types` instead. Parameters with no
+/// declared bounds cannot be required by any field type (the container would not
+/// compile otherwise), so the precise placeholder path is used for them.
 pub(crate) fn resolve_ty_spec(
     names: &Names,
     ty: &Type,
@@ -545,9 +604,19 @@ pub(crate) fn resolve_ty_spec(
     bounded_params: &[&syn::Ident],
     build: BuildKind,
 ) -> ResolvedTy {
+    // One walk answers every question this function asks of the type.
     let scan = TypeScan::of(ty, used_generic_types);
 
     if scan.mentions_nothing() {
+        // Nothing to rewrite and no parameter to substitute: both builds resolve
+        // the same way. A container with no used type parameters already isolated
+        // its entire body with one shared empty scope (see
+        // [`shares_field_isolation`]).
+        //
+        // Otherwise, a field that mentions no enclosing parameter is resolved at
+        // its own use site and must not see the enclosing field's substitution
+        // scope: its own concrete element type could otherwise match an enclosing
+        // slot and bake that parameter into a nested declaration (issue #609).
         return ResolvedTy::Plain {
             ty: ty.to_token_stream(),
             isolate: !shares_field_isolation(used_generic_types),
@@ -555,6 +624,12 @@ pub(crate) fn resolve_ty_spec(
     }
 
     if build == BuildKind::Concrete {
+        // The concrete half inherits whatever substitution scope is active. That
+        // scope belongs to an enclosing *declaration* whose slots describe this
+        // field's own arguments, which is what an inlined generic type needs to
+        // rewrite its expansion back to `Generic` (issue #613 regressed this: an
+        // empty scope baked the first instantiation's concrete arguments into a
+        // generic inline declaration).
         return ResolvedTy::Plain {
             ty: ty.to_token_stream(),
             isolate: false,
@@ -574,6 +649,13 @@ pub(crate) fn resolve_ty_spec(
         };
     }
 
+    // Everything below only exists for the canonical declaration: the concrete
+    // build resolves the type as written.
+    //
+    // Fallback placeholder indices are positions in the container's unbounded
+    // parameter list, which is also what `fallback_placeholder_definitions`
+    // numbers, so `unbounded` is built from `used_generic_types` rather than
+    // from the parameters this type mentions.
     let mentioned = scan.mentioned();
     let unbounded = used_generic_types
         .iter()
@@ -586,6 +668,8 @@ pub(crate) fn resolve_ty_spec(
         .copied()
         .collect::<Vec<_>>();
 
+    // Only clone and rewrite when a parameter can actually be replaced: an
+    // opaque type mentions every parameter but can't be rewritten.
     let rewritten_ty = (!unbounded.is_empty())
         .then(|| rewrite_generics_with_placeholders(&names.internal, ty, &unbounded));
     let (declaration_ty, rewritten) = match &rewritten_ty {
@@ -593,14 +677,27 @@ pub(crate) fn resolve_ty_spec(
         None => (ty, false),
     };
 
+    // When the placeholder rewrite could not reach a parameter — an opaque
+    // `macro!`-typed field, `Type::Verbatim`, ... — substitute every parameter
+    // the type might mention by name instead, or the first instantiation's
+    // concrete argument would be baked into the shared declaration.
     let substituted = if rewritten { bounded } else { mentioned };
     if substituted.is_empty() {
+        // No substitution scope: the declaration resolves with one call,
+        // isolated from any enclosing declaration scope.
         return ResolvedTy::Plain {
             ty: declaration_ty.to_token_stream(),
             isolate: true,
         };
     }
 
+    // One slot per type argument of the declaration type, in source order.
+    // `Types::define_param` consumes them positionally as the nested type
+    // resolves its own parameters, so two parameters instantiated with the
+    // same concrete type still map to distinct `Generic` names. See #609.
+    //
+    // The placeholder rewrite only renames idents, so an opaque node in `ty`
+    // is still opaque in `declaration_ty`.
     let slots = generic_substitution_slots(names, declaration_ty, &substituted, scan.opaque);
 
     ResolvedTy::DeclRoot {
@@ -609,7 +706,18 @@ pub(crate) fn resolve_ty_spec(
     }
 }
 
-/// Builds static `__S::SL::*` substitution slots for the type arguments of `ty`.
+/// Builds the positional `__S::SL::*` substitution slots for the type arguments of `ty`.
+///
+/// `Types::define_param` consumes these as the nested type resolves its own
+/// parameters, so two parameters instantiated with the same concrete type still
+/// map to distinct `Generic` names; see issue #609.
+///
+/// When `ty` cannot be analysed (a `macro!`/`Verbatim` type, whose expansion
+/// the derive cannot see) the slots collapse to a flat, name-keyed list of
+/// `substituted`. That is best-effort — an opaque field mentioning two
+/// parameters of the same concrete type is still ambiguous — but it preserves
+/// the previous behaviour for opaque fields rather than baking the concrete
+/// argument in.
 pub(crate) fn generic_substitution_slots(
     names: &Names,
     ty: &Type,
@@ -626,6 +734,7 @@ pub(crate) fn generic_substitution_slots(
     slots_for_type(names, ty, substituted)
 }
 
+/// The slots for one type's own type-argument list.
 fn slots_for_type(names: &Names, ty: &Type, substituted: &[&syn::Ident]) -> Vec<TokenStream> {
     if let Some(ident) = bare_param(ty, substituted) {
         return vec![generic_slot(names, ident)];
@@ -637,6 +746,7 @@ fn slots_for_type(names: &Names, ty: &Type, substituted: &[&syn::Ident]) -> Vec<
         .collect()
 }
 
+/// The slot for a single type argument.
 fn slot_for_argument(names: &Names, argument: &Type, substituted: &[&syn::Ident]) -> TokenStream {
     let s = &names.internal;
 
@@ -658,6 +768,7 @@ fn generic_slot(names: &Names, ident: &syn::Ident) -> TokenStream {
     quote!(#s::SL::G(::std::any::type_name::<#ident>, #name))
 }
 
+/// The ident if `ty` is a bare single-segment path naming one of `substituted`.
 pub(crate) fn bare_param<'a>(ty: &Type, substituted: &[&'a syn::Ident]) -> Option<&'a syn::Ident> {
     let Type::Path(path) = ty else {
         return None;
@@ -678,6 +789,7 @@ pub(crate) fn bare_param<'a>(ty: &Type, substituted: &[&'a syn::Ident]) -> Optio
         .copied()
 }
 
+/// The type arguments of a type constructor, in source order.
 fn type_arguments(ty: &Type) -> Vec<&Type> {
     match ty {
         Type::Path(path) if path.qself.is_none() => path
@@ -719,6 +831,8 @@ pub(crate) fn add_type_to_where_clause(
     custom_bounds: Option<&[syn::WherePredicate]>,
     used_generic_types: &[&syn::Ident],
 ) -> Option<WhereClause> {
+    // A custom bound replaces the automatically inferred `Type` predicates,
+    // including the empty bound which explicitly requests no inference.
     if custom_bounds.is_some() {
         return merge_custom_bounds(generics, custom_bounds);
     }
@@ -767,6 +881,8 @@ mod tests {
             .collect()
     }
 
+    /// The scans take `&[&Ident]`, so the tests pass a borrowed view of
+    /// `params(..)`.
     fn refs(idents: &[syn::Ident]) -> Vec<&syn::Ident> {
         idents.iter().collect()
     }
@@ -798,14 +914,21 @@ mod tests {
         let candidates = params(&["T", "U"]);
 
         assert!(TypeScan::of(&parse("Vec<String>"), &refs(&candidates)).mentions_nothing());
+        // `TU` is not a mention of `T`, only a path that starts with it.
         assert!(TypeScan::of(&parse("(TU, u32)"), &refs(&candidates)).mentions_nothing());
     }
 
     #[test]
     fn scan_without_candidates_mentions_nothing() {
+        // Fields of a container with no used parameters skip the walk entirely.
         assert!(TypeScan::of(&parse("Option<T>"), &[]).mentions_nothing());
     }
 
+    /// A `macro!`/`Verbatim` type hides its expansion, so every candidate has to
+    /// be treated as mentioned. `resolve_ty_spec` then falls back to the
+    /// substitution slots instead of the placeholder rewrite, or the first
+    /// instantiation's concrete argument would be baked into the declaration
+    /// (see `tests/tests/bound_nested.rs::macro_typed_field_is_not_baked`).
     #[test]
     fn scan_treats_opaque_types_as_mentioning_every_parameter() {
         let candidates = params(&["T", "U"]);
@@ -822,6 +945,9 @@ mod tests {
         }
     }
 
+    /// The scan and the rewrite must agree: `rewritten` is only true when a
+    /// placeholder was actually substituted, which an opaque type prevents even
+    /// though it mentions every parameter.
     #[test]
     fn scan_opacity_matches_the_placeholder_rewrite() {
         let internal = syn::Ident::new("__S", Span::call_site());

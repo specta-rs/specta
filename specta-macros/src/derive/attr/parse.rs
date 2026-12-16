@@ -13,7 +13,9 @@ use syn::{
 /// were not there, so the expanded AST and its printed form are identical — but
 /// the fragment becomes a single token. `quote!` interpolates a stream by
 /// reference and that clones one `Ident` per identifier (their text is owned),
-/// while cloning a group is a reference-count bump.
+/// while cloning a group is a reference-count bump; the derive nests its body
+/// several levels deep on the way to the output, so wrapping the large
+/// fragments before they are interpolated avoids most of that copying.
 pub(crate) fn invisible(tokens: TokenStream) -> TokenStream {
     TokenStream::from(TokenTree::Group(Group::new(Delimiter::None, tokens)))
 }
@@ -29,6 +31,12 @@ pub(crate) fn attr_ident(attr: &syn::Attribute) -> &Ident {
 }
 
 /// Whether `attr` is excluded by `#[specta(skip_attr = "...")]`.
+///
+/// This is useful for skipping attributes that accept non-standard shorthand
+/// syntax (such as `#[tracing::instrument(fields(x = %x))]`) which should never
+/// be interpreted as Specta or Serde metadata. The `Ident` is compared directly
+/// against `&str` (which spells raw identifiers the same way `Ident::to_string`
+/// does), so this needs no allocation per attribute.
 pub(crate) fn is_attr_skipped(attr: &syn::Attribute, skip_attrs: &[String]) -> bool {
     if skip_attrs.is_empty() {
         return false;
@@ -285,6 +293,12 @@ pub(crate) fn parse_skip_default_generic(attrs: &[syn::Attribute]) -> Result<boo
 
 /// The name an identifier is exported under: the identifier without its raw
 /// prefix (`r#type` is exported as `type`).
+///
+/// This is an owned `String` because that is what the exported name becomes: a
+/// string literal in the generated code. `proc_macro2` has no way to ask an
+/// `Ident` whether it is raw without formatting it first, so the common case
+/// cannot avoid the allocation — but the raw prefix is drained from the same
+/// buffer instead of copying the remaining name into a second one.
 pub(crate) fn unraw_raw_ident(ident: &Ident) -> String {
     let mut name = ident.to_string();
     if name.starts_with("r#") {
