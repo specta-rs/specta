@@ -11,13 +11,28 @@ use syn::{
 ///
 /// The tokens are unchanged — rustc's parser treats an invisible group as if it
 /// were not there, so the expanded AST and its printed form are identical — but
-/// the fragment becomes a single token. `quote!` interpolates a stream by
-/// reference and that clones one `Ident` per identifier (their text is owned),
-/// while cloning a group is a reference-count bump; the derive nests its body
-/// several levels deep on the way to the output, so wrapping the large
-/// fragments before they are interpolated avoids most of that copying.
-pub(crate) fn invisible(tokens: TokenStream) -> TokenStream {
-    TokenStream::from(TokenTree::Group(Group::new(Delimiter::None, tokens)))
+/// the fragment becomes a single token tree.
+///
+/// Inside a proc macro, `proc_macro2` buffers the trees pushed onto a stream
+/// and only hands them to the compiler when a stream is needed. Appending a
+/// whole `TokenStream` (which is what `quote!` does to interpolate one) costs
+/// three round trips through the proc-macro bridge: flush the destination,
+/// flush the fragment, concatenate the two. A group costs one, when it is
+/// built, and is then pushed like any other tree.
+pub(crate) fn invisible(tokens: TokenStream) -> TokenTree {
+    TokenTree::Group(Group::new(Delimiter::None, tokens))
+}
+
+/// Interpolates by writing straight into the stream `quote!` is building.
+///
+/// Use it instead of building a `TokenStream` for a fragment and interpolating
+/// that (see [`invisible`]): the trees it writes are buffered with the rest.
+pub(crate) struct Emit<F>(pub(crate) F);
+
+impl<F: Fn(&mut TokenStream)> quote::ToTokens for Emit<F> {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        (self.0)(tokens)
+    }
 }
 
 /// Returns the last segment's identifier of an attribute's path.
@@ -34,15 +49,16 @@ pub(crate) fn attr_ident(attr: &syn::Attribute) -> &Ident {
 ///
 /// This is useful for skipping attributes that accept non-standard shorthand
 /// syntax (such as `#[tracing::instrument(fields(x = %x))]`) which should never
-/// be interpreted as Specta or Serde metadata. The `Ident` is compared directly
-/// against `&str` (which spells raw identifiers the same way `Ident::to_string`
-/// does), so this needs no allocation per attribute.
+/// be interpreted as Specta or Serde metadata. The `Ident` is formatted once and
+/// compared as a string (which spells raw identifiers the same way
+/// `Ident::to_string` does): inside a proc macro every `Ident == str` formats
+/// the ident again.
 pub(crate) fn is_attr_skipped(attr: &syn::Attribute, skip_attrs: &[String]) -> bool {
     if skip_attrs.is_empty() {
         return false;
     }
-    let ident = attr_ident(attr);
-    skip_attrs.iter().any(|skip| ident == skip.as_str())
+    let name = attr_ident(attr).to_string();
+    skip_attrs.contains(&name)
 }
 
 /// Parses one already-identified `#[specta(...)]` attribute, invoking `visit` for each item.

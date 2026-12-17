@@ -1,57 +1,89 @@
 use proc_macro2::{Span, TokenStream};
-use quote::{ToTokens, quote};
+use quote::ToTokens;
 use std::borrow::Cow;
 use syn::{
-    ConstParam, Data, GenericParam, Generics, LifetimeParam, Path, Type, TypeParam, WhereClause,
+    ConstParam, Data, GenericParam, Generics, LifetimeParam, Path, Token, Type, TypeParam,
+    WhereClause,
     visit::{self, Visit},
     visit_mut::{self, VisitMut},
 };
 
 use super::{
     Names,
+    bytecode::Slot,
     r#struct::{ContainerItems, FieldInfo},
 };
 
-pub(crate) fn generics_with_ident_and_bounds_only(generics: &Generics) -> Option<TokenStream> {
-    (!generics.params.is_empty())
-        .then(|| {
-            use GenericParam::*;
-            generics.params.iter().map(|param| match param {
-                Type(TypeParam {
-                    ident,
-                    colon_token,
-                    bounds,
-                    ..
-                }) => quote!(#ident #colon_token #bounds),
-                Lifetime(LifetimeParam {
-                    lifetime,
-                    colon_token,
-                    bounds,
-                    ..
-                }) => quote!(#lifetime #colon_token #bounds),
-                Const(ConstParam {
-                    const_token,
-                    ident,
-                    colon_token,
-                    ty,
-                    ..
-                }) => quote!(#const_token #ident #colon_token #ty),
-            })
-        })
-        .map(|gs| quote!(<#(#gs),*>))
+/// Writes `<T: Bound, 'a, const N: usize>` (no attributes or defaults) into
+/// `out`, or nothing for a container without parameters.
+///
+/// Written straight into the destination rather than built as a stream: a
+/// stream interpolated by `quote!` costs three proc-macro bridge round trips
+/// (see `invisible`).
+pub(crate) fn generics_with_ident_and_bounds_only(out: &mut TokenStream, generics: &Generics) {
+    use GenericParam::*;
+    write_generic_list(out, generics, |param, out| match param {
+        Type(TypeParam {
+            ident,
+            colon_token,
+            bounds,
+            ..
+        }) => {
+            ident.to_tokens(out);
+            colon_token.to_tokens(out);
+            bounds.to_tokens(out);
+        }
+        Lifetime(LifetimeParam {
+            lifetime,
+            colon_token,
+            bounds,
+            ..
+        }) => {
+            lifetime.to_tokens(out);
+            colon_token.to_tokens(out);
+            bounds.to_tokens(out);
+        }
+        Const(ConstParam {
+            const_token,
+            ident,
+            colon_token,
+            ty,
+            ..
+        }) => {
+            const_token.to_tokens(out);
+            ident.to_tokens(out);
+            colon_token.to_tokens(out);
+            ty.to_tokens(out);
+        }
+    });
 }
 
-pub(crate) fn generics_with_ident_only(generics: &Generics) -> Option<TokenStream> {
-    (!generics.params.is_empty())
-        .then(|| {
-            use GenericParam::*;
+/// Writes `<T, 'a, N>` into `out`, or nothing for a container without
+/// parameters.
+pub(crate) fn generics_with_ident_only(out: &mut TokenStream, generics: &Generics) {
+    use GenericParam::*;
+    write_generic_list(out, generics, |param, out| match param {
+        Type(TypeParam { ident, .. }) | Const(ConstParam { ident, .. }) => ident.to_tokens(out),
+        Lifetime(LifetimeParam { lifetime, .. }) => lifetime.to_tokens(out),
+    });
+}
 
-            generics.params.iter().map(|param| match param {
-                Type(TypeParam { ident, .. }) | Const(ConstParam { ident, .. }) => quote!(#ident),
-                Lifetime(LifetimeParam { lifetime, .. }) => quote!(#lifetime),
-            })
-        })
-        .map(|gs| quote!(<#(#gs),*>))
+fn write_generic_list(
+    out: &mut TokenStream,
+    generics: &Generics,
+    mut param: impl FnMut(&GenericParam, &mut TokenStream),
+) {
+    if generics.params.is_empty() {
+        return;
+    }
+    <Token![<]>::default().to_tokens(out);
+    for (index, p) in generics.params.iter().enumerate() {
+        if index > 0 {
+            <Token![,]>::default().to_tokens(out);
+        }
+        param(p, out);
+    }
+    <Token![>]>::default().to_tokens(out);
 }
 
 /// `crate_ref::Type`.
@@ -316,23 +348,6 @@ pub(crate) fn placeholder_path(
     }
 }
 
-/// Emits the placeholder type tokens (`__S::PH<N>` or `__P{index}`) directly without
-/// building a `syn::Path`.
-pub(crate) fn placeholder_tokens(
-    internal: &syn::Ident,
-    ident: &syn::Ident,
-    index: usize,
-) -> TokenStream {
-    let name = ident.to_string();
-    if let Some(packed) = pack_placeholder_name(&name) {
-        let lit = proc_macro2::Literal::u128_unsuffixed(packed);
-        quote!(#internal::PH<#lit>)
-    } else {
-        let fallback = fallback_placeholder_ident(index);
-        quote!(#fallback)
-    }
-}
-
 /// Rewrites single-segment paths that name one of `params` to their
 /// placeholder type, so the declaration is built with `Generic` placeholders
 /// instead of the concrete arguments. Also reports whether any path named one
@@ -344,7 +359,7 @@ pub(crate) fn rewrite_generics_with_placeholders(
 ) -> (Type, bool) {
     struct Rewrite<'a> {
         internal: &'a syn::Ident,
-        params: &'a [&'a syn::Ident],
+        names: Vec<String>,
         rewritten: bool,
     }
 
@@ -355,7 +370,7 @@ pub(crate) fn rewrite_generics_with_placeholders(
                 && node.path.segments.len() == 1
             {
                 let ident = &node.path.segments[0].ident;
-                if let Some(index) = self.params.iter().position(|param| *param == ident) {
+                if let Some(index) = position_of(&self.names, ident) {
                     node.path = placeholder_path(self.internal, ident, index);
                     self.rewritten = true;
                 }
@@ -367,7 +382,7 @@ pub(crate) fn rewrite_generics_with_placeholders(
     let mut ty = ty.clone();
     let mut visitor = Rewrite {
         internal,
-        params,
+        names: params.iter().map(ToString::to_string).collect(),
         rewritten: false,
     };
     visitor.visit_type_mut(&mut ty);
@@ -412,6 +427,8 @@ pub(crate) struct TypeScan<'c, 'i> {
     /// express. Only [`used_type_params`] reports it; the callers that merely
     /// ask which parameters a type mentions ignore it.
     unsupported_associated_item: Option<syn::Error>,
+    /// `candidates` formatted as strings, on first lookup.
+    names: std::cell::OnceCell<Vec<String>>,
 }
 
 /// Which of a scan's candidates a type mentioned.
@@ -465,6 +482,7 @@ impl<'c, 'i> TypeScan<'c, 'i> {
             mentioned: Mentioned::new(candidates.len()),
             opaque: false,
             unsupported_associated_item: None,
+            names: std::cell::OnceCell::new(),
         }
     }
 
@@ -496,9 +514,16 @@ impl<'c, 'i> TypeScan<'c, 'i> {
 
     /// The index of `ident` in [`Self::candidates`], if it names one.
     fn candidate_index(&self, ident: &syn::Ident) -> Option<usize> {
-        self.candidates
-            .iter()
-            .position(|candidate| *candidate == ident)
+        if self.candidates.is_empty() {
+            return None;
+        }
+        position_of(self.names(), ident)
+    }
+
+    /// The candidates' names, formatted once per scan.
+    fn names(&self) -> &[String] {
+        self.names
+            .get_or_init(|| self.candidates.iter().map(ToString::to_string).collect())
     }
 
     fn reject_unsupported_associated_path(
@@ -577,12 +602,9 @@ pub(crate) enum BuildKind {
 /// How a field, override, or conversion type is resolved inside a static descriptor.
 pub(crate) enum ResolvedTy {
     /// `<#ty as __T>::definition`, optionally isolated in an empty substitution scope.
-    Plain { ty: TokenStream, isolate: bool },
+    Plain { ty: Type, isolate: bool },
     /// Canonical declaration resolved via `define_root_with` (with optional slots).
-    DeclRoot {
-        decl_ty: TokenStream,
-        slots: Vec<TokenStream>,
-    },
+    DeclRoot { decl_ty: Type, slots: Vec<Slot> },
 }
 
 /// Determines how `ty` is resolved in `build`.
@@ -618,7 +640,7 @@ pub(crate) fn resolve_ty_spec(
         // scope: its own concrete element type could otherwise match an enclosing
         // slot and bake that parameter into a nested declaration (issue #609).
         return ResolvedTy::Plain {
-            ty: ty.to_token_stream(),
+            ty: ty.clone(),
             isolate: !shares_field_isolation(used_generic_types),
         };
     }
@@ -631,7 +653,7 @@ pub(crate) fn resolve_ty_spec(
         // empty scope baked the first instantiation's concrete arguments into a
         // generic inline declaration).
         return ResolvedTy::Plain {
-            ty: ty.to_token_stream(),
+            ty: ty.clone(),
             isolate: false,
         };
     }
@@ -644,7 +666,7 @@ pub(crate) fn resolve_ty_spec(
         && pack_placeholder_name(&ident.to_string()).is_some()
     {
         return ResolvedTy::Plain {
-            ty: placeholder_tokens(&names.internal, ident, 0),
+            ty: path_type(placeholder_path(&names.internal, ident, 0)),
             isolate: false,
         };
     }
@@ -686,7 +708,7 @@ pub(crate) fn resolve_ty_spec(
         // No substitution scope: the declaration resolves with one call,
         // isolated from any enclosing declaration scope.
         return ResolvedTy::Plain {
-            ty: declaration_ty.to_token_stream(),
+            ty: declaration_ty.clone(),
             isolate: true,
         };
     }
@@ -698,15 +720,15 @@ pub(crate) fn resolve_ty_spec(
     //
     // The placeholder rewrite only renames idents, so an opaque node in `ty`
     // is still opaque in `declaration_ty`.
-    let slots = generic_substitution_slots(names, declaration_ty, &substituted, scan.opaque);
+    let slots = generic_substitution_slots(declaration_ty, &substituted, scan.opaque);
 
     ResolvedTy::DeclRoot {
-        decl_ty: declaration_ty.to_token_stream(),
+        decl_ty: declaration_ty.clone(),
         slots,
     }
 }
 
-/// Builds the positional `__S::SL::*` substitution slots for the type arguments of `ty`.
+/// Builds the positional substitution slots for the type arguments of `ty`.
 ///
 /// `Types::define_param` consumes these as the nested type resolves its own
 /// parameters, so two parameters instantiated with the same concrete type still
@@ -719,53 +741,49 @@ pub(crate) fn resolve_ty_spec(
 /// the previous behaviour for opaque fields rather than baking the concrete
 /// argument in.
 pub(crate) fn generic_substitution_slots(
-    names: &Names,
     ty: &Type,
     substituted: &[&syn::Ident],
     opaque: bool,
-) -> Vec<TokenStream> {
+) -> Vec<Slot> {
     if opaque {
-        return substituted
-            .iter()
-            .map(|ident| generic_slot(names, ident))
-            .collect();
+        return substituted.iter().copied().map(generic_slot).collect();
     }
 
-    slots_for_type(names, ty, substituted)
+    slots_for_type(ty, substituted)
 }
 
 /// The slots for one type's own type-argument list.
-fn slots_for_type(names: &Names, ty: &Type, substituted: &[&syn::Ident]) -> Vec<TokenStream> {
+fn slots_for_type(ty: &Type, substituted: &[&syn::Ident]) -> Vec<Slot> {
     if let Some(ident) = bare_param(ty, substituted) {
-        return vec![generic_slot(names, ident)];
+        return vec![generic_slot(ident)];
     }
 
     type_arguments(ty)
         .into_iter()
-        .map(|argument| slot_for_argument(names, argument, substituted))
+        .map(|argument| slot_for_argument(argument, substituted))
         .collect()
 }
 
 /// The slot for a single type argument.
-fn slot_for_argument(names: &Names, argument: &Type, substituted: &[&syn::Ident]) -> TokenStream {
-    let s = &names.internal;
-
+fn slot_for_argument(argument: &Type, substituted: &[&syn::Ident]) -> Slot {
     if let Some(ident) = bare_param(argument, substituted) {
-        return generic_slot(names, ident);
+        return generic_slot(ident);
     }
 
     if TypeScan::of(argument, substituted).mentions_nothing() {
-        return quote!(#s::SL::S);
+        return Slot::S;
     }
 
-    let slots = slots_for_type(names, argument, substituted);
-    quote!(#s::SL::N(&[#(#slots),*]))
+    Slot::N(slots_for_type(argument, substituted))
 }
 
-fn generic_slot(names: &Names, ident: &syn::Ident) -> TokenStream {
-    let s = &names.internal;
-    let name = ident.to_string();
-    quote!(#s::SL::G(::std::any::type_name::<#ident>, #name))
+fn generic_slot(ident: &syn::Ident) -> Slot {
+    Slot::G(ident.clone())
+}
+
+/// A path as a type.
+pub(crate) fn path_type(path: Path) -> Type {
+    Type::Path(syn::TypePath { qself: None, path })
 }
 
 /// The ident if `ty` is a bare single-segment path naming one of `substituted`.
@@ -783,10 +801,20 @@ pub(crate) fn bare_param<'a>(ty: &Type, substituted: &[&'a syn::Ident]) -> Optio
         return None;
     }
 
+    let name = segment.ident.to_string();
     substituted
         .iter()
-        .find(|ident| ***ident == segment.ident)
+        .find(|ident| ident.to_string() == name)
         .copied()
+}
+
+/// The index of `ident` in `names`.
+///
+/// Inside a proc macro, `Ident == Ident` formats both idents into new
+/// `String`s, so the candidates are formatted once and `ident` once per lookup.
+fn position_of(names: &[String], ident: &syn::Ident) -> Option<usize> {
+    let ident = ident.to_string();
+    names.iter().position(|name| *name == ident)
 }
 
 /// The type arguments of a type constructor, in source order.
@@ -936,7 +964,7 @@ mod tests {
 
         for ty in [
             parse("type_from_macro!(U)"),
-            Type::Verbatim(quote!(some::verbatim::T)),
+            Type::Verbatim(quote::quote!(some::verbatim::T)),
         ] {
             let scan = TypeScan::of(&ty, &candidates);
             assert!(scan.opaque);

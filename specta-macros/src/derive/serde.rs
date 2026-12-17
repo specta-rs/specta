@@ -9,13 +9,12 @@
 //! attribute. Interpretation stays in `specta-serde`. See
 //! <https://github.com/specta-rs/specta/issues/590>.
 
-use proc_macro2::TokenStream;
-use quote::quote;
 use syn::{Attribute, LitStr, Meta, Result, Type, meta::ParseNestedMeta};
 
 use super::{
     GenericsContext, Names,
     attr::parse::is_attr_skipped,
+    bytecode::Op,
     generics::{ResolvedTy, resolve_ty_spec},
 };
 
@@ -170,7 +169,7 @@ pub(crate) fn parse_container_attrs(
     let mut found = false;
 
     for attr in attrs {
-        if !attr.path().is_ident("serde") || is_attr_skipped(attr, skip_attrs) {
+        if !is_serde_attr(attr) || is_attr_skipped(attr, skip_attrs) {
             continue;
         }
         let Meta::List(list) = &attr.meta else {
@@ -204,46 +203,47 @@ pub(crate) fn parse_field_attr(target: &mut Option<FieldAttrs>, attr: &Attribute
 }
 
 fn parse_container_meta(target: &mut ContainerAttrs, meta: ParseNestedMeta<'_>) -> Result<()> {
-    if meta.path.is_ident("rename") {
+    let key = meta_key(&meta.path);
+    if key.as_deref() == Some("rename") {
         parse_rename(
             &meta,
             &mut target.rename_serialize,
             &mut target.rename_deserialize,
         )?;
-    } else if meta.path.is_ident("rename_all") {
+    } else if key.as_deref() == Some("rename_all") {
         parse_rename_all(
             &meta,
             &mut target.rename_all_serialize,
             &mut target.rename_all_deserialize,
         )?;
-    } else if meta.path.is_ident("rename_all_fields") {
+    } else if key.as_deref() == Some("rename_all_fields") {
         parse_rename_all(
             &meta,
             &mut target.rename_all_fields_serialize,
             &mut target.rename_all_fields_deserialize,
         )?;
-    } else if meta.path.is_ident("tag") {
+    } else if key.as_deref() == Some("tag") {
         target.tag = Some(parse_string_assignment(&meta)?);
-    } else if meta.path.is_ident("content") {
+    } else if key.as_deref() == Some("content") {
         target.content = Some(parse_string_assignment(&meta)?);
-    } else if meta.path.is_ident("untagged") {
+    } else if key.as_deref() == Some("untagged") {
         target.untagged = true;
-    } else if meta.path.is_ident("default") {
+    } else if key.as_deref() == Some("default") {
         parse_default_assignment(&meta)?;
         target.default = true;
-    } else if meta.path.is_ident("transparent") {
+    } else if key.as_deref() == Some("transparent") {
         target.transparent = true;
-    } else if meta.path.is_ident("deny_unknown_fields") {
+    } else if key.as_deref() == Some("deny_unknown_fields") {
         target.deny_unknown_fields = true;
-    } else if meta.path.is_ident("from") {
+    } else if key.as_deref() == Some("from") {
         target.from = Some(parse_conversion_assignment(&meta)?);
-    } else if meta.path.is_ident("try_from") {
+    } else if key.as_deref() == Some("try_from") {
         target.try_from = Some(parse_conversion_assignment(&meta)?);
-    } else if meta.path.is_ident("into") {
+    } else if key.as_deref() == Some("into") {
         target.into = Some(parse_conversion_assignment(&meta)?);
-    } else if meta.path.is_ident("variant_identifier") {
+    } else if key.as_deref() == Some("variant_identifier") {
         target.variant_identifier = true;
-    } else if meta.path.is_ident("field_identifier") {
+    } else if key.as_deref() == Some("field_identifier") {
         target.field_identifier = true;
     } else {
         skip_unknown_meta(&meta)?;
@@ -253,40 +253,41 @@ fn parse_container_meta(target: &mut ContainerAttrs, meta: ParseNestedMeta<'_>) 
 }
 
 fn parse_variant_meta(target: &mut VariantAttrs, meta: ParseNestedMeta<'_>) -> Result<()> {
-    if meta.path.is_ident("rename") {
+    let key = meta_key(&meta.path);
+    if key.as_deref() == Some("rename") {
         parse_rename(
             &meta,
             &mut target.rename_serialize,
             &mut target.rename_deserialize,
         )?;
-    } else if meta.path.is_ident("alias") {
+    } else if key.as_deref() == Some("alias") {
         target.aliases.push(parse_string_assignment(&meta)?);
-    } else if meta.path.is_ident("rename_all") {
+    } else if key.as_deref() == Some("rename_all") {
         parse_rename_all(
             &meta,
             &mut target.rename_all_serialize,
             &mut target.rename_all_deserialize,
         )?;
-    } else if meta.path.is_ident("skip") {
+    } else if key.as_deref() == Some("skip") {
         target.skip = true;
         target.skip_serializing = true;
         target.skip_deserializing = true;
-    } else if meta.path.is_ident("skip_serializing") {
+    } else if key.as_deref() == Some("skip_serializing") {
         target.skip_serializing = true;
-    } else if meta.path.is_ident("skip_deserializing") {
+    } else if key.as_deref() == Some("skip_deserializing") {
         target.skip_deserializing = true;
-    } else if meta.path.is_ident("serialize_with") {
+    } else if key.as_deref() == Some("serialize_with") {
         target.has_serialize_with = true;
         parse_string_assignment(&meta)?;
-    } else if meta.path.is_ident("deserialize_with") {
+    } else if key.as_deref() == Some("deserialize_with") {
         target.has_deserialize_with = true;
         parse_string_assignment(&meta)?;
-    } else if meta.path.is_ident("with") {
+    } else if key.as_deref() == Some("with") {
         target.has_with = true;
         parse_string_assignment(&meta)?;
-    } else if meta.path.is_ident("other") {
+    } else if key.as_deref() == Some("other") {
         target.other = true;
-    } else if meta.path.is_ident("untagged") {
+    } else if key.as_deref() == Some("untagged") {
         target.untagged = true;
     } else {
         skip_unknown_meta(&meta)?;
@@ -296,36 +297,37 @@ fn parse_variant_meta(target: &mut VariantAttrs, meta: ParseNestedMeta<'_>) -> R
 }
 
 fn parse_field_meta(target: &mut FieldAttrs, meta: ParseNestedMeta<'_>) -> Result<()> {
-    if meta.path.is_ident("rename") {
+    let key = meta_key(&meta.path);
+    if key.as_deref() == Some("rename") {
         parse_rename(
             &meta,
             &mut target.rename_serialize,
             &mut target.rename_deserialize,
         )?;
-    } else if meta.path.is_ident("alias") {
+    } else if key.as_deref() == Some("alias") {
         target.aliases.push(parse_string_assignment(&meta)?);
-    } else if meta.path.is_ident("default") {
+    } else if key.as_deref() == Some("default") {
         parse_default_assignment(&meta)?;
         target.default = true;
-    } else if meta.path.is_ident("flatten") {
+    } else if key.as_deref() == Some("flatten") {
         target.flatten = true;
-    } else if meta.path.is_ident("skip") {
+    } else if key.as_deref() == Some("skip") {
         target.skip = true;
         target.skip_serializing = true;
         target.skip_deserializing = true;
-    } else if meta.path.is_ident("skip_serializing") {
+    } else if key.as_deref() == Some("skip_serializing") {
         target.skip_serializing = true;
-    } else if meta.path.is_ident("skip_deserializing") {
+    } else if key.as_deref() == Some("skip_deserializing") {
         target.skip_deserializing = true;
-    } else if meta.path.is_ident("skip_serializing_if") {
+    } else if key.as_deref() == Some("skip_serializing_if") {
         target.skip_serializing_if = Some(parse_string_assignment(&meta)?);
-    } else if meta.path.is_ident("serialize_with") {
+    } else if key.as_deref() == Some("serialize_with") {
         target.has_serialize_with = true;
         parse_string_assignment(&meta)?;
-    } else if meta.path.is_ident("deserialize_with") {
+    } else if key.as_deref() == Some("deserialize_with") {
         target.has_deserialize_with = true;
         parse_string_assignment(&meta)?;
-    } else if meta.path.is_ident("with") {
+    } else if key.as_deref() == Some("with") {
         target.has_with = true;
         parse_string_assignment(&meta)?;
     } else {
@@ -333,6 +335,19 @@ fn parse_field_meta(target: &mut FieldAttrs, meta: ParseNestedMeta<'_>) -> Resul
     }
 
     Ok(())
+}
+
+/// A nested meta item's name, formatted once.
+///
+/// Inside a proc macro, comparing a `proc_macro2::Ident` with a string formats
+/// the ident into a new `String` every time, so matching a chain of names one
+/// `is_ident` at a time allocated once per candidate.
+fn meta_key(path: &syn::Path) -> Option<String> {
+    path.get_ident().map(ToString::to_string)
+}
+
+fn is_serde_attr(attr: &Attribute) -> bool {
+    meta_key(attr.path()).as_deref() == Some("serde")
 }
 
 /// Consume the value attached to an unrecognized serde attribute so parsing of the surrounding
@@ -365,9 +380,10 @@ fn parse_rename(
     }
 
     meta.parse_nested_meta(|meta| {
-        if meta.path.is_ident("serialize") {
+        let key = meta_key(&meta.path);
+        if key.as_deref() == Some("serialize") {
             *rename_serialize = Some(parse_string_assignment(&meta)?);
-        } else if meta.path.is_ident("deserialize") {
+        } else if key.as_deref() == Some("deserialize") {
             *rename_deserialize = Some(parse_string_assignment(&meta)?);
         }
 
@@ -389,9 +405,10 @@ fn parse_rename_all(
     }
 
     meta.parse_nested_meta(|meta| {
-        if meta.path.is_ident("serialize") {
+        let key = meta_key(&meta.path);
+        if key.as_deref() == Some("serialize") {
             *rename_serialize = Some(RenameRule::parse(&parse_lit_str(&meta)?)?);
-        } else if meta.path.is_ident("deserialize") {
+        } else if key.as_deref() == Some("deserialize") {
             *rename_deserialize = Some(RenameRule::parse(&parse_lit_str(&meta)?)?);
         }
 
@@ -427,28 +444,20 @@ fn parse_lit_str(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
 /// after the body header) and type-resolving conversion ops (emitted after fields/variants).
 #[derive(Default)]
 pub(crate) struct ContainerRuntimeAttrs {
-    pub(crate) static_ops: Vec<TokenStream>,
-    pub(crate) resolved_ops: Vec<TokenStream>,
+    pub(crate) static_ops: Vec<Op>,
+    pub(crate) resolved_ops: Vec<Op>,
 }
 
-impl ContainerRuntimeAttrs {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.static_ops.is_empty() && self.resolved_ops.is_empty()
-    }
-}
-
-/// Lowers already-parsed container serde attributes into `#o::A*` bytecode ops.
+/// Lowers already-parsed container serde attributes into attribute ops.
 pub(crate) fn container_attr_entries(
     names: &Names,
     attrs: &ContainerAttrs,
     conversions: Conversions<'_>,
 ) -> ContainerRuntimeAttrs {
-    let o = &names.op;
     let mut static_ops = Vec::new();
     let mut resolved_ops = Vec::new();
     push_str_pair(
         &mut static_ops,
-        o,
         "serde:container:rename_serialize",
         "serde:container:rename_deserialize",
         attrs.rename_serialize.as_deref(),
@@ -456,7 +465,6 @@ pub(crate) fn container_attr_entries(
     );
     push_rule_pair(
         &mut static_ops,
-        o,
         "serde:container:rename_all_serialize",
         "serde:container:rename_all_deserialize",
         attrs.rename_all_serialize,
@@ -464,40 +472,26 @@ pub(crate) fn container_attr_entries(
     );
     push_rule_pair(
         &mut static_ops,
-        o,
         "serde:container:rename_all_fields_serialize",
         "serde:container:rename_all_fields_deserialize",
         attrs.rename_all_fields_serialize,
         attrs.rename_all_fields_deserialize,
     );
+    push_opt_str(&mut static_ops, "serde:container:tag", attrs.tag.as_deref());
     push_opt_str(
         &mut static_ops,
-        o,
-        "serde:container:tag",
-        attrs.tag.as_deref(),
-    );
-    push_opt_str(
-        &mut static_ops,
-        o,
         "serde:container:content",
         attrs.content.as_deref(),
     );
+    push_bool(&mut static_ops, "serde:container:untagged", attrs.untagged);
+    push_bool(&mut static_ops, "serde:container:default", attrs.default);
     push_bool(
         &mut static_ops,
-        o,
-        "serde:container:untagged",
-        attrs.untagged,
-    );
-    push_bool(&mut static_ops, o, "serde:container:default", attrs.default);
-    push_bool(
-        &mut static_ops,
-        o,
         "serde:container:transparent",
         attrs.transparent,
     );
     push_bool(
         &mut static_ops,
-        o,
         "serde:container:deny_unknown_fields",
         attrs.deny_unknown_fields,
     );
@@ -530,13 +524,11 @@ pub(crate) fn container_attr_entries(
     );
     push_bool(
         &mut static_ops,
-        o,
         "serde:container:variant_identifier",
         attrs.variant_identifier,
     );
     push_bool(
         &mut static_ops,
-        o,
         "serde:container:field_identifier",
         attrs.field_identifier,
     );
@@ -547,22 +539,19 @@ pub(crate) fn container_attr_entries(
     }
 }
 
-/// Lowers already-parsed variant serde attributes into `#o::A*` bytecode ops.
-pub(crate) fn variant_attr_entries(names: &Names, attrs: &VariantAttrs) -> Vec<TokenStream> {
-    let o = &names.op;
+/// Lowers already-parsed variant serde attributes into attribute ops.
+pub(crate) fn variant_attr_entries(attrs: &VariantAttrs) -> Vec<Op> {
     let mut entries = Vec::new();
     push_str_pair(
         &mut entries,
-        o,
         "serde:variant:rename_serialize",
         "serde:variant:rename_deserialize",
         attrs.rename_serialize.as_deref(),
         attrs.rename_deserialize.as_deref(),
     );
-    push_vec_str(&mut entries, o, "serde:variant:aliases", &attrs.aliases);
+    push_vec_str(&mut entries, "serde:variant:aliases", &attrs.aliases);
     push_rule_pair(
         &mut entries,
-        o,
         "serde:variant:rename_all_serialize",
         "serde:variant:rename_all_deserialize",
         attrs.rename_all_serialize,
@@ -570,105 +559,92 @@ pub(crate) fn variant_attr_entries(names: &Names, attrs: &VariantAttrs) -> Vec<T
     );
     push_bool(
         &mut entries,
-        o,
         "serde:variant:skip_serializing",
         attrs.skip_serializing,
     );
     push_bool(
         &mut entries,
-        o,
         "serde:variant:skip_deserializing",
         attrs.skip_deserializing,
     );
     push_bool(
         &mut entries,
-        o,
         "serde:variant:has_serialize_with",
         attrs.has_serialize_with,
     );
     push_bool(
         &mut entries,
-        o,
         "serde:variant:has_deserialize_with",
         attrs.has_deserialize_with,
     );
-    push_bool(&mut entries, o, "serde:variant:has_with", attrs.has_with);
-    push_bool(&mut entries, o, "serde:variant:other", attrs.other);
-    push_bool(&mut entries, o, "serde:variant:untagged", attrs.untagged);
+    push_bool(&mut entries, "serde:variant:has_with", attrs.has_with);
+    push_bool(&mut entries, "serde:variant:other", attrs.other);
+    push_bool(&mut entries, "serde:variant:untagged", attrs.untagged);
 
     entries
 }
 
-/// Lowers already-parsed field serde attributes into `#o::A*` bytecode ops.
-pub(crate) fn field_attr_entries(names: &Names, attrs: &FieldAttrs) -> Vec<TokenStream> {
-    let o = &names.op;
+/// Lowers already-parsed field serde attributes into attribute ops.
+pub(crate) fn field_attr_entries(attrs: &FieldAttrs) -> Vec<Op> {
     let mut entries = Vec::new();
     push_str_pair(
         &mut entries,
-        o,
         "serde:field:rename_serialize",
         "serde:field:rename_deserialize",
         attrs.rename_serialize.as_deref(),
         attrs.rename_deserialize.as_deref(),
     );
-    push_vec_str(&mut entries, o, "serde:field:aliases", &attrs.aliases);
-    push_bool(&mut entries, o, "serde:field:default", attrs.default);
-    push_bool(&mut entries, o, "serde:field:flatten", attrs.flatten);
+    push_vec_str(&mut entries, "serde:field:aliases", &attrs.aliases);
+    push_bool(&mut entries, "serde:field:default", attrs.default);
+    push_bool(&mut entries, "serde:field:flatten", attrs.flatten);
     push_bool(
         &mut entries,
-        o,
         "serde:field:skip_serializing",
         attrs.skip_serializing,
     );
     push_bool(
         &mut entries,
-        o,
         "serde:field:skip_deserializing",
         attrs.skip_deserializing,
     );
     push_opt_str(
         &mut entries,
-        o,
         "serde:field:skip_serializing_if",
         attrs.skip_serializing_if.as_deref(),
     );
     push_bool(
         &mut entries,
-        o,
         "serde:field:has_serialize_with",
         attrs.has_serialize_with,
     );
     push_bool(
         &mut entries,
-        o,
         "serde:field:has_deserialize_with",
         attrs.has_deserialize_with,
     );
-    push_bool(&mut entries, o, "serde:field:has_with", attrs.has_with);
+    push_bool(&mut entries, "serde:field:has_with", attrs.has_with);
 
     entries
 }
 
 fn push_str_pair(
-    entries: &mut Vec<TokenStream>,
-    o: &syn::Ident,
+    entries: &mut Vec<Op>,
     ser_key: &'static str,
     de_key: &'static str,
     ser: Option<&str>,
     de: Option<&str>,
 ) {
     match (ser, de) {
-        (Some(a), Some(b)) if a == b => entries.push(quote!(#o::AS2(#ser_key, #de_key, #a))),
+        (Some(a), Some(b)) if a == b => entries.push(Op::AS2(ser_key, de_key, a.to_owned())),
         (ser, de) => {
-            push_opt_str(entries, o, ser_key, ser);
-            push_opt_str(entries, o, de_key, de);
+            push_opt_str(entries, ser_key, ser);
+            push_opt_str(entries, de_key, de);
         }
     }
 }
 
 fn push_rule_pair(
-    entries: &mut Vec<TokenStream>,
-    o: &syn::Ident,
+    entries: &mut Vec<Op>,
     ser_key: &'static str,
     de_key: &'static str,
     ser: Option<RenameRule>,
@@ -676,7 +652,6 @@ fn push_rule_pair(
 ) {
     push_str_pair(
         entries,
-        o,
         ser_key,
         de_key,
         ser.map(RenameRule::as_str),
@@ -684,37 +659,27 @@ fn push_rule_pair(
     );
 }
 
-fn push_opt_str(
-    entries: &mut Vec<TokenStream>,
-    o: &syn::Ident,
-    key: &'static str,
-    value: Option<&str>,
-) {
+fn push_opt_str(entries: &mut Vec<Op>, key: &'static str, value: Option<&str>) {
     if let Some(value) = value {
-        entries.push(quote!(#o::AS(#key, #value)));
+        entries.push(Op::AS(key, value.to_owned()));
     }
 }
 
-fn push_vec_str(
-    entries: &mut Vec<TokenStream>,
-    o: &syn::Ident,
-    key: &'static str,
-    values: &[String],
-) {
+fn push_vec_str(entries: &mut Vec<Op>, key: &'static str, values: &[String]) {
     if !values.is_empty() {
-        entries.push(quote!(#o::AL(#key, &[#(#values),*])));
+        entries.push(Op::AL(key, values.to_vec()));
     }
 }
 
-fn push_bool(entries: &mut Vec<TokenStream>, o: &syn::Ident, key: &'static str, value: bool) {
+fn push_bool(entries: &mut Vec<Op>, key: &'static str, value: bool) {
     if value {
-        entries.push(quote!(#o::AB(#key)));
+        entries.push(Op::AB(key));
     }
 }
 
 fn push_opt_conversion(
-    static_ops: &mut Vec<TokenStream>,
-    resolved_ops: &mut Vec<TokenStream>,
+    static_ops: &mut Vec<Op>,
+    resolved_ops: &mut Vec<Op>,
     names: &Names,
     src_key: &'static str,
     resolved_key: &'static str,
@@ -725,10 +690,7 @@ fn push_opt_conversion(
         return;
     };
 
-    let o = &names.op;
-    let ty_trait = &names.ty;
-    let type_src = &value.type_src;
-    static_ops.push(quote!(#o::AS(#src_key, #type_src)));
+    static_ops.push(Op::AS(src_key, value.type_src.clone()));
 
     let Conversions::Resolve(generics) = conversions else {
         return;
@@ -744,33 +706,21 @@ fn push_opt_conversion(
             match resolve_ty_spec(names, &value.ty, used_generic_types, bounded_params, build) {
                 ResolvedTy::Plain { ty, isolate } => {
                     if isolate {
-                        quote!(#o::ATI(#resolved_key, <#ty as #ty_trait>::definition))
+                        Op::ATI(resolved_key, ty)
                     } else {
-                        quote!(#o::AT(#resolved_key, <#ty as #ty_trait>::definition))
+                        Op::AT(resolved_key, ty)
                     }
                 }
                 ResolvedTy::DeclRoot { decl_ty, slots } => {
                     if slots.is_empty() {
-                        quote!(#o::ATR(
-                            #resolved_key,
-                            ::std::any::type_name::<#decl_ty>,
-                            <#decl_ty as #ty_trait>::definition,
-                        ))
+                        Op::ATR(resolved_key, decl_ty.clone(), decl_ty)
                     } else {
-                        quote!(#o::ATS(
-                            #resolved_key,
-                            ::std::any::type_name::<#decl_ty>,
-                            <#decl_ty as #ty_trait>::definition,
-                            &[#(#slots),*],
-                        ))
+                        Op::ATS(resolved_key, decl_ty.clone(), decl_ty, slots)
                     }
                 }
             }
         }
-        None => {
-            let ty = &value.ty;
-            quote!(#o::AT(#resolved_key, <#ty as #ty_trait>::definition))
-        }
+        None => Op::AT(resolved_key, value.ty.clone()),
     };
 
     resolved_ops.push(entry);

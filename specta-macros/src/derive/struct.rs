@@ -1,11 +1,10 @@
-use crate::derive::field::{encode_field_plain, field_is_plain, push_field_ops};
-use proc_macro2::TokenStream;
-use quote::quote;
+use crate::derive::field::push_field_ops;
 use syn::{DataStruct, Fields, spanned::Spanned};
 
 use super::{
     Names,
     attr::*,
+    bytecode::Op,
     generics::{BuildKind, type_has_reference},
     serde::{self, ContainerRuntimeAttrs},
 };
@@ -22,7 +21,7 @@ use super::{
 /// affected by placeholder rewriting, so both builds emit the identical ops.
 pub(crate) struct FieldInfo {
     pub attrs: FieldAttr,
-    pub runtime_attrs: Vec<TokenStream>,
+    pub runtime_attrs: Vec<Op>,
     /// The exported name; `None` for a tuple field.
     pub name: Option<String>,
 }
@@ -30,7 +29,7 @@ pub(crate) struct FieldInfo {
 /// One variant's metadata, decoded once for the whole derive. See [`FieldInfo`].
 pub(crate) struct VariantInfo {
     pub attrs: VariantAttr,
-    pub runtime_attrs: Vec<TokenStream>,
+    pub runtime_attrs: Vec<Op>,
     pub name: String,
     pub fields: Vec<FieldInfo>,
 }
@@ -44,13 +43,12 @@ pub(crate) enum ContainerItems {
 
 /// Decodes the attributes of every field and variant of `data` exactly once.
 pub(crate) fn decode_items(
-    names: &Names,
     container_attrs: &ContainerAttr,
     data: &syn::Data,
 ) -> syn::Result<ContainerItems> {
     match data {
         syn::Data::Struct(data) => {
-            let mut fields = decode_fields(names, &container_attrs.skip_attrs, &data.fields)?;
+            let mut fields = decode_fields(&container_attrs.skip_attrs, &data.fields)?;
 
             // Serde ignores `#[serde(skip)]` on the sole field of a newtype
             // struct and serializes the bare inner value.
@@ -72,11 +70,10 @@ pub(crate) fn decode_items(
                     VariantAttr::from_syn_attrs(&variant.attrs, &container_attrs.skip_attrs)?;
                 let runtime_attrs = serde_attrs
                     .as_ref()
-                    .map(|s| serde::variant_attr_entries(names, s))
+                    .map(serde::variant_attr_entries)
                     .unwrap_or_default();
 
-                let mut fields =
-                    decode_fields(names, &container_attrs.skip_attrs, &variant.fields)?;
+                let mut fields = decode_fields(&container_attrs.skip_attrs, &variant.fields)?;
                 // `#[specta(inline)]` on a variant inlines its first field.
                 if variant_attrs.inline
                     && let Some(field) = fields.first_mut()
@@ -98,18 +95,14 @@ pub(crate) fn decode_items(
     }
 }
 
-fn decode_fields(
-    names: &Names,
-    skip_attrs: &[String],
-    fields: &Fields,
-) -> syn::Result<Vec<FieldInfo>> {
+fn decode_fields(skip_attrs: &[String], fields: &Fields) -> syn::Result<Vec<FieldInfo>> {
     let mut out = Vec::with_capacity(fields.len());
     for field in fields {
         let (attrs, serde_attrs) = FieldAttr::from_syn_attrs(&field.attrs, skip_attrs)?;
         let name = field.ident.as_ref().map(unraw_raw_ident);
         let runtime_attrs = serde_attrs
             .as_ref()
-            .map(|s| serde::field_attr_entries(names, s))
+            .map(serde::field_attr_entries)
             .unwrap_or_default();
 
         out.push(FieldInfo {
@@ -159,38 +152,7 @@ pub(crate) fn container_has_reference(
     }
 }
 
-/// Encoded struct body, distinguishing fast plain slices from flat `__O::*` bytecode ops.
-pub(crate) enum EncodedStruct {
-    /// Unit struct with no container attributes.
-    UnitPlain,
-    /// Plain named struct slice `&[("a", <T as __T>::definition, 0), ...]`.
-    NamedPlain(TokenStream),
-    /// Plain unnamed struct slice `&[(<T as __T>::definition, 0), ...]`.
-    UnnamedPlain(TokenStream),
-    /// Flat bytecode ops starting with `Op::SU` / `Op::SN` / `Op::SG`.
-    Ops(Vec<TokenStream>),
-}
-
-impl EncodedStruct {
-    /// Whether this struct's generic `Body` representation needs the `__O` alias.
-    pub(crate) fn uses_op(&self) -> bool {
-        matches!(self, Self::UnitPlain | Self::Ops(_))
-    }
-
-    /// Converts this struct into a `__S::Body::*` expression for generic/inline builds.
-    pub(crate) fn into_generic_body(self, names: &Names) -> TokenStream {
-        let s = &names.internal;
-        let o = &names.op;
-        match self {
-            Self::UnitPlain => quote!(#s::Body::Ops(&[#o::SU])),
-            Self::NamedPlain(slice) => quote!(#s::Body::NP(#slice)),
-            Self::UnnamedPlain(slice) => quote!(#s::Body::UP(#slice)),
-            Self::Ops(ops) => quote!(#s::Body::Ops(&[#(#ops),*])),
-        }
-    }
-}
-
-/// Encodes a struct into a plain slice when possible, or a flat `Op` bytecode stream.
+/// Encodes a struct into its body ops, starting with `SU` / `SN` / `SG`.
 ///
 /// `fields` are the decoded field metadata, parallel to `data.fields`.
 #[allow(clippy::too_many_arguments)]
@@ -204,11 +166,12 @@ pub(crate) fn encode_struct(
     bounded_params: &[&syn::Ident],
     build: BuildKind,
     has_lifetimes: bool,
-    force_ops: bool,
-) -> syn::Result<EncodedStruct> {
-    let o = &names.op;
-    let has_container_attrs = !container_runtime_attrs.is_empty();
-    let allow_plain = !force_ops && !has_container_attrs;
+) -> syn::Result<Vec<Op>> {
+    let mut ops = Vec::with_capacity(
+        2 + fields.len()
+            + container_runtime_attrs.static_ops.len()
+            + container_runtime_attrs.resolved_ops.len(),
+    );
 
     if container_attrs.transparent {
         if let Fields::Unit = data.fields {
@@ -238,26 +201,7 @@ pub(crate) fn encode_struct(
             ));
         }
 
-        if allow_plain && field_is_plain(info, &field.ty, used_generic_types, bounded_params, build)
-        {
-            let plain = encode_field_plain(
-                names,
-                info,
-                &field.ty,
-                None,
-                used_generic_types,
-                bounded_params,
-                build,
-                has_lifetimes,
-            );
-            return Ok(EncodedStruct::UnnamedPlain(quote!(&[#plain])));
-        }
-
-        let mut ops = Vec::with_capacity(
-            2 + container_runtime_attrs.static_ops.len()
-                + container_runtime_attrs.resolved_ops.len(),
-        );
-        ops.push(quote!(#o::SG));
+        ops.push(Op::SG);
         ops.extend(container_runtime_attrs.static_ops.iter().cloned());
         push_field_ops(
             &mut ops,
@@ -270,131 +214,52 @@ pub(crate) fn encode_struct(
             build,
             has_lifetimes,
         );
-        push_resolved_container_ops(&mut ops, o, container_runtime_attrs);
-        return Ok(EncodedStruct::Ops(ops));
+        push_resolved_container_ops(&mut ops, container_runtime_attrs);
+        return Ok(ops);
     }
 
     match &data.fields {
         Fields::Unit => {
-            if allow_plain {
-                Ok(EncodedStruct::UnitPlain)
-            } else {
-                let mut ops = Vec::with_capacity(
-                    1 + container_runtime_attrs.static_ops.len()
-                        + container_runtime_attrs.resolved_ops.len(),
-                );
-                ops.push(quote!(#o::SU));
-                ops.extend(container_runtime_attrs.static_ops.iter().cloned());
-                ops.extend(container_runtime_attrs.resolved_ops.iter().cloned());
-                Ok(EncodedStruct::Ops(ops))
-            }
+            ops.push(Op::SU);
+            ops.extend(container_runtime_attrs.static_ops.iter().cloned());
+            ops.extend(container_runtime_attrs.resolved_ops.iter().cloned());
         }
-        Fields::Named(_) => {
-            let all_plain = allow_plain
-                && data.fields.iter().zip(fields).all(|(f, info)| {
-                    field_is_plain(info, &f.ty, used_generic_types, bounded_params, build)
-                });
-            if all_plain {
-                let mut items = Vec::with_capacity(fields.len());
-                for (field, info) in data.fields.iter().zip(fields) {
-                    let field_name = info.name.as_deref().ok_or_else(|| {
+        Fields::Named(_) | Fields::Unnamed(_) => {
+            let named = matches!(data.fields, Fields::Named(_));
+            ops.push(if named { Op::SN } else { Op::SG });
+            ops.extend(container_runtime_attrs.static_ops.iter().cloned());
+            for (field, info) in data.fields.iter().zip(fields) {
+                let field_name = if named {
+                    Some(info.name.as_deref().ok_or_else(|| {
                         syn::Error::new(field.span(), "specta: named field must have an identifier")
-                    })?;
-                    items.push(encode_field_plain(
-                        names,
-                        info,
-                        &field.ty,
-                        Some(field_name),
-                        used_generic_types,
-                        bounded_params,
-                        build,
-                        has_lifetimes,
-                    ));
-                }
-                Ok(EncodedStruct::NamedPlain(quote!(&[#(#items),*])))
-            } else {
-                let mut ops = Vec::with_capacity(
-                    1 + fields.len()
-                        + container_runtime_attrs.static_ops.len()
-                        + container_runtime_attrs.resolved_ops.len(),
+                    })?)
+                } else {
+                    None
+                };
+                push_field_ops(
+                    &mut ops,
+                    names,
+                    info,
+                    &field.ty,
+                    field_name,
+                    used_generic_types,
+                    bounded_params,
+                    build,
+                    has_lifetimes,
                 );
-                ops.push(quote!(#o::SN));
-                ops.extend(container_runtime_attrs.static_ops.iter().cloned());
-                for (field, info) in data.fields.iter().zip(fields) {
-                    let field_name = info.name.as_deref().ok_or_else(|| {
-                        syn::Error::new(field.span(), "specta: named field must have an identifier")
-                    })?;
-                    push_field_ops(
-                        &mut ops,
-                        names,
-                        info,
-                        &field.ty,
-                        Some(field_name),
-                        used_generic_types,
-                        bounded_params,
-                        build,
-                        has_lifetimes,
-                    );
-                }
-                push_resolved_container_ops(&mut ops, o, container_runtime_attrs);
-                Ok(EncodedStruct::Ops(ops))
             }
-        }
-        Fields::Unnamed(_) => {
-            let all_plain = allow_plain
-                && data.fields.iter().zip(fields).all(|(f, info)| {
-                    field_is_plain(info, &f.ty, used_generic_types, bounded_params, build)
-                });
-            if all_plain {
-                let mut items = Vec::with_capacity(fields.len());
-                for (field, info) in data.fields.iter().zip(fields) {
-                    items.push(encode_field_plain(
-                        names,
-                        info,
-                        &field.ty,
-                        None,
-                        used_generic_types,
-                        bounded_params,
-                        build,
-                        has_lifetimes,
-                    ));
-                }
-                Ok(EncodedStruct::UnnamedPlain(quote!(&[#(#items),*])))
-            } else {
-                let mut ops = Vec::with_capacity(
-                    1 + fields.len()
-                        + container_runtime_attrs.static_ops.len()
-                        + container_runtime_attrs.resolved_ops.len(),
-                );
-                ops.push(quote!(#o::SG));
-                ops.extend(container_runtime_attrs.static_ops.iter().cloned());
-                for (field, info) in data.fields.iter().zip(fields) {
-                    push_field_ops(
-                        &mut ops,
-                        names,
-                        info,
-                        &field.ty,
-                        None,
-                        used_generic_types,
-                        bounded_params,
-                        build,
-                        has_lifetimes,
-                    );
-                }
-                push_resolved_container_ops(&mut ops, o, container_runtime_attrs);
-                Ok(EncodedStruct::Ops(ops))
-            }
+            push_resolved_container_ops(&mut ops, container_runtime_attrs);
         }
     }
+    Ok(ops)
 }
 
 pub(crate) fn push_resolved_container_ops(
-    ops: &mut Vec<TokenStream>,
-    o: &syn::Ident,
+    ops: &mut Vec<Op>,
     container_runtime_attrs: &ContainerRuntimeAttrs,
 ) {
     if !container_runtime_attrs.resolved_ops.is_empty() {
-        ops.push(quote!(#o::C));
+        ops.push(Op::C);
         ops.extend(container_runtime_attrs.resolved_ops.iter().cloned());
     }
 }

@@ -386,10 +386,11 @@ impl From<Reference> for DataType {
 
 /// Unique identifier for a [NamedDataType].
 ///
-/// An implementation's identity is the [`TypeId`] of a marker type declared in
-/// its `definition` body, so every `impl Type` is distinct by default. Items
-/// in a function body cannot use the enclosing generics, so every
-/// instantiation of a generic type shares one marker, and therefore one
+/// An implementation's identity is the address of a writable `static` marker
+/// declared in its `definition` body (or, for the legacy hidden entry points,
+/// the [`TypeId`] of a marker type), so every `impl Type` is distinct by
+/// default. Items in a function body cannot use the enclosing generics, so
+/// every instantiation of a generic type shares one marker, and therefore one
 /// declaration.
 ///
 /// A keyed declaration opts into a shared identity: every implementation with
@@ -401,12 +402,12 @@ pub(crate) enum NamedId {
     ///
     /// Equality and hashing only consider `marker`; `label` is for diagnostics.
     Impl { marker: TypeId, label: &'static str },
-    /// One id per `impl Type` block, keyed by the address of a static
-    /// interior-mutable marker (`__internal::Id`) inside `definition`.
+    /// One id per `impl Type` block, keyed by the address of a writable
+    /// `static` marker declared inside `definition`.
     ///
-    /// Equality and hashing only consider the pointer address; the marker's
-    /// `module_path` and `name` are used only for diagnostics.
-    Static(&'static crate::__internal::Id),
+    /// Equality and hashing only consider the address; `path`
+    /// (`module_path::Name`) is used only for diagnostics.
+    Static { marker: usize, path: &'static str },
     /// Opt-in shared identity. Every impl with this key is one declaration.
     Key(&'static str),
     /// [`Types::declare`](crate::Types::declare).
@@ -417,7 +418,7 @@ impl PartialEq for NamedId {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (NamedId::Impl { marker: a, .. }, NamedId::Impl { marker: b, .. }) => a == b,
-            (NamedId::Static(a), NamedId::Static(b)) => std::ptr::eq(*a, *b),
+            (NamedId::Static { marker: a, .. }, NamedId::Static { marker: b, .. }) => a == b,
             (NamedId::Key(a), NamedId::Key(b)) => a == b,
             (NamedId::Dynamic(a), NamedId::Dynamic(b)) => a == b,
             _ => false,
@@ -457,14 +458,16 @@ impl NamedId {
         }
     }
 
-    /// The id and version of a declaration keyed by a static marker.
+    /// The id and version of a declaration keyed by the address of a static
+    /// marker.
     pub(crate) fn static_declaration(
-        marker: &'static crate::__internal::Id,
+        marker: usize,
+        path: &'static str,
         key: Option<(&'static str, u32)>,
     ) -> (Self, u32) {
         match key {
             Some((key, version)) => (Self::Key(key), version),
-            None => (Self::Static(marker), 0),
+            None => (Self::Static { marker, path }, 0),
         }
     }
 
@@ -472,7 +475,7 @@ impl NamedId {
     pub(crate) fn display(&self) -> Cow<'static, str> {
         match self {
             NamedId::Impl { label, .. } => Cow::Borrowed(label),
-            NamedId::Static(id) => id.display(),
+            NamedId::Static { path, .. } => Cow::Borrowed(path),
             NamedId::Key(key) => Cow::Borrowed(key),
             NamedId::Dynamic(id) => Cow::Owned(format!("d{id}")),
         }
@@ -483,9 +486,10 @@ impl hash::Hash for NamedId {
     fn hash<H: hash::Hasher>(&self, state: &mut H) {
         match self {
             NamedId::Impl { marker, .. } => marker.hash(state),
-            // `Id` is 8-byte aligned and `FastHasher` only multiplies, so drop
-            // the constant low bits just like `Slots::body_key`.
-            NamedId::Static(id) => (id.addr() >> 3).hash(state),
+            // A built-in's marker is 8-byte aligned and `FastHasher` only
+            // multiplies, so fold higher bits into its constant low ones. A
+            // derive's `u8` marker has no alignment, so it keeps its own.
+            NamedId::Static { marker, .. } => (marker ^ (marker >> 3)).hash(state),
             NamedId::Key(key) => key.hash(state),
             NamedId::Dynamic(id) => id.hash(state),
         }
@@ -496,7 +500,7 @@ impl fmt::Debug for NamedId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             NamedId::Impl { label, .. } => write!(f, "i:{label}"),
-            NamedId::Static(id) => id.fmt_debug(f),
+            NamedId::Static { path, .. } => write!(f, "i:{path}"),
             NamedId::Key(key) => write!(f, "k:{key}"),
             NamedId::Dynamic(id) => write!(f, "d{id}"),
         }

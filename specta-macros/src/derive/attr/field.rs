@@ -44,34 +44,36 @@ impl FieldAttr {
 
         for attr in attrs {
             let ident = attr_ident(attr);
-            if ident == "doc" {
+            let name = ident.to_string();
+            if name == "doc" {
                 if !is_attr_skipped(attr, skip_attrs) {
                     append_doc_attr(&mut result.common.doc, attr);
                 }
-            } else if ident == "specta" {
+            } else if name == "specta" {
                 parse_specta_attr_list(attr, ident, |key, input| {
+                    let key_name = key.to_string();
                     let key_span = key.span();
-                    if key == "type" {
+                    if key_name == "type" {
                         let ty = parse_type(key_span, input)?;
                         if result.r#type.is_none() {
                             result.r#type = Some(ty);
                         }
-                    } else if key == "inline" {
+                    } else if key_name == "inline" {
                         result.inline = parse_bool_or_true_spanned(key_span, input)?;
-                    } else if key == "skip" {
+                    } else if key_name == "skip" {
                         specta_skip = Some(parse_bool_or_true_spanned(key_span, input)?);
-                    } else if key == "optional" || key == "default" {
+                    } else if key_name == "optional" || key_name == "default" {
                         result.optional = parse_bool_or_true_spanned(key_span, input)?;
                     } else {
                         return Err(unsupported_specta_attr(Scope::Field, key));
                     }
                     Ok(())
                 })?;
-            } else if ident == "serde" {
+            } else if name == "serde" {
                 if !is_attr_skipped(attr, skip_attrs) {
                     serde::parse_field_attr(&mut serde_attrs, attr)?;
                 }
-            } else if ident == "deprecated"
+            } else if name == "deprecated"
                 && result.common.deprecated.is_none()
                 && !is_attr_skipped(attr, skip_attrs)
             {
