@@ -9,10 +9,10 @@
 
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::{
-    Attribute, Data, DataEnum, DataStruct, DataUnion, DeriveInput, Expr, Field, FieldMutability,
-    Fields, FieldsNamed, FieldsUnnamed, Generics, Ident, Result, Token, Type, Variant, Visibility,
+    Attribute, Data, DataEnum, DataStruct, DataUnion, DeriveInput, Field, FieldMutability, Fields,
+    FieldsNamed, FieldsUnnamed, Generics, Ident, Result, Token, Type, Variant, Visibility,
     WhereClause, braced, parenthesized,
-    parse::{ParseStream, Parser},
+    parse::{ParseStream, Parser, discouraged::Speculative as _},
     token,
 };
 
@@ -276,7 +276,7 @@ mod fast {
             let discriminant = match rest {
                 [TokenTree::Punct(eq), tail @ ..] if eq.as_char() == '=' => {
                     rest = tail;
-                    let value = super::split_at_comma(&mut rest, super::CommaMode::Expr);
+                    let value = super::split_discriminant(&mut rest)?;
                     if value.is_empty() {
                         return None;
                     }
@@ -301,7 +301,7 @@ mod fast {
     /// A field type, as `verbatim_type` keeps it. A type starting with a group
     /// is parsed in full.
     fn field_type(rest: &mut &[TokenTree]) -> Option<Type> {
-        let tokens = super::split_at_comma(rest, super::CommaMode::Type);
+        let tokens = super::split_at_comma(rest);
         match tokens {
             [] => None,
             [TokenTree::Group(_), ..] => {
@@ -445,34 +445,36 @@ fn data_struct(
     }
 }
 
-/// `syn`'s `Variant` parser.
+/// `syn`'s `Variant` parser, keeping field types verbatim when the
+/// container has no generic parameters.
 fn parse_variant(input: ParseStream<'_>, verbatim: bool) -> Result<Variant> {
+    if !verbatim {
+        return input.parse();
+    }
+
+    let start = input.fork();
     let attrs = input.call(Attribute::parse_outer)?;
     let _visibility: Visibility = input.parse()?;
     let ident: Ident = input.parse()?;
     let fields = if input.peek(token::Brace) {
-        Fields::Named(fields_named(input, verbatim)?)
+        Fields::Named(fields_named(input, true)?)
     } else if input.peek(token::Paren) {
-        Fields::Unnamed(fields_unnamed(input, verbatim)?)
+        Fields::Unnamed(fields_unnamed(input, true)?)
     } else {
         Fields::Unit
     };
-    let discriminant = if input.peek(Token![=]) {
-        let eq_token: Token![=] = input.parse()?;
-        // Only the tokens are needed, and `syn` without its `full` feature
-        // cannot parse every expression anyway.
-        Some((
-            eq_token,
-            Expr::Verbatim(until_comma(input, CommaMode::Expr)?.into_iter().collect()),
-        ))
-    } else {
-        None
-    };
+    if input.peek(Token![=]) {
+        // Re-parse this variant with syn so its expression scanner handles the
+        // discriminant (qualified paths, casts, generic arguments, ...).
+        let variant: Variant = start.parse()?;
+        input.advance_to(&start);
+        return Ok(variant);
+    }
     Ok(Variant {
         attrs,
         ident,
         fields,
-        discriminant,
+        discriminant: None,
     })
 }
 
@@ -537,7 +539,7 @@ fn verbatim_type(input: ParseStream<'_>) -> Result<Type> {
     if let Some((TokenTree::Group(_), _)) = input.cursor().token_tree() {
         return input.parse();
     }
-    let tokens = until_comma(input, CommaMode::Type)?;
+    let tokens = until_comma(input)?;
     if tokens.is_empty() {
         // Let `syn` report the missing type.
         return input.parse();
@@ -647,36 +649,93 @@ fn closes_at_end(args: &[TokenTree]) -> bool {
     depth == 0 && !args.is_empty()
 }
 
-/// Whether a comma scanner is reading a type or an expression.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CommaMode {
-    /// A type: every `<` opens a generic argument list.
-    Type,
-    /// An expression: `<` only opens a generic argument list as part of a
-    /// turbofish (`::<...>`). A bare `<` or `<<` is a comparison or a shift,
-    /// not a delimiter, so an enum discriminant like `1 << 0` keeps its
-    /// following comma at the top level.
-    Expr,
-}
-
-/// Tracks nesting while scanning for the next top-level comma.
+/// Tracks generic-argument nesting while scanning for the next top-level comma.
 struct CommaScanner {
-    mode: CommaMode,
     /// Generic-argument nesting depth (`<...>`).
     depth: usize,
     /// A `>` closes a `<` unless it is the second half of `->`.
     after_joint_minus: bool,
-    /// How many immediately preceding tokens were `:` punctuation (2 means
-    /// this position follows `::`).
-    colons_before: u8,
-    /// The preceding colon was joint, so a second colon forms `::`.
-    last_colon_joint: bool,
 }
 
 impl CommaScanner {
-    fn new(mode: CommaMode) -> Self {
+    fn new() -> Self {
         Self {
-            mode,
+            depth: 0,
+            after_joint_minus: false,
+        }
+    }
+
+    /// Feeds one token to the scanner, returning whether it is the top-level
+    /// comma that ends the type.
+    fn is_end(&mut self, tree: &TokenTree) -> bool {
+        if let TokenTree::Punct(punct) = tree {
+            let mut end = false;
+            match punct.as_char() {
+                ',' if self.depth == 0 => end = true,
+                '<' => self.depth += 1,
+                '>' if self.depth > 0 && !self.after_joint_minus => {
+                    self.depth -= 1;
+                }
+                _ => {}
+            }
+            self.after_joint_minus = punct.as_char() == '-' && punct.spacing() == Spacing::Joint;
+            end
+        } else {
+            self.after_joint_minus = false;
+            false
+        }
+    }
+}
+
+/// Splits off the tokens up to the next comma outside any `<...>`.
+fn split_at_comma<'a>(rest: &mut &'a [TokenTree]) -> &'a [TokenTree] {
+    let mut scanner = CommaScanner::new();
+    let mut end = rest.len();
+    for (index, tree) in rest.iter().enumerate() {
+        if scanner.is_end(tree) {
+            end = index;
+            break;
+        }
+    }
+    let (tokens, tail) = rest.split_at(end);
+    *rest = tail;
+    tokens
+}
+
+/// Splits an enum discriminant's tokens at the next top-level comma.
+///
+/// Returns `None` for an expression containing a `<` that is not a turbofish
+/// generic argument list (comparisons, shifts, qualified paths, cast target
+/// types). The full parser lets syn's expression scanner handle those.
+fn split_discriminant<'a>(rest: &mut &'a [TokenTree]) -> Option<&'a [TokenTree]> {
+    let mut scanner = DiscriminantScanner::new();
+    let mut end = rest.len();
+    for (index, tree) in rest.iter().enumerate() {
+        match scanner.is_end(tree) {
+            Some(true) => {
+                end = index;
+                break;
+            }
+            Some(false) => {}
+            None => return None,
+        }
+    }
+    let (tokens, tail) = rest.split_at(end);
+    *rest = tail;
+    Some(tokens)
+}
+
+/// Tracks nesting while scanning an expression's top-level comma.
+struct DiscriminantScanner {
+    depth: usize,
+    after_joint_minus: bool,
+    colons_before: u8,
+    last_colon_joint: bool,
+}
+
+impl DiscriminantScanner {
+    fn new() -> Self {
+        Self {
             depth: 0,
             after_joint_minus: false,
             colons_before: 0,
@@ -684,24 +743,19 @@ impl CommaScanner {
         }
     }
 
-    /// Feeds one token to the scanner, returning whether it is the top-level
-    /// comma that ends the type or expression.
-    fn is_end(&mut self, tree: &TokenTree) -> bool {
+    /// Feeds one token to the scanner. `Some(true)` means a top-level comma
+    /// ends the discriminant, `Some(false)` continues, and `None` asks for
+    /// the full parser.
+    fn is_end(&mut self, tree: &TokenTree) -> Option<bool> {
         let mut is_colon = false;
         let mut colon_joint = false;
         let mut end = false;
         if let TokenTree::Punct(punct) = tree {
             match punct.as_char() {
                 ',' if self.depth == 0 => end = true,
-                '<' if self.depth > 0
-                    || self.mode == CommaMode::Type
-                    || self.colons_before == 2 =>
-                {
-                    self.depth += 1;
-                }
-                '>' if self.depth > 0 && !self.after_joint_minus => {
-                    self.depth -= 1;
-                }
+                '<' if self.depth > 0 || self.colons_before == 2 => self.depth += 1,
+                '<' => return None,
+                '>' if self.depth > 0 && !self.after_joint_minus => self.depth -= 1,
                 ':' => {
                     is_colon = true;
                     colon_joint = punct.spacing() == Spacing::Joint;
@@ -724,32 +778,14 @@ impl CommaScanner {
             self.colons_before = 0;
             self.last_colon_joint = false;
         }
-        end
+        Some(end)
     }
 }
 
-/// Splits off the tokens up to the next comma outside any `<...>` in the given
-/// context (`<`/`>` are generic delimiters in a type, and only after `::`
-/// inside an expression).
-fn split_at_comma<'a>(rest: &mut &'a [TokenTree], mode: CommaMode) -> &'a [TokenTree] {
-    let mut scanner = CommaScanner::new(mode);
-    let mut end = rest.len();
-    for (index, tree) in rest.iter().enumerate() {
-        if scanner.is_end(tree) {
-            end = index;
-            break;
-        }
-    }
-    let (tokens, tail) = rest.split_at(end);
-    *rest = tail;
-    tokens
-}
-
-/// The tokens up to the next comma outside any `<...>` in the given context
-/// (see [`CommaMode`]).
-fn until_comma(input: ParseStream<'_>, mode: CommaMode) -> Result<Vec<TokenTree>> {
+/// The tokens up to the next comma outside any `<...>`.
+fn until_comma(input: ParseStream<'_>) -> Result<Vec<TokenTree>> {
     input.step(|cursor| {
-        let mut scanner = CommaScanner::new(mode);
+        let mut scanner = CommaScanner::new();
         let mut tokens = Vec::new();
         let mut rest = *cursor;
         while let Some((tree, next)) = rest.token_tree() {
@@ -908,8 +944,8 @@ mod tests {
         }
     }
 
-    /// Shifts and comparisons in a discriminant are not generic delimiters, so
-    /// the comma after them still ends the variant (both fast and full paths).
+    /// Discriminants with shifts, comparisons, qualified paths or casts keep
+    /// their following variants.
     #[test]
     fn enum_discriminants_do_not_swallow_following_variants() {
         assert_eq!(
@@ -941,6 +977,18 @@ mod tests {
                 }
             }),
             ["A", "B"]
+        );
+        // Commas inside a qualified path's generic arguments or a cast target
+        // do not end the discriminant.
+        assert_eq!(
+            variant_names(quote! {
+                enum Complex {
+                    A = <HashMap<u8, u8> as Tr>::X,
+                    B = 0 as Foo<u8, u16>,
+                    C,
+                }
+            }),
+            ["A", "B", "C"]
         );
     }
 
