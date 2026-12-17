@@ -4,7 +4,7 @@ use r#enum::encode_enum_ops;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use r#struct::{ContainerItems, container_has_reference, decode_items, encode_struct};
-use syn::{Data, DeriveInput, GenericParam, Token, parse2, punctuated::Punctuated};
+use syn::{Data, DeriveInput, GenericParam, Token, punctuated::Punctuated};
 
 use crate::derive::attr::parse::{invisible, parse_skip_default_generic, unraw_raw_ident};
 
@@ -21,6 +21,7 @@ mod bytecode;
 mod r#enum;
 mod field;
 mod generics;
+mod input;
 mod serde;
 mod r#struct;
 
@@ -111,7 +112,7 @@ pub(crate) fn expand(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 /// Split from [`expand`] so the expansion works on `proc_macro2` tokens, which
 /// the `proc_macro` entry point only converts at its boundary.
 fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
-    let parsed = parse2::<DeriveInput>(input)?;
+    let parsed = input::parse(input)?;
     let DeriveInput {
         ident: raw_ident,
         generics,
@@ -686,9 +687,11 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
 }
 
 fn attr_allows_deprecated(attr: &syn::Attribute) -> bool {
-    let path = attr.path();
-    path.is_ident("deprecated")
-        || (path.is_ident("allow") || path.is_ident("expect"))
+    let Some(name) = attr.path().get_ident().map(ToString::to_string) else {
+        return false;
+    };
+    name == "deprecated"
+        || (name == "allow" || name == "expect")
             && attr
                 .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
                 .is_ok_and(|lints| lints.iter().any(|lint| lint.path().is_ident("deprecated")))

@@ -328,7 +328,7 @@ pub(crate) fn rewrite_generics_with_placeholders(
 ) -> (Type, bool) {
     struct Rewrite<'a> {
         internal: &'a syn::Ident,
-        params: &'a [&'a syn::Ident],
+        names: Vec<String>,
         rewritten: bool,
     }
 
@@ -339,7 +339,7 @@ pub(crate) fn rewrite_generics_with_placeholders(
                 && node.path.segments.len() == 1
             {
                 let ident = &node.path.segments[0].ident;
-                if let Some(index) = self.params.iter().position(|param| *param == ident) {
+                if let Some(index) = position_of(&self.names, ident) {
                     node.path = placeholder_path(self.internal, ident, index);
                     self.rewritten = true;
                 }
@@ -351,7 +351,7 @@ pub(crate) fn rewrite_generics_with_placeholders(
     let mut ty = ty.clone();
     let mut visitor = Rewrite {
         internal,
-        params,
+        names: params.iter().map(ToString::to_string).collect(),
         rewritten: false,
     };
     visitor.visit_type_mut(&mut ty);
@@ -396,6 +396,8 @@ pub(crate) struct TypeScan<'c, 'i> {
     /// express. Only [`used_type_params`] reports it; the callers that merely
     /// ask which parameters a type mentions ignore it.
     unsupported_associated_item: Option<syn::Error>,
+    /// `candidates` formatted as strings, on first lookup.
+    names: std::cell::OnceCell<Vec<String>>,
 }
 
 /// Which of a scan's candidates a type mentioned.
@@ -449,6 +451,7 @@ impl<'c, 'i> TypeScan<'c, 'i> {
             mentioned: Mentioned::new(candidates.len()),
             opaque: false,
             unsupported_associated_item: None,
+            names: std::cell::OnceCell::new(),
         }
     }
 
@@ -480,9 +483,16 @@ impl<'c, 'i> TypeScan<'c, 'i> {
 
     /// The index of `ident` in [`Self::candidates`], if it names one.
     fn candidate_index(&self, ident: &syn::Ident) -> Option<usize> {
-        self.candidates
-            .iter()
-            .position(|candidate| *candidate == ident)
+        if self.candidates.is_empty() {
+            return None;
+        }
+        position_of(self.names(), ident)
+    }
+
+    /// The candidates' names, formatted once per scan.
+    fn names(&self) -> &[String] {
+        self.names
+            .get_or_init(|| self.candidates.iter().map(ToString::to_string).collect())
     }
 
     fn reject_unsupported_associated_path(
@@ -760,10 +770,20 @@ pub(crate) fn bare_param<'a>(ty: &Type, substituted: &[&'a syn::Ident]) -> Optio
         return None;
     }
 
+    let name = segment.ident.to_string();
     substituted
         .iter()
-        .find(|ident| ***ident == segment.ident)
+        .find(|ident| ident.to_string() == name)
         .copied()
+}
+
+/// The index of `ident` in `names`.
+///
+/// Inside a proc macro, `Ident == Ident` formats both idents into new
+/// `String`s, so the candidates are formatted once and `ident` once per lookup.
+fn position_of(names: &[String], ident: &syn::Ident) -> Option<usize> {
+    let ident = ident.to_string();
+    names.iter().position(|name| *name == ident)
 }
 
 /// The type arguments of a type constructor, in source order.

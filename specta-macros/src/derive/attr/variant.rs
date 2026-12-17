@@ -40,18 +40,20 @@ impl VariantAttr {
 
         for attr in attrs {
             let ident = attr_ident(attr);
-            if ident == "doc" {
+            let name = ident.to_string();
+            if name == "doc" {
                 if !is_attr_skipped(attr, skip_attrs) {
                     append_doc_attr(&mut result.common.doc, attr);
                 }
-            } else if ident == "specta" {
+            } else if name == "specta" {
                 parse_specta_attr_list(attr, ident, |key, input| {
+                    let key_name = key.to_string();
                     let key_span = key.span();
-                    if key == "skip" {
+                    if key_name == "skip" {
                         specta_skip = Some(parse_bool_or_true_spanned(key_span, input)?);
-                    } else if key == "inline" {
+                    } else if key_name == "inline" {
                         result.inline = parse_bool_or_true_spanned(key_span, input)?;
-                    } else if key == "type" || key == "r#type" {
+                    } else if key_name == "type" || key_name == "r#type" {
                         let ty = parse_type(key_span, input)?;
                         if result.r#type.is_none() {
                             result.r#type = Some(ty);
@@ -61,11 +63,11 @@ impl VariantAttr {
                     }
                     Ok(())
                 })?;
-            } else if ident == "serde" {
+            } else if name == "serde" {
                 if !is_attr_skipped(attr, skip_attrs) {
                     serde::parse_variant_attr(&mut serde_attrs, attr)?;
                 }
-            } else if ident == "deprecated"
+            } else if name == "deprecated"
                 && result.common.deprecated.is_none()
                 && !is_attr_skipped(attr, skip_attrs)
             {

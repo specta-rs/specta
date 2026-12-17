@@ -34,15 +34,16 @@ pub(crate) fn attr_ident(attr: &syn::Attribute) -> &Ident {
 ///
 /// This is useful for skipping attributes that accept non-standard shorthand
 /// syntax (such as `#[tracing::instrument(fields(x = %x))]`) which should never
-/// be interpreted as Specta or Serde metadata. The `Ident` is compared directly
-/// against `&str` (which spells raw identifiers the same way `Ident::to_string`
-/// does), so this needs no allocation per attribute.
+/// be interpreted as Specta or Serde metadata. The `Ident` is formatted once and
+/// compared as a string (which spells raw identifiers the same way
+/// `Ident::to_string` does): inside a proc macro every `Ident == str` formats
+/// the ident again.
 pub(crate) fn is_attr_skipped(attr: &syn::Attribute, skip_attrs: &[String]) -> bool {
     if skip_attrs.is_empty() {
         return false;
     }
-    let ident = attr_ident(attr);
-    skip_attrs.iter().any(|skip| ident == skip.as_str())
+    let name = attr_ident(attr).to_string();
+    skip_attrs.contains(&name)
 }
 
 /// Parses one already-identified `#[specta(...)]` attribute, invoking `visit` for each item.

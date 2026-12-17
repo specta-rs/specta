@@ -50,11 +50,12 @@ impl RustCAttr {
 
         for attr in attrs {
             let ident = attr_ident(attr);
-            if ident == "doc" {
+            let name = ident.to_string();
+            if name == "doc" {
                 if !is_attr_skipped(attr, skip_attrs) {
                     append_doc_attr(&mut doc, attr);
                 }
-            } else if ident == "deprecated"
+            } else if name == "deprecated"
                 && deprecated.is_none()
                 && !is_attr_skipped(attr, skip_attrs)
             {

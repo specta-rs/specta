@@ -133,12 +133,14 @@ fn is_option_type(ty: &Type) -> bool {
     match ty {
         Type::Path(path) => {
             let segments = &path.path.segments;
+            // Each comparison formats the ident, so the distinctive last
+            // segment is checked first.
             match segments.len() {
                 1 => segments[0].ident == "Option",
                 3 => {
-                    (segments[0].ident == "std" || segments[0].ident == "core")
+                    segments[2].ident == "Option"
                         && segments[1].ident == "option"
-                        && segments[2].ident == "Option"
+                        && (segments[0].ident == "std" || segments[0].ident == "core")
                 }
                 _ => false,
             }

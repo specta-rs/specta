@@ -169,7 +169,7 @@ pub(crate) fn parse_container_attrs(
     let mut found = false;
 
     for attr in attrs {
-        if !attr.path().is_ident("serde") || is_attr_skipped(attr, skip_attrs) {
+        if !is_serde_attr(attr) || is_attr_skipped(attr, skip_attrs) {
             continue;
         }
         let Meta::List(list) = &attr.meta else {
@@ -203,46 +203,47 @@ pub(crate) fn parse_field_attr(target: &mut Option<FieldAttrs>, attr: &Attribute
 }
 
 fn parse_container_meta(target: &mut ContainerAttrs, meta: ParseNestedMeta<'_>) -> Result<()> {
-    if meta.path.is_ident("rename") {
+    let key = meta_key(&meta.path);
+    if key.as_deref() == Some("rename") {
         parse_rename(
             &meta,
             &mut target.rename_serialize,
             &mut target.rename_deserialize,
         )?;
-    } else if meta.path.is_ident("rename_all") {
+    } else if key.as_deref() == Some("rename_all") {
         parse_rename_all(
             &meta,
             &mut target.rename_all_serialize,
             &mut target.rename_all_deserialize,
         )?;
-    } else if meta.path.is_ident("rename_all_fields") {
+    } else if key.as_deref() == Some("rename_all_fields") {
         parse_rename_all(
             &meta,
             &mut target.rename_all_fields_serialize,
             &mut target.rename_all_fields_deserialize,
         )?;
-    } else if meta.path.is_ident("tag") {
+    } else if key.as_deref() == Some("tag") {
         target.tag = Some(parse_string_assignment(&meta)?);
-    } else if meta.path.is_ident("content") {
+    } else if key.as_deref() == Some("content") {
         target.content = Some(parse_string_assignment(&meta)?);
-    } else if meta.path.is_ident("untagged") {
+    } else if key.as_deref() == Some("untagged") {
         target.untagged = true;
-    } else if meta.path.is_ident("default") {
+    } else if key.as_deref() == Some("default") {
         parse_default_assignment(&meta)?;
         target.default = true;
-    } else if meta.path.is_ident("transparent") {
+    } else if key.as_deref() == Some("transparent") {
         target.transparent = true;
-    } else if meta.path.is_ident("deny_unknown_fields") {
+    } else if key.as_deref() == Some("deny_unknown_fields") {
         target.deny_unknown_fields = true;
-    } else if meta.path.is_ident("from") {
+    } else if key.as_deref() == Some("from") {
         target.from = Some(parse_conversion_assignment(&meta)?);
-    } else if meta.path.is_ident("try_from") {
+    } else if key.as_deref() == Some("try_from") {
         target.try_from = Some(parse_conversion_assignment(&meta)?);
-    } else if meta.path.is_ident("into") {
+    } else if key.as_deref() == Some("into") {
         target.into = Some(parse_conversion_assignment(&meta)?);
-    } else if meta.path.is_ident("variant_identifier") {
+    } else if key.as_deref() == Some("variant_identifier") {
         target.variant_identifier = true;
-    } else if meta.path.is_ident("field_identifier") {
+    } else if key.as_deref() == Some("field_identifier") {
         target.field_identifier = true;
     } else {
         skip_unknown_meta(&meta)?;
@@ -252,40 +253,41 @@ fn parse_container_meta(target: &mut ContainerAttrs, meta: ParseNestedMeta<'_>) 
 }
 
 fn parse_variant_meta(target: &mut VariantAttrs, meta: ParseNestedMeta<'_>) -> Result<()> {
-    if meta.path.is_ident("rename") {
+    let key = meta_key(&meta.path);
+    if key.as_deref() == Some("rename") {
         parse_rename(
             &meta,
             &mut target.rename_serialize,
             &mut target.rename_deserialize,
         )?;
-    } else if meta.path.is_ident("alias") {
+    } else if key.as_deref() == Some("alias") {
         target.aliases.push(parse_string_assignment(&meta)?);
-    } else if meta.path.is_ident("rename_all") {
+    } else if key.as_deref() == Some("rename_all") {
         parse_rename_all(
             &meta,
             &mut target.rename_all_serialize,
             &mut target.rename_all_deserialize,
         )?;
-    } else if meta.path.is_ident("skip") {
+    } else if key.as_deref() == Some("skip") {
         target.skip = true;
         target.skip_serializing = true;
         target.skip_deserializing = true;
-    } else if meta.path.is_ident("skip_serializing") {
+    } else if key.as_deref() == Some("skip_serializing") {
         target.skip_serializing = true;
-    } else if meta.path.is_ident("skip_deserializing") {
+    } else if key.as_deref() == Some("skip_deserializing") {
         target.skip_deserializing = true;
-    } else if meta.path.is_ident("serialize_with") {
+    } else if key.as_deref() == Some("serialize_with") {
         target.has_serialize_with = true;
         parse_string_assignment(&meta)?;
-    } else if meta.path.is_ident("deserialize_with") {
+    } else if key.as_deref() == Some("deserialize_with") {
         target.has_deserialize_with = true;
         parse_string_assignment(&meta)?;
-    } else if meta.path.is_ident("with") {
+    } else if key.as_deref() == Some("with") {
         target.has_with = true;
         parse_string_assignment(&meta)?;
-    } else if meta.path.is_ident("other") {
+    } else if key.as_deref() == Some("other") {
         target.other = true;
-    } else if meta.path.is_ident("untagged") {
+    } else if key.as_deref() == Some("untagged") {
         target.untagged = true;
     } else {
         skip_unknown_meta(&meta)?;
@@ -295,36 +297,37 @@ fn parse_variant_meta(target: &mut VariantAttrs, meta: ParseNestedMeta<'_>) -> R
 }
 
 fn parse_field_meta(target: &mut FieldAttrs, meta: ParseNestedMeta<'_>) -> Result<()> {
-    if meta.path.is_ident("rename") {
+    let key = meta_key(&meta.path);
+    if key.as_deref() == Some("rename") {
         parse_rename(
             &meta,
             &mut target.rename_serialize,
             &mut target.rename_deserialize,
         )?;
-    } else if meta.path.is_ident("alias") {
+    } else if key.as_deref() == Some("alias") {
         target.aliases.push(parse_string_assignment(&meta)?);
-    } else if meta.path.is_ident("default") {
+    } else if key.as_deref() == Some("default") {
         parse_default_assignment(&meta)?;
         target.default = true;
-    } else if meta.path.is_ident("flatten") {
+    } else if key.as_deref() == Some("flatten") {
         target.flatten = true;
-    } else if meta.path.is_ident("skip") {
+    } else if key.as_deref() == Some("skip") {
         target.skip = true;
         target.skip_serializing = true;
         target.skip_deserializing = true;
-    } else if meta.path.is_ident("skip_serializing") {
+    } else if key.as_deref() == Some("skip_serializing") {
         target.skip_serializing = true;
-    } else if meta.path.is_ident("skip_deserializing") {
+    } else if key.as_deref() == Some("skip_deserializing") {
         target.skip_deserializing = true;
-    } else if meta.path.is_ident("skip_serializing_if") {
+    } else if key.as_deref() == Some("skip_serializing_if") {
         target.skip_serializing_if = Some(parse_string_assignment(&meta)?);
-    } else if meta.path.is_ident("serialize_with") {
+    } else if key.as_deref() == Some("serialize_with") {
         target.has_serialize_with = true;
         parse_string_assignment(&meta)?;
-    } else if meta.path.is_ident("deserialize_with") {
+    } else if key.as_deref() == Some("deserialize_with") {
         target.has_deserialize_with = true;
         parse_string_assignment(&meta)?;
-    } else if meta.path.is_ident("with") {
+    } else if key.as_deref() == Some("with") {
         target.has_with = true;
         parse_string_assignment(&meta)?;
     } else {
@@ -332,6 +335,19 @@ fn parse_field_meta(target: &mut FieldAttrs, meta: ParseNestedMeta<'_>) -> Resul
     }
 
     Ok(())
+}
+
+/// A nested meta item's name, formatted once.
+///
+/// Inside a proc macro, comparing a `proc_macro2::Ident` with a string formats
+/// the ident into a new `String` every time, so matching a chain of names one
+/// `is_ident` at a time allocated once per candidate.
+fn meta_key(path: &syn::Path) -> Option<String> {
+    path.get_ident().map(ToString::to_string)
+}
+
+fn is_serde_attr(attr: &Attribute) -> bool {
+    meta_key(attr.path()).as_deref() == Some("serde")
 }
 
 /// Consume the value attached to an unrecognized serde attribute so parsing of the surrounding
@@ -364,9 +380,10 @@ fn parse_rename(
     }
 
     meta.parse_nested_meta(|meta| {
-        if meta.path.is_ident("serialize") {
+        let key = meta_key(&meta.path);
+        if key.as_deref() == Some("serialize") {
             *rename_serialize = Some(parse_string_assignment(&meta)?);
-        } else if meta.path.is_ident("deserialize") {
+        } else if key.as_deref() == Some("deserialize") {
             *rename_deserialize = Some(parse_string_assignment(&meta)?);
         }
 
@@ -388,9 +405,10 @@ fn parse_rename_all(
     }
 
     meta.parse_nested_meta(|meta| {
-        if meta.path.is_ident("serialize") {
+        let key = meta_key(&meta.path);
+        if key.as_deref() == Some("serialize") {
             *rename_serialize = Some(RenameRule::parse(&parse_lit_str(&meta)?)?);
-        } else if meta.path.is_ident("deserialize") {
+        } else if key.as_deref() == Some("deserialize") {
             *rename_deserialize = Some(RenameRule::parse(&parse_lit_str(&meta)?)?);
         }
 
