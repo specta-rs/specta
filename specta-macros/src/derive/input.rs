@@ -9,7 +9,7 @@
 
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::{
-    Attribute, Data, DataEnum, DataStruct, DataUnion, DeriveInput, Field, FieldMutability, Fields,
+    Attribute, Data, DataEnum, DataStruct, DataUnion, DeriveInput, Field, Fields,
     FieldsNamed, FieldsUnnamed, Generics, Ident, Result, Token, Type, Variant, Visibility,
     WhereClause, braced, parenthesized,
     parse::{ParseStream, Parser, discouraged::Speculative as _},
@@ -39,7 +39,7 @@ mod fast {
     use proc_macro2::{Delimiter, Group, Spacing, TokenStream, TokenTree};
     use syn::{
         AttrStyle, Attribute, Data, DataEnum, DataStruct, DeriveInput, Expr, ExprLit, Field,
-        FieldMutability, Fields, FieldsNamed, FieldsUnnamed, Generics, Lit, MacroDelimiter, Meta,
+        Fields, FieldsNamed, FieldsUnnamed, Generics, Lit, MacroDelimiter, Meta,
         MetaList, MetaNameValue, Path, Token, Type, Variant, VisRestricted, Visibility,
         punctuated::Punctuated, token,
     };
@@ -214,10 +214,11 @@ mod fast {
             named.push_value(Field {
                 attrs,
                 vis,
-                mutability: FieldMutability::None,
+                modifiers: Default::default(),
                 ident: Some(ident.clone()),
                 colon_token: Some(Token![:](colon.span())),
                 ty: field_type(&mut rest)?,
+                default: None,
             });
             comma(&mut rest, &mut named)?;
         }
@@ -237,10 +238,11 @@ mod fast {
             unnamed.push_value(Field {
                 attrs,
                 vis,
-                mutability: FieldMutability::None,
+                modifiers: Default::default(),
                 ident: None,
                 colon_token: None,
                 ty: field_type(&mut rest)?,
+                default: None,
             });
             comma(&mut rest, &mut unnamed)?;
         }
@@ -494,10 +496,11 @@ fn fields_named(input: ParseStream<'_>, verbatim: bool) -> Result<FieldsNamed> {
                 Ok(Field {
                     attrs,
                     vis,
-                    mutability: FieldMutability::None,
+                    modifiers: Default::default(),
                     ident: Some(ident),
                     colon_token: Some(colon_token),
                     ty: verbatim_type(input)?,
+                    default: None,
                 })
             },
             Token![,],
@@ -517,10 +520,11 @@ fn fields_unnamed(input: ParseStream<'_>, verbatim: bool) -> Result<FieldsUnname
                 Ok(Field {
                     attrs: input.call(Attribute::parse_outer)?,
                     vis: input.parse()?,
-                    mutability: FieldMutability::None,
+                    modifiers: Default::default(),
                     ident: None,
                     colon_token: None,
                     ty: verbatim_type(input)?,
+                    default: None,
                 })
             },
             Token![,],
@@ -617,6 +621,7 @@ fn option_path(tokens: &[TokenTree]) -> Option<Type> {
     }
 
     Some(Type::Path(syn::TypePath {
+        attrs: Vec::new(),
         qself: None,
         path: syn::Path {
             leading_colon,

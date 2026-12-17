@@ -107,8 +107,10 @@ fn where_clause(predicates: impl IntoIterator<Item = syn::WherePredicate>) -> Wh
 /// The `#ident: #bound` predicate.
 fn param_predicate(ident: &syn::Ident, bound: syn::TypeParamBound) -> syn::WherePredicate {
     syn::WherePredicate::Type(syn::PredicateType {
+        attrs: Vec::new(),
         lifetimes: None,
         bounded_ty: Type::Path(syn::TypePath {
+            attrs: Vec::new(),
             qself: None,
             path: Path::from(ident.clone()),
         }),
@@ -121,7 +123,8 @@ fn param_predicate(ident: &syn::Ident, bound: syn::TypeParamBound) -> syn::Where
 fn type_bound(crate_ref: &Path) -> syn::TypeParamBound {
     syn::TypeParamBound::Trait(syn::TraitBound {
         paren_token: None,
-        modifier: syn::TraitBoundModifier::None,
+        modifiers: Default::default(),
+        maybe: None,
         lifetimes: None,
         path: type_bound_path(crate_ref),
     })
@@ -326,9 +329,10 @@ pub(crate) fn placeholder_path(
         let mut args = syn::punctuated::Punctuated::new();
         args.push(syn::GenericArgument::Const(syn::Expr::Lit(syn::ExprLit {
             attrs: Vec::new(),
-            lit: syn::Lit::Int(syn::LitInt::from(proc_macro2::Literal::u128_unsuffixed(
-                packed,
-            ))),
+            lit: syn::Lit::Int(syn::LitInt::new(
+                &proc_macro2::Literal::u128_unsuffixed(packed).to_string(),
+                Span::call_site(),
+            )),
         })));
         segments.push(syn::PathSegment {
             ident: syn::Ident::new("PH", Span::call_site()),
@@ -541,7 +545,7 @@ impl<'c, 'i> TypeScan<'c, 'i> {
         let qualified_associated_item = qself
             .as_ref()
             .and_then(|qself| match qself.ty.as_ref() {
-                syn::Type::Path(syn::TypePath { qself: None, path }) => path.segments.first(),
+                syn::Type::Path(syn::TypePath { qself: None, path, .. }) => path.segments.first(),
                 _ => None,
             })
             .is_some_and(|first| self.candidate_index(&first.ident).is_some());
@@ -783,7 +787,7 @@ fn generic_slot(ident: &syn::Ident) -> Slot {
 
 /// A path as a type.
 pub(crate) fn path_type(path: Path) -> Type {
-    Type::Path(syn::TypePath { qself: None, path })
+    Type::Path(syn::TypePath { attrs: Vec::new(), qself: None, path })
 }
 
 /// The ident if `ty` is a bare single-segment path naming one of `substituted`.

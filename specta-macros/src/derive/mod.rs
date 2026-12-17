@@ -512,7 +512,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
 
                 generic_def_count += 1;
                 let default = match (&t.default, skip_default) {
-                    (Some(default), false) if has_generic_default => Some(default),
+                    (Some((_, default)), false) if has_generic_default => Some(default),
                     _ => None,
                 };
                 let Some(default) = default else {

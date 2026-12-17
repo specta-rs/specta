@@ -161,6 +161,7 @@ impl Encoder {
                     self.tag('G');
                     self.str(&param.to_string());
                     self.tns.push(Type::Path(syn::TypePath {
+                        attrs: Vec::new(),
                         qself: None,
                         path: param.clone().into(),
                     }));
@@ -349,7 +350,7 @@ pub(crate) fn type_name_table(out: &mut TokenStream, tns: &[Type]) {
 fn push_type(ty: &Type, out: &mut TokenStream) {
     match ty {
         Type::Verbatim(tokens) => out.extend([invisible(tokens.clone())]),
-        Type::Path(syn::TypePath { qself: None, path }) => {
+        Type::Path(syn::TypePath { qself: None, path, .. }) => {
             path.leading_colon.to_tokens(out);
             for pair in path.segments.pairs() {
                 let segment = pair.value();

@@ -2144,7 +2144,7 @@ version = "2.0.0-rc.29"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.118",
+ "syn 3.0.5",
 ]
 
 [[package]]
