@@ -4,7 +4,7 @@ use std::{
     collections::hash_map::DefaultHasher,
     fmt,
     hash::{Hash, Hasher},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 trait DynAttributeValue: Send + Sync {
@@ -103,6 +103,19 @@ impl Attributes {
         T: Any + Clone + Eq + Hash + fmt::Debug + Send + Sync + 'static,
     {
         self.insert_value(key.into(), Arc::new(NamedAttributeValue(value)));
+    }
+
+    /// Inserts a boolean attribute using a shared static `Arc`, avoiding a heap
+    /// allocation per boolean flag (such as `specta:nullable` on every `Option` field).
+    pub(crate) fn insert_bool(&mut self, key: impl Into<Cow<'static, str>>, value: bool) {
+        static TRUE: OnceLock<Arc<dyn DynAttributeValue>> = OnceLock::new();
+        static FALSE: OnceLock<Arc<dyn DynAttributeValue>> = OnceLock::new();
+        let shared = if value {
+            TRUE.get_or_init(|| Arc::new(NamedAttributeValue(true)))
+        } else {
+            FALSE.get_or_init(|| Arc::new(NamedAttributeValue(false)))
+        };
+        self.insert_value(key.into(), Arc::clone(shared));
     }
 
     /// Extends `self` with entries from `other`.

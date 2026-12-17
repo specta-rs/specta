@@ -117,7 +117,7 @@ impl Field {
     /// The flag is advisory and syntactic: it describes what the source declared,
     /// not what the datatype contains.
     pub fn nullable(mut self) -> Self {
-        self.attributes.insert("specta:nullable", true);
+        self.attributes.insert_bool("specta:nullable", true);
         self
     }
 }

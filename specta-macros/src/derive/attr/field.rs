@@ -1,6 +1,17 @@
 use syn::{Result, Type};
 
-use crate::derive::attr::parse::{AttrExtract, Attribute};
+use crate::derive::{
+    attr::{
+        Scope,
+        parse::{
+            attr_ident, is_attr_skipped, parse_bool_or_true_spanned, parse_specta_attr_list,
+            parse_type,
+        },
+        rustc::{append_doc_attr, parse_deprecated},
+        unsupported_specta_attr,
+    },
+    serde,
+};
 
 use super::RustCAttr;
 
@@ -16,44 +27,75 @@ pub(crate) struct FieldAttr {
 }
 
 impl FieldAttr {
-    pub fn from_attrs(attrs: &mut Vec<Attribute>) -> Result<Self> {
-        let mut result = Self {
-            common: RustCAttr::from_attrs(attrs)?,
-            ..Default::default()
-        };
-
-        if let Some(attr) = attrs.extract("specta", "type") {
-            result.r#type = result.r#type.take().or(Some(attr.parse_type()?));
+    /// Decodes a field's `#[specta]`, `#[doc]`, `#[deprecated]`, and `#[serde]`
+    /// attributes in a single pass, returning both [`FieldAttr`] and the parsed
+    /// serde metadata so `#[serde(...)]` is never parsed twice.
+    pub fn from_syn_attrs(
+        attrs: &[syn::Attribute],
+        skip_attrs: &[String],
+    ) -> Result<(Self, Option<serde::FieldAttrs>)> {
+        if attrs.is_empty() {
+            return Ok((Self::default(), None));
         }
 
-        if let Some(attr) = attrs.extract("specta", "inline") {
-            result.inline = attr.parse_bool_or_true()?;
-        }
+        let mut result = Self::default();
+        let mut specta_skip: Option<bool> = None;
+        let mut serde_attrs: Option<serde::FieldAttrs> = None;
 
-        if let Some(attr) = attrs.extract("specta", "skip") {
-            result.skip = attr.parse_bool_or_true()?;
-        } else if let Some(attr) = attrs.extract("serde", "skip") {
-            // We generally want `#[serde(...)]` attributes to only be handled by the runtime but,
-            // we make an exception for `#[serde(skip)]` because it's usually used on fields
-            // that would fail a `T: Type` so handling it at runtime would prevent your code from compiling.
-            result.skip = attr.parse_bool_or_true()?;
-            result.serde_skip = result.skip;
-        }
-
-        for attr in ["skip_serializing", "skip_deserializing"] {
-            if let Some(value) = attrs.extract("serde", attr) {
-                result.serde_skip |= value.parse_bool_or_true()?;
+        for attr in attrs {
+            let ident = attr_ident(attr);
+            if ident == "doc" {
+                if !is_attr_skipped(attr, skip_attrs) {
+                    append_doc_attr(&mut result.common.doc, attr);
+                }
+            } else if ident == "specta" {
+                parse_specta_attr_list(attr, ident, |key, input| {
+                    let key_span = key.span();
+                    if key == "type" {
+                        let ty = parse_type(key_span, input)?;
+                        if result.r#type.is_none() {
+                            result.r#type = Some(ty);
+                        }
+                    } else if key == "inline" {
+                        result.inline = parse_bool_or_true_spanned(key_span, input)?;
+                    } else if key == "skip" {
+                        specta_skip = Some(parse_bool_or_true_spanned(key_span, input)?);
+                    } else if key == "optional" || key == "default" {
+                        result.optional = parse_bool_or_true_spanned(key_span, input)?;
+                    } else {
+                        return Err(unsupported_specta_attr(Scope::Field, key));
+                    }
+                    Ok(())
+                })?;
+            } else if ident == "serde" {
+                if !is_attr_skipped(attr, skip_attrs) {
+                    serde::parse_field_attr(&mut serde_attrs, attr)?;
+                }
+            } else if ident == "deprecated"
+                && result.common.deprecated.is_none()
+                && !is_attr_skipped(attr, skip_attrs)
+            {
+                result.common.deprecated = Some(parse_deprecated(attr)?);
             }
         }
 
-        if let Some(attr) = attrs.extract("specta", "optional") {
-            result.optional = attr.parse_bool_or_true()?;
+        // We generally want `#[serde(...)]` attributes to only be handled by the runtime but,
+        // we make an exception for `#[serde(skip)]` because it's usually used on fields
+        // that would fail a `T: Type` bound so handling it at runtime would prevent your code
+        // from compiling.
+        if let Some(ref s) = serde_attrs {
+            match specta_skip {
+                Some(v) => result.skip = v,
+                None => {
+                    result.skip = s.skip;
+                    result.serde_skip = s.skip;
+                }
+            }
+            result.serde_skip |= s.skip_serializing || s.skip_deserializing;
+        } else if let Some(v) = specta_skip {
+            result.skip = v;
         }
 
-        if let Some(attr) = attrs.extract("specta", "default") {
-            result.optional = attr.parse_bool_or_true()?;
-        }
-
-        Ok(result)
+        Ok((result, serde_attrs))
     }
 }

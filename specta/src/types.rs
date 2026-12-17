@@ -511,14 +511,27 @@ pub enum InstantiationParam {
 /// The constants of one built-in `impl_ndt!` implementation, passed to
 /// [`Types::define_builtin`].
 pub(crate) struct BuiltinDeclaration {
-    /// The diagnostic label of the declaration's identity.
-    pub(crate) label: &'static str,
+    /// Process-unique static marker identifying this built-in declaration (carrying its diagnostic label).
+    pub(crate) id: crate::__internal::Id,
     pub(crate) name: &'static str,
     pub(crate) module_path: &'static str,
     pub(crate) generics: &'static [GenericDefinition],
     pub(crate) has_const_param: bool,
     pub(crate) inline: bool,
     pub(crate) passthrough: bool,
+}
+
+/// How a built-in container constructs its datatype.
+#[derive(Copy, Clone)]
+pub(crate) enum BuiltinBody {
+    /// Explicit `(build_ty, build_reference_ty)` function pointers.
+    Custom(fn(&mut Types) -> DataType, fn(&mut Types) -> DataType),
+    /// Passthrough list (`Vec<T>`, `VecDeque<T>`, `HashSet<T>`, ...) built from `params[0]`.
+    List { unique: bool },
+    /// Passthrough map (`HashMap<K, V>`, `BTreeMap<K, V>`) built from `params[0]` and `params[1]`.
+    Map,
+    /// Passthrough transparent wrapper (`Box<T>`, `Rc<T>`, `Arc<T>`, ...) built from `params[0]`.
+    Wrapper,
 }
 
 /// Writes the declaration-level [`Attributes`] of a named datatype.
@@ -553,8 +566,8 @@ struct Instantiation<'a> {
     generic_substitution_base: usize,
     generic_substitution_after: usize,
     location: Location<'static>,
-    build_ty: fn(&mut Types) -> DataType,
-    build_reference_ty: fn(&mut Types) -> DataType,
+    build_ty: &'a dyn Fn(&mut Types) -> DataType,
+    build_reference_ty: &'a dyn Fn(&mut Types) -> DataType,
 }
 
 impl fmt::Debug for Types {
@@ -674,7 +687,11 @@ impl Types {
     }
 
     /// The non-generic body of [`Types::define_root`].
-    fn define_root_with(&mut self, name: &'static str, f: fn(&mut Types) -> DataType) -> DataType {
+    pub(crate) fn define_root_with(
+        &mut self,
+        name: &'static str,
+        f: fn(&mut Types) -> DataType,
+    ) -> DataType {
         match self.take_substitution(name) {
             Some(generic) => DataType::Generic(generic),
             None => f(self),
@@ -753,7 +770,7 @@ impl Types {
                     }
                     ndt.ty = Some(build_ty(types));
                 },
-                build_ty,
+                &build_ty,
             )
             .into()
         })
@@ -824,8 +841,8 @@ impl Types {
             inline,
             passthrough,
             location,
-            build_ty,
-            build_reference_ty,
+            &build_ty,
+            &build_reference_ty,
         )
     }
 
@@ -872,8 +889,8 @@ impl Types {
             inline,
             passthrough,
             location,
-            build_ty,
-            build_reference_ty,
+            &build_ty,
+            &build_reference_ty,
         )
     }
 
@@ -881,36 +898,146 @@ impl Types {
     /// implementation.
     ///
     /// Every argument that does not depend on the concrete type arguments is in
-    /// `declaration`, which the macro keeps in a `static`. Each monomorphised
-    /// `definition` (one per element type a crate uses, like every
-    /// `Vec<MyType>`) then passes one reference instead of eleven arguments.
+    /// `declaration`, which the macro keeps in a `static` alongside its unique
+    /// [`crate::__internal::Id`]. Standard passthrough containers (`Vec`,
+    /// `HashMap`, `Box`, ...) build their inner datatype directly from `params`
+    /// here instead of monomorphising `Types::define::<...>` per element type.
     #[track_caller]
     pub(crate) fn define_builtin(
         &mut self,
-        marker: TypeId,
         declaration: &'static BuiltinDeclaration,
-        params: &[InstantiationParam],
-        instantiation_generic_identities: &[&'static str],
-        build_ty: fn(&mut Types) -> DataType,
-        build_reference_ty: fn(&mut Types) -> DataType,
+        params: &[crate::__internal::BuiltinParam],
+        body: BuiltinBody,
     ) -> DataType {
         let location = Location::caller().to_owned();
+        let id_version = NamedId::static_declaration(&declaration.id, None);
+
+        // Built-in `impl_ndt!` types have at most 4 type parameters; keep the
+        // resolved slice on the stack so repeated calls allocate nothing.
+        const STACK: usize = 4;
+        if params.len() <= STACK {
+            let mut param_buf = [
+                InstantiationParam::Skipped,
+                InstantiationParam::Skipped,
+                InstantiationParam::Skipped,
+                InstantiationParam::Skipped,
+            ];
+            let mut id_buf = [""; STACK];
+            let mut def_buf: [fn(&mut Types) -> DataType; STACK] = [crate::__internal::skip; STACK];
+            for (i, param) in params.iter().enumerate() {
+                match *param {
+                    crate::__internal::BuiltinParam::Resolved(name, identity_fn, definition) => {
+                        let identity = identity_fn();
+                        id_buf[i] = identity;
+                        def_buf[i] = definition;
+                        param_buf[i] = InstantiationParam::Resolved {
+                            name,
+                            identity,
+                            definition,
+                        };
+                    }
+                    crate::__internal::BuiltinParam::Generic(name, identity_fn) => {
+                        id_buf[i] = identity_fn();
+                        param_buf[i] = InstantiationParam::Generic { name };
+                    }
+                }
+            }
+            let param_slice = &param_buf[..params.len()];
+            let id_slice = &id_buf[..params.len()];
+            let build_ty = |types: &mut Types| match body {
+                BuiltinBody::Custom(f, _) => f(types),
+                BuiltinBody::List { unique } => {
+                    if let Some(slots) = types.take_nested_slot() {
+                        types.with_generic_substitution(&slots, |types| {
+                            crate::r#type::impls::list(types, id_buf[0], def_buf[0], unique, None)
+                        })
+                    } else {
+                        crate::r#type::impls::list(types, id_buf[0], def_buf[0], unique, None)
+                    }
+                }
+                BuiltinBody::Map => {
+                    // When a 2-param map runs inside an inlined 1-param wrapper
+                    // (e.g. `#[specta(inline)] b: Wrapper<HashMap<String, T>>`), the
+                    // outer scope holds one `Nested` slot carrying the map's own slots;
+                    // unwrap it only when a single unconsumed slot remains so top-level
+                    // `HashMap<Vec<K>, V>` keeps both slots for `key` and `value`.
+                    if types.has_single_unconsumed_nested_slot()
+                        && let Some(slots) = types.take_nested_slot()
+                    {
+                        types.with_generic_substitution(&slots, |types| {
+                            crate::r#type::impls::map(
+                                types, id_buf[0], def_buf[0], id_buf[1], def_buf[1],
+                            )
+                        })
+                    } else {
+                        crate::r#type::impls::map(
+                            types, id_buf[0], def_buf[0], id_buf[1], def_buf[1],
+                        )
+                    }
+                }
+                BuiltinBody::Wrapper => types.define_with(id_buf[0], def_buf[0]),
+            };
+            let build_reference_ty = |types: &mut Types| match body {
+                BuiltinBody::Custom(_, f) => f(types),
+                _ => build_ty(types),
+            };
+            return self.instantiate_params(
+                id_version,
+                declaration.name,
+                declaration.module_path,
+                Cow::Borrowed(declaration.generics),
+                "",
+                None,
+                None,
+                param_slice,
+                id_slice,
+                declaration.has_const_param,
+                declaration.inline,
+                declaration.passthrough,
+                location,
+                &build_ty,
+                &build_reference_ty,
+            );
+        }
+
+        let BuiltinBody::Custom(build_ty, build_reference_ty) = body else {
+            unreachable!("passthrough builtins have at most 2 type parameters");
+        };
+        let mut resolved_params = Vec::with_capacity(params.len());
+        let mut identities = Vec::with_capacity(params.len());
+        for param in params {
+            match *param {
+                crate::__internal::BuiltinParam::Resolved(name, identity_fn, definition) => {
+                    let identity = identity_fn();
+                    identities.push(identity);
+                    resolved_params.push(InstantiationParam::Resolved {
+                        name,
+                        identity,
+                        definition,
+                    });
+                }
+                crate::__internal::BuiltinParam::Generic(name, identity_fn) => {
+                    identities.push(identity_fn());
+                    resolved_params.push(InstantiationParam::Generic { name });
+                }
+            }
+        }
         self.instantiate_params(
-            NamedId::declaration(marker, declaration.label, None),
+            id_version,
             declaration.name,
             declaration.module_path,
             Cow::Borrowed(declaration.generics),
             "",
             None,
             None,
-            params,
-            instantiation_generic_identities,
+            &resolved_params,
+            &identities,
             declaration.has_const_param,
             declaration.inline,
             declaration.passthrough,
             location,
-            build_ty,
-            build_reference_ty,
+            &build_ty,
+            &build_reference_ty,
         )
     }
 
@@ -920,7 +1047,7 @@ impl Types {
     /// version, so a repeated resolution can reuse it. An in-progress
     /// placeholder deliberately reports `false`: it is the recursion case,
     /// which still has to hand out a reference from inside the build.
-    fn is_completed(&self, id: &NamedId, version: u32) -> bool {
+    pub(crate) fn is_completed(&self, id: &NamedId, version: u32) -> bool {
         self.types
             .get(id)
             .is_some_and(|slot| slot.is_done() && slot.version() >= version)
@@ -936,7 +1063,7 @@ impl Types {
     /// no datatypes, so it also needs no allocation; it is only a safety net in
     /// case a site unexpectedly reaches itself.
     #[allow(clippy::too_many_arguments)]
-    fn repeat_inline_expansion(
+    pub(crate) fn repeat_inline_expansion(
         &mut self,
         id: NamedId,
         identities: &[&'static str],
@@ -944,7 +1071,7 @@ impl Types {
         child_inline: bool,
         passthrough: bool,
         wrap_inline: bool,
-        build_ty: fn(&mut Types) -> DataType,
+        build_ty: &dyn Fn(&mut Types) -> DataType,
     ) -> DataType {
         let expand = |types: &mut Types| {
             let prev_inline = (types.should_inline != child_inline)
@@ -994,8 +1121,8 @@ impl Types {
         inline: bool,
         passthrough: bool,
         location: Location<'static>,
-        build_ty: fn(&mut Types) -> DataType,
-        build_reference_ty: fn(&mut Types) -> DataType,
+        build_ty: &dyn Fn(&mut Types) -> DataType,
+        build_reference_ty: &dyn Fn(&mut Types) -> DataType,
     ) -> DataType {
         // An inline use site that already expanded without recursion can reuse
         // that fact: it does not need its concrete arguments for cycle
@@ -1179,7 +1306,11 @@ impl Types {
     }
 
     /// The non-generic body of [`Types::define_param`].
-    fn define_param_with(&mut self, name: &'static str, f: fn(&mut Types) -> DataType) -> DataType {
+    pub(crate) fn define_param_with(
+        &mut self,
+        name: &'static str,
+        f: fn(&mut Types) -> DataType,
+    ) -> DataType {
         let nested = {
             let Some(scope) = self.generic_substitutions.last_mut() else {
                 return f(self);
@@ -1251,6 +1382,22 @@ impl Types {
         if let Some(scope) = self.generic_substitutions.last_mut() {
             scope.take_slot();
         }
+    }
+
+    /// Whether the innermost scope has exactly one unconsumed slot and it is `Nested`.
+    fn has_single_unconsumed_nested_slot(&self) -> bool {
+        let Some(scope) = self.generic_substitutions.last() else {
+            return false;
+        };
+        let mut unconsumed = scope
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !scope.consumed.get(*i).copied().unwrap_or(true));
+        matches!(
+            unconsumed.next(),
+            Some((_, GenericSubstitutionSlot::Nested(_)))
+        ) && unconsumed.next().is_none()
     }
 
     /// Takes the slot at the cursor if it is a compound argument's nested scope.

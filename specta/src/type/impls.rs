@@ -20,7 +20,7 @@ type Arg = (&'static str, fn(&mut Types) -> DataType);
 
 /// A list of the element. A fixed `length` is dropped while a declaration
 /// with const parameters is being built: see `Types::has_const_params`.
-fn list(
+pub(crate) fn list(
     types: &mut Types,
     name: &'static str,
     f: fn(&mut Types) -> DataType,
@@ -35,7 +35,7 @@ fn list(
     DataType::List(list)
 }
 
-fn map(
+pub(crate) fn map(
     types: &mut Types,
     key: &'static str,
     key_f: fn(&mut Types) -> DataType,
@@ -113,35 +113,37 @@ const _: () = {
     impl_ndt!(
         std::string::String as str = inline;
 
-        // Non-unique sets
-        std::vec::Vec<T> as [T] = passthrough;
-        std::collections::VecDeque<T> as [T] = passthrough;
-        std::collections::BinaryHeap<T> as [T] = passthrough;
-        std::collections::LinkedList<T> as [T] = passthrough;
-
-        // Unique sets
-        std::collections::HashSet<T> as PrimitiveSet<T> = passthrough;
-        std::collections::BTreeSet<T> as PrimitiveSet<T> = passthrough;
-
-        // Maps
-        std::collections::HashMap<K, V> as PrimitiveMap<K, V> = passthrough;
-        std::collections::BTreeMap<K, V> as PrimitiveMap<K, V> = passthrough;
-
-        // Containers
-        std::boxed::Box<T> where { T: Type + ?Sized } as T = passthrough;
-        std::rc::Rc<T> where { T: Type + ?Sized } as T = passthrough;
-        std::sync::Arc<T> where { T: Type + ?Sized } as T = passthrough;
-        std::cell::Cell<T> where { T: Type + ?Sized } as T = passthrough;
-        std::cell::RefCell<T> where { T: Type + ?Sized } as T = passthrough;
-
-        std::sync::Mutex<T> where { T: Type + ?Sized } as T = passthrough;
-        std::sync::RwLock<T> where { T: Type + ?Sized } as T = passthrough;
-
         // Serde serializes C strings with `serialize_bytes`, so they are a byte
         // list on the wire rather than a UTF-8 string.
         // https://github.com/specta-rs/specta/issues/597
         std::ffi::CString as [u8] = inline;
         std::ffi::CStr as [u8] = inline;
+    );
+
+    impl_passthrough!(
+        // Non-unique sets
+        std::vec::Vec<T> = list;
+        std::collections::VecDeque<T> = list;
+        std::collections::BinaryHeap<T> = list;
+        std::collections::LinkedList<T> = list;
+
+        // Unique sets
+        std::collections::HashSet<T> = set;
+        std::collections::BTreeSet<T> = set;
+
+        // Maps
+        std::collections::HashMap<K, V> = map;
+        std::collections::BTreeMap<K, V> = map;
+
+        // Containers
+        std::boxed::Box<T> where { T: Type + ?Sized } = wrapper;
+        std::rc::Rc<T> where { T: Type + ?Sized } = wrapper;
+        std::sync::Arc<T> where { T: Type + ?Sized } = wrapper;
+        std::cell::Cell<T> where { T: Type + ?Sized } = wrapper;
+        std::cell::RefCell<T> where { T: Type + ?Sized } = wrapper;
+
+        std::sync::Mutex<T> where { T: Type + ?Sized } = wrapper;
+        std::sync::RwLock<T> where { T: Type + ?Sized } = wrapper;
     );
 
     // Serde's `OsStr`/`OsString` encoding is platform specific: on Unix the value
@@ -328,9 +330,9 @@ const _: () = {
 
 #[cfg(feature = "tokio1")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tokio1")))]
-impl_ndt!(
-    tokio::sync::Mutex<T> where { T: Type + ?Sized } as T = passthrough;
-    tokio::sync::RwLock<T> where { T: Type + ?Sized } as T = passthrough;
+impl_passthrough!(
+    tokio::sync::Mutex<T> where { T: Type + ?Sized } = wrapper;
+    tokio::sync::RwLock<T> where { T: Type + ?Sized } = wrapper;
 );
 
 impl<T: Type + ?Sized> Type for &T {
