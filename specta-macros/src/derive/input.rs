@@ -17,7 +17,315 @@ use syn::{
 };
 
 pub(crate) fn parse(input: TokenStream) -> Result<DeriveInput> {
+    if let Some(parsed) = fast::parse(&input) {
+        return Ok(parsed);
+    }
     parse_input.parse2(input)
+}
+
+/// A parser for the common shape of a derive input — a struct or enum
+/// without generic parameters, whose attributes are `#[name]`,
+/// `#[name(...)]` or `#[name = literal]` — that walks the token trees
+/// directly instead of going through `syn`'s `ParseBuffer`.
+///
+/// `syn` first copies the whole input, every group included, into a
+/// `TokenBuffer`, then peeks for each keyword by formatting an `Ident` into a
+/// new `String`; inside a proc macro, which is built at opt-level 0, that was
+/// most of the input parsing. This builds the same `syn` values (an
+/// attribute's arguments are kept as their tokens, as `syn::MetaList` does)
+/// and only descends into the groups it needs. Anything else (`None`) is left
+/// to the full parser, which also reports every error.
+mod fast {
+    use proc_macro2::{Delimiter, Group, Spacing, TokenStream, TokenTree};
+    use syn::{
+        AttrStyle, Attribute, Data, DataEnum, DataStruct, DeriveInput, Expr, ExprLit, Field,
+        FieldMutability, Fields, FieldsNamed, FieldsUnnamed, Generics, Lit, MacroDelimiter, Meta,
+        MetaList, MetaNameValue, Path, Token, Type, Variant, VisRestricted, Visibility,
+        punctuated::Punctuated, token,
+    };
+
+    pub(super) fn parse(input: &TokenStream) -> Option<DeriveInput> {
+        let trees: Vec<TokenTree> = input.clone().into_iter().collect();
+        let mut rest = trees.as_slice();
+        let attrs = attributes(&mut rest)?;
+        let vis = visibility(&mut rest)?;
+        let (keyword, ident) = match rest {
+            [
+                TokenTree::Ident(keyword),
+                TokenTree::Ident(ident),
+                tail @ ..,
+            ] => {
+                rest = tail;
+                (keyword, ident.clone())
+            }
+            _ => return None,
+        };
+        // Comparing an `Ident` with a `str` formats it, so format it once.
+        let data = match keyword.to_string().as_str() {
+            "struct" => {
+                let struct_token = Token![struct](keyword.span());
+                let (fields, semi_token) = match rest {
+                    [TokenTree::Group(group)] if group.delimiter() == Delimiter::Brace => {
+                        (Fields::Named(fields_named(group)?), None)
+                    }
+                    [TokenTree::Group(group), TokenTree::Punct(semi)]
+                        if group.delimiter() == Delimiter::Parenthesis && semi.as_char() == ';' =>
+                    {
+                        (
+                            Fields::Unnamed(fields_unnamed(group)?),
+                            Some(Token![;](semi.span())),
+                        )
+                    }
+                    [TokenTree::Punct(semi)] if semi.as_char() == ';' => {
+                        (Fields::Unit, Some(Token![;](semi.span())))
+                    }
+                    _ => return None,
+                };
+                Data::Struct(DataStruct {
+                    struct_token,
+                    fields,
+                    semi_token,
+                })
+            }
+            "enum" => {
+                let [TokenTree::Group(group)] = rest else {
+                    return None;
+                };
+                if group.delimiter() != Delimiter::Brace {
+                    return None;
+                }
+                Data::Enum(DataEnum {
+                    enum_token: Token![enum](keyword.span()),
+                    brace_token: token::Brace(group.delim_span()),
+                    variants: variants(group)?,
+                })
+            }
+            _ => return None,
+        };
+        Some(DeriveInput {
+            attrs,
+            vis,
+            ident,
+            generics: Generics::default(),
+            data,
+        })
+    }
+
+    /// Outer attributes, as `syn` would parse them.
+    fn attributes(rest: &mut &[TokenTree]) -> Option<Vec<Attribute>> {
+        let mut attrs = Vec::new();
+        while let [TokenTree::Punct(pound), TokenTree::Group(group), tail @ ..] = *rest {
+            if pound.as_char() != '#' || group.delimiter() != Delimiter::Bracket {
+                break;
+            }
+            attrs.push(Attribute {
+                pound_token: Token![#](pound.span()),
+                style: AttrStyle::Outer,
+                bracket_token: token::Bracket(group.delim_span()),
+                meta: meta(group)?,
+            });
+            *rest = tail;
+        }
+        Some(attrs)
+    }
+
+    fn meta(group: &Group) -> Option<Meta> {
+        let trees: Vec<TokenTree> = group.stream().into_iter().collect();
+        let (name, tail) = match trees.as_slice() {
+            [TokenTree::Ident(name), tail @ ..] => (name, tail),
+            _ => return None,
+        };
+        let path = Path::from(name.clone());
+        match tail {
+            [] => Some(Meta::Path(path)),
+            [TokenTree::Group(args)] => Some(Meta::List(MetaList {
+                path,
+                delimiter: match args.delimiter() {
+                    Delimiter::Parenthesis => {
+                        MacroDelimiter::Paren(token::Paren(args.delim_span()))
+                    }
+                    Delimiter::Brace => MacroDelimiter::Brace(token::Brace(args.delim_span())),
+                    Delimiter::Bracket => {
+                        MacroDelimiter::Bracket(token::Bracket(args.delim_span()))
+                    }
+                    Delimiter::None => return None,
+                },
+                tokens: args.stream(),
+            })),
+            [TokenTree::Punct(eq), TokenTree::Literal(literal)] if eq.as_char() == '=' => {
+                Some(Meta::NameValue(MetaNameValue {
+                    path,
+                    eq_token: Token![=](eq.span()),
+                    value: Expr::Lit(ExprLit {
+                        attrs: Vec::new(),
+                        lit: Lit::new(literal.clone()),
+                    }),
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    /// `pub`, `pub(crate)`, `pub(self)`, `pub(super)` or nothing.
+    fn visibility(rest: &mut &[TokenTree]) -> Option<Visibility> {
+        let [TokenTree::Ident(keyword), tail @ ..] = *rest else {
+            return Some(Visibility::Inherited);
+        };
+        if keyword != "pub" {
+            return Some(Visibility::Inherited);
+        }
+        let pub_token = Token![pub](keyword.span());
+        if let [TokenTree::Group(group), tail @ ..] = tail
+            && group.delimiter() == Delimiter::Parenthesis
+        {
+            let trees: Vec<TokenTree> = group.stream().into_iter().collect();
+            let [TokenTree::Ident(scope)] = trees.as_slice() else {
+                return None;
+            };
+            if !matches!(scope.to_string().as_str(), "crate" | "self" | "super") {
+                return None;
+            }
+            *rest = tail;
+            return Some(Visibility::Restricted(VisRestricted {
+                pub_token,
+                paren_token: token::Paren(group.delim_span()),
+                in_token: None,
+                path: Box::new(Path::from(scope.clone())),
+            }));
+        }
+        *rest = tail;
+        Some(Visibility::Public(pub_token))
+    }
+
+    fn fields_named(group: &Group) -> Option<FieldsNamed> {
+        let trees: Vec<TokenTree> = group.stream().into_iter().collect();
+        let mut rest = trees.as_slice();
+        let mut named = Punctuated::new();
+        while !rest.is_empty() {
+            let attrs = attributes(&mut rest)?;
+            let vis = visibility(&mut rest)?;
+            let [TokenTree::Ident(ident), TokenTree::Punct(colon), tail @ ..] = rest else {
+                return None;
+            };
+            if colon.as_char() != ':' || colon.spacing() != Spacing::Alone {
+                return None;
+            }
+            rest = tail;
+            named.push_value(Field {
+                attrs,
+                vis,
+                mutability: FieldMutability::None,
+                ident: Some(ident.clone()),
+                colon_token: Some(Token![:](colon.span())),
+                ty: field_type(&mut rest)?,
+            });
+            comma(&mut rest, &mut named)?;
+        }
+        Some(FieldsNamed {
+            brace_token: token::Brace(group.delim_span()),
+            named,
+        })
+    }
+
+    fn fields_unnamed(group: &Group) -> Option<FieldsUnnamed> {
+        let trees: Vec<TokenTree> = group.stream().into_iter().collect();
+        let mut rest = trees.as_slice();
+        let mut unnamed = Punctuated::new();
+        while !rest.is_empty() {
+            let attrs = attributes(&mut rest)?;
+            let vis = visibility(&mut rest)?;
+            unnamed.push_value(Field {
+                attrs,
+                vis,
+                mutability: FieldMutability::None,
+                ident: None,
+                colon_token: None,
+                ty: field_type(&mut rest)?,
+            });
+            comma(&mut rest, &mut unnamed)?;
+        }
+        Some(FieldsUnnamed {
+            paren_token: token::Paren(group.delim_span()),
+            unnamed,
+        })
+    }
+
+    fn variants(group: &Group) -> Option<Punctuated<Variant, Token![,]>> {
+        let trees: Vec<TokenTree> = group.stream().into_iter().collect();
+        let mut rest = trees.as_slice();
+        let mut variants = Punctuated::new();
+        while !rest.is_empty() {
+            let attrs = attributes(&mut rest)?;
+            let [TokenTree::Ident(ident), tail @ ..] = rest else {
+                return None;
+            };
+            rest = tail;
+            let fields = match rest {
+                [TokenTree::Group(group), tail @ ..] if group.delimiter() == Delimiter::Brace => {
+                    rest = tail;
+                    Fields::Named(fields_named(group)?)
+                }
+                [TokenTree::Group(group), tail @ ..]
+                    if group.delimiter() == Delimiter::Parenthesis =>
+                {
+                    rest = tail;
+                    Fields::Unnamed(fields_unnamed(group)?)
+                }
+                _ => Fields::Unit,
+            };
+            let discriminant = match rest {
+                [TokenTree::Punct(eq), tail @ ..] if eq.as_char() == '=' => {
+                    rest = tail;
+                    let value = super::split_at_comma(&mut rest);
+                    if value.is_empty() {
+                        return None;
+                    }
+                    Some((
+                        Token![=](eq.span()),
+                        Expr::Verbatim(value.iter().cloned().collect()),
+                    ))
+                }
+                _ => None,
+            };
+            variants.push_value(Variant {
+                attrs,
+                ident: ident.clone(),
+                fields,
+                discriminant,
+            });
+            comma(&mut rest, &mut variants)?;
+        }
+        Some(variants)
+    }
+
+    /// A field type, as `verbatim_type` keeps it. A type starting with a group
+    /// is parsed in full.
+    fn field_type(rest: &mut &[TokenTree]) -> Option<Type> {
+        let tokens = super::split_at_comma(rest);
+        match tokens {
+            [] => None,
+            [TokenTree::Group(_), ..] => {
+                syn::parse2(tokens.iter().cloned().collect::<TokenStream>()).ok()
+            }
+            _ => Some(
+                super::option_path(tokens)
+                    .unwrap_or_else(|| Type::Verbatim(tokens.iter().cloned().collect())),
+            ),
+        }
+    }
+
+    /// Consumes the `,` after an item, which only the last one may omit.
+    fn comma<T>(rest: &mut &[TokenTree], list: &mut Punctuated<T, Token![,]>) -> Option<()> {
+        match *rest {
+            [] => Some(()),
+            [TokenTree::Punct(comma), tail @ ..] if comma.as_char() == ',' => {
+                list.push_punct(Token![,](comma.span()));
+                *rest = tail;
+                Some(())
+            }
+            _ => None,
+        }
+    }
 }
 
 fn parse_input(input: ParseStream<'_>) -> Result<DeriveInput> {
@@ -339,6 +647,34 @@ fn closes_at_end(args: &[TokenTree]) -> bool {
     depth == 0 && !args.is_empty()
 }
 
+/// Splits off the tokens up to the next comma outside any `<...>`, which a
+/// type's generic arguments are not grouped by.
+fn split_at_comma<'a>(rest: &mut &'a [TokenTree]) -> &'a [TokenTree] {
+    let mut depth = 0usize;
+    // A `>` closes a `<` unless it is the second half of `->`.
+    let mut after_joint_minus = false;
+    let mut end = rest.len();
+    for (index, tree) in rest.iter().enumerate() {
+        if let TokenTree::Punct(punct) = tree {
+            match punct.as_char() {
+                ',' if depth == 0 => {
+                    end = index;
+                    break;
+                }
+                '<' => depth += 1,
+                '>' if !after_joint_minus => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            after_joint_minus = punct.as_char() == '-' && punct.spacing() == Spacing::Joint;
+        } else {
+            after_joint_minus = false;
+        }
+    }
+    let (tokens, tail) = rest.split_at(end);
+    *rest = tail;
+    tokens
+}
+
 /// The tokens up to the next comma outside any `<...>`, which a type's
 /// generic arguments are not grouped by.
 fn until_comma(input: ParseStream<'_>) -> Result<Vec<TokenTree>> {
@@ -379,6 +715,70 @@ mod tests {
                 .map(|field| field.ty.to_token_stream().to_string())
                 .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// The fast path builds the same input the full parser does, and leaves
+    /// everything it does not handle (or that is an error) to it.
+    #[test]
+    fn fast_path_matches_the_full_parser() {
+        use syn::parse::Parser;
+
+        let inputs = [
+            quote! {
+                /// Docs.
+                #[derive(Type)]
+                #[serde(rename_all = "camelCase", tag = "t")]
+                pub(crate) struct A {
+                    #[serde(rename = "x")]
+                    pub a: Option<Vec<u8>>,
+                    pub(super) b: std::collections::HashMap<String, (u8, i8)>,
+                    c: [u8; 4],
+                    #[doc = "field"]
+                    r#type: fn(u8) -> Option<u8>,
+                }
+            },
+            quote! { pub struct B(pub u8, #[specta(type = String)] Option<u8>); },
+            quote! { struct C; },
+            quote! {
+                #[deprecated]
+                enum D {
+                    #[serde(skip)]
+                    A = 1,
+                    B(u8, Option<u8>),
+                    C { a: Vec<u8>, #[specta(optional)] b: Option<u8> },
+                }
+            },
+        ];
+        for input in inputs {
+            let fast = super::fast::parse(&input).expect("fast path");
+            let full = super::parse_input.parse2(input).expect("full parser");
+            assert_eq!(
+                fast.to_token_stream().to_string(),
+                full.to_token_stream().to_string()
+            );
+            assert_eq!(fast.attrs.len(), full.attrs.len());
+            for (fast, full) in fast.attrs.iter().zip(&full.attrs) {
+                assert_eq!(
+                    fast.meta.to_token_stream().to_string(),
+                    full.meta.to_token_stream().to_string()
+                );
+                assert_eq!(
+                    std::mem::discriminant(&fast.meta),
+                    std::mem::discriminant(&full.meta)
+                );
+            }
+        }
+
+        for declined in [
+            quote! { struct G<T> { a: T } },
+            quote! { struct W where u8: Copy { a: u8 } },
+            quote! { union U { a: u8 } },
+            quote! { #[rustfmt::skip] struct P { a: u8 } },
+            quote! { pub(in crate::a) struct V { a: u8 } },
+            quote! { struct M { a: } },
+        ] {
+            assert!(super::fast::parse(&declined).is_none(), "{declined}");
         }
     }
 
