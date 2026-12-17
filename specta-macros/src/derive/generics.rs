@@ -9,6 +9,7 @@ use syn::{
 
 use super::{
     Names,
+    bytecode::Slot,
     r#struct::{ContainerItems, FieldInfo},
 };
 
@@ -581,7 +582,7 @@ pub(crate) enum ResolvedTy {
     /// Canonical declaration resolved via `define_root_with` (with optional slots).
     DeclRoot {
         decl_ty: TokenStream,
-        slots: Vec<TokenStream>,
+        slots: Vec<Slot>,
     },
 }
 
@@ -698,7 +699,7 @@ pub(crate) fn resolve_ty_spec(
     //
     // The placeholder rewrite only renames idents, so an opaque node in `ty`
     // is still opaque in `declaration_ty`.
-    let slots = generic_substitution_slots(names, declaration_ty, &substituted, scan.opaque);
+    let slots = generic_substitution_slots(declaration_ty, &substituted, scan.opaque);
 
     ResolvedTy::DeclRoot {
         decl_ty: declaration_ty.to_token_stream(),
@@ -706,7 +707,7 @@ pub(crate) fn resolve_ty_spec(
     }
 }
 
-/// Builds the positional `__S::SL::*` substitution slots for the type arguments of `ty`.
+/// Builds the positional substitution slots for the type arguments of `ty`.
 ///
 /// `Types::define_param` consumes these as the nested type resolves its own
 /// parameters, so two parameters instantiated with the same concrete type still
@@ -719,53 +720,44 @@ pub(crate) fn resolve_ty_spec(
 /// the previous behaviour for opaque fields rather than baking the concrete
 /// argument in.
 pub(crate) fn generic_substitution_slots(
-    names: &Names,
     ty: &Type,
     substituted: &[&syn::Ident],
     opaque: bool,
-) -> Vec<TokenStream> {
+) -> Vec<Slot> {
     if opaque {
-        return substituted
-            .iter()
-            .map(|ident| generic_slot(names, ident))
-            .collect();
+        return substituted.iter().copied().map(generic_slot).collect();
     }
 
-    slots_for_type(names, ty, substituted)
+    slots_for_type(ty, substituted)
 }
 
 /// The slots for one type's own type-argument list.
-fn slots_for_type(names: &Names, ty: &Type, substituted: &[&syn::Ident]) -> Vec<TokenStream> {
+fn slots_for_type(ty: &Type, substituted: &[&syn::Ident]) -> Vec<Slot> {
     if let Some(ident) = bare_param(ty, substituted) {
-        return vec![generic_slot(names, ident)];
+        return vec![generic_slot(ident)];
     }
 
     type_arguments(ty)
         .into_iter()
-        .map(|argument| slot_for_argument(names, argument, substituted))
+        .map(|argument| slot_for_argument(argument, substituted))
         .collect()
 }
 
 /// The slot for a single type argument.
-fn slot_for_argument(names: &Names, argument: &Type, substituted: &[&syn::Ident]) -> TokenStream {
-    let s = &names.internal;
-
+fn slot_for_argument(argument: &Type, substituted: &[&syn::Ident]) -> Slot {
     if let Some(ident) = bare_param(argument, substituted) {
-        return generic_slot(names, ident);
+        return generic_slot(ident);
     }
 
     if TypeScan::of(argument, substituted).mentions_nothing() {
-        return quote!(#s::SL::S);
+        return Slot::S;
     }
 
-    let slots = slots_for_type(names, argument, substituted);
-    quote!(#s::SL::N(&[#(#slots),*]))
+    Slot::N(slots_for_type(argument, substituted))
 }
 
-fn generic_slot(names: &Names, ident: &syn::Ident) -> TokenStream {
-    let s = &names.internal;
-    let name = ident.to_string();
-    quote!(#s::SL::G(::std::any::type_name::<#ident>, #name))
+fn generic_slot(ident: &syn::Ident) -> Slot {
+    Slot::G(quote!(::std::any::type_name::<#ident>), ident.to_string())
 }
 
 /// The ident if `ty` is a bare single-segment path naming one of `substituted`.

@@ -1,10 +1,9 @@
 use attr::*;
+use bytecode::{Encoder, Op, substitute_params};
 use r#enum::encode_enum_ops;
-use proc_macro2::{Literal, TokenStream};
+use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
-use r#struct::{
-    ContainerItems, EncodedStruct, container_has_reference, decode_items, encode_struct,
-};
+use r#struct::{ContainerItems, container_has_reference, decode_items, encode_struct};
 use syn::{Data, DeriveInput, GenericParam, Token, parse2, punctuated::Punctuated};
 
 use crate::derive::attr::parse::{invisible, parse_skip_default_generic, unraw_raw_ident};
@@ -18,6 +17,7 @@ use self::generics::{
 use self::serde::{ContainerRuntimeAttrs, Conversions};
 
 pub(crate) mod attr;
+mod bytecode;
 mod r#enum;
 mod field;
 mod generics;
@@ -40,6 +40,7 @@ pub(crate) const VARIANT_TYPE_OVERRIDE: u8 = 1 << 1;
 const GENERIC_HAS_CONST_PARAM: u8 = 1 << 0;
 const GENERIC_INLINE: u8 = 1 << 1;
 const GENERIC_ISOLATE_BODY: u8 = 1 << 2;
+const GENERIC_HAS_DEFAULTS: u8 = 1 << 3;
 
 /// The generic context a container's runtime attributes are lowered in.
 ///
@@ -51,10 +52,10 @@ pub(crate) type GenericsContext<'a> = (&'a [&'a syn::Ident], &'a [&'a syn::Ident
 /// The paths the generated code uses.
 ///
 /// Almost all of a derive's output lands in the body of `fn definition`, which
-/// refers to `Type`, `__internal`, and `__internal::Op` several thousand times
-/// across a crate. That body therefore imports them under three short aliases
-/// (`__T`, `__S`, `__O`) and uses those everywhere, instead of repeating
-/// `<crate>::` and the module path at every reference.
+/// refers to `Type` and `__internal` several thousand times across a crate.
+/// That body therefore imports them under two short aliases (`__T`, `__S`) and
+/// uses those everywhere, instead of repeating `<crate>::` and the module path
+/// at every reference.
 ///
 /// The aliases live in `fn definition`'s body only. The `impl` header (and its
 /// `where` clause) and the collected registration keep [`Names::crate_ref`], so
@@ -62,15 +63,13 @@ pub(crate) type GenericsContext<'a> = (&'a [&'a syn::Ident], &'a [&'a syn::Ident
 pub(crate) struct Names {
     /// The real path of the `specta` crate.
     pub(crate) crate_ref: syn::Path,
-    /// The aliased `Type` trait (`__T`). All three aliases are single-segment
+    /// The aliased `Type` trait (`__T`). Both aliases are single-segment
     /// paths, so they are idents: `parse_quote!` would lex and re-parse a token
     /// stream per name, which is an order of magnitude more work than
     /// `Ident::new`.
     pub(crate) ty: syn::Ident,
     /// The aliased `__internal` module (`__S`).
     pub(crate) internal: syn::Ident,
-    /// The aliased `__internal::Op` enum (`__O`).
-    pub(crate) op: syn::Ident,
 }
 
 /// A single-segment identifier rooted at the call site.
@@ -84,20 +83,16 @@ impl Names {
             crate_ref,
             ty: call_site_ident("__T"),
             internal: call_site_ident("__S"),
-            op: call_site_ident("__O"),
         }
     }
 
     /// The aliases `fn definition`'s body imports.
-    fn imports(&self, needs_ty: bool, needs_op: bool) -> TokenStream {
+    fn imports(&self, needs_ty: bool) -> TokenStream {
         let crate_ref = &self.crate_ref;
-        match (needs_ty, needs_op) {
-            (false, false) => quote!(use #crate_ref::__internal as __S;),
-            (true, false) => quote!(use #crate_ref::{Type as __T, __internal as __S};),
-            (false, true) => quote!(use #crate_ref::__internal::{self as __S, Op as __O};),
-            (true, true) => {
-                quote!(use #crate_ref::{Type as __T, __internal::{self as __S, Op as __O}};)
-            }
+        if needs_ty {
+            quote!(use #crate_ref::{Type as __T, __internal as __S};)
+        } else {
+            quote!(use #crate_ref::__internal as __S;)
         }
     }
 }
@@ -148,7 +143,6 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     );
     let crate_ref = &names.crate_ref;
     let s = &names.internal;
-    let o = &names.op;
     let ty_trait = &names.ty;
 
     let ident = container_attrs
@@ -164,7 +158,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // The scan runs before the container attributes are lowered: a serde
     // conversion type resolves through the same generic context a field type
     // does, so the context has to exist first.
-    let items = decode_items(&names, &container_attrs, data)?;
+    let items = decode_items(&container_attrs, data)?;
 
     let has_lifetimes = generics.lifetimes().next().is_some();
     let has_type_param = generics
@@ -266,8 +260,8 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // type's own (de)serialize impls use, even when there are no serde attributes.
     // `#[specta(transparent)]` without serde's exports the one field as a
     // newtype, which isn't the struct serde reads unless it is one.
-    let decl_attrs: Vec<TokenStream> = if container_attrs.r#type.is_some() {
-        let mut entries = vec![quote!(#o::AB("specta:type_override"))];
+    let decl_attrs: Vec<Op> = if container_attrs.r#type.is_some() {
+        let mut entries = vec![Op::AB("specta:type_override")];
         if let Some(serde_attrs) = &container_attrs.serde {
             let lowered =
                 serde::container_attr_entries(&names, serde_attrs, Conversions::SourceOnly);
@@ -278,7 +272,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         && !container_attrs.serde_transparent()
         && !matches!(data, Data::Struct(data) if matches!(&data.fields, syn::Fields::Unnamed(fields) if fields.unnamed.len() == 1))
     {
-        vec![quote!(#o::AB("specta:type_override"))]
+        vec![Op::AB("specta:type_override")]
     } else {
         Vec::new()
     };
@@ -310,65 +304,62 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     let concrete_container_attrs = lower_container_attrs(BuildKind::Concrete);
 
     let docs = &container_attrs.common.doc;
-    let has_meta = container_attrs.identity.is_some()
-        || container_attrs.common.deprecated.is_some()
-        || !decl_attrs.is_empty();
+    let deprecated = deprecated_op(container_attrs.common.deprecated.as_ref());
 
-    let encode_generic_body = |build: BuildKind,
-                               container_runtime_attrs: &ContainerRuntimeAttrs|
-     -> syn::Result<(TokenStream, bool)> {
+    // The body ops of one build: a header op, then the fields or variants.
+    let encode_body = |build: BuildKind,
+                       container_runtime_attrs: &ContainerRuntimeAttrs|
+     -> syn::Result<Encoder> {
+        let mut encoder = Encoder::default();
         if let Some(container_ty) = &container_attrs.r#type {
             let container_ty = type_with_inferred_ref_lifetimes(container_ty);
-            let op =
-                match resolve_ty_spec(&names, &container_ty, used_generic_types, &bounded, build) {
-                    ResolvedTy::Plain { ty, isolate } => {
-                        let flag = Literal::u8_unsuffixed(if isolate { FIELD_ISOLATE } else { 0 });
-                        quote!(#o::O(<#ty as #ty_trait>::definition, #flag))
-                    }
-                    ResolvedTy::DeclRoot { decl_ty, slots } => {
-                        quote!(#o::OD(
-                            ::std::any::type_name::<#decl_ty>,
-                            <#decl_ty as #ty_trait>::definition,
-                            &[#(#slots),*],
-                        ))
-                    }
-                };
-            return Ok((invisible(quote!(#s::Body::Ops(&[#op]))), true));
+            encoder.op(&match resolve_ty_spec(
+                &names,
+                &container_ty,
+                used_generic_types,
+                &bounded,
+                build,
+            ) {
+                ResolvedTy::Plain { ty, isolate } => Op::O(
+                    quote!(<#ty as #ty_trait>::definition),
+                    if isolate { FIELD_ISOLATE } else { 0 },
+                ),
+                ResolvedTy::DeclRoot { decl_ty, slots } => Op::OD(
+                    quote!(::std::any::type_name::<#decl_ty>),
+                    quote!(<#decl_ty as #ty_trait>::definition),
+                    slots,
+                ),
+            });
+            return Ok(encoder);
         }
 
-        match (data, &items) {
-            (Data::Struct(data), ContainerItems::Struct(items)) => {
-                let encoded = encode_struct(
-                    &names,
-                    &container_attrs,
-                    container_runtime_attrs,
-                    data,
-                    items,
-                    used_generic_types,
-                    &bounded,
-                    build,
-                    has_lifetimes,
-                    false,
-                )?;
-                let uses_op = encoded.uses_op();
-                Ok((invisible(encoded.into_generic_body(&names)), uses_op))
-            }
-            (Data::Enum(data), ContainerItems::Enum(items)) => {
-                let ops = encode_enum_ops(
-                    &names,
-                    &container_attrs,
-                    container_runtime_attrs,
-                    data,
-                    items,
-                    used_generic_types,
-                    &bounded,
-                    build,
-                    has_lifetimes,
-                )?;
-                Ok((invisible(quote!(#s::Body::Ops(&[#(#ops),*]))), true))
-            }
+        let ops = match (data, &items) {
+            (Data::Struct(data), ContainerItems::Struct(items)) => encode_struct(
+                &names,
+                &container_attrs,
+                container_runtime_attrs,
+                data,
+                items,
+                used_generic_types,
+                &bounded,
+                build,
+                has_lifetimes,
+            )?,
+            (Data::Enum(data), ContainerItems::Enum(items)) => encode_enum_ops(
+                &names,
+                &container_attrs,
+                container_runtime_attrs,
+                data,
+                items,
+                used_generic_types,
+                &bounded,
+                build,
+                has_lifetimes,
+            )?,
             _ => unreachable!(),
-        }
+        };
+        encoder.ops(&ops);
+        Ok(encoder)
     };
 
     // A declaration is identified by the address of a `static _M` declared
@@ -376,145 +367,37 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     // static inside a function body does not depend on enclosing generics, a
     // generic type shares one identity across all instantiations while each
     // `macro_rules!` expansion gets its own.
-    let (body_tokens, imports) = if uses_define_named {
-        let plain_fast_path = if !has_meta
-            && container_attrs.r#type.is_none()
-            && let (Data::Struct(data), ContainerItems::Struct(items)) = (data, &items)
-        {
-            Some(encode_struct(
-                &names,
-                &container_attrs,
-                &concrete_container_attrs,
-                data,
-                items,
-                used_generic_types,
-                &bounded,
-                BuildKind::Concrete,
-                has_lifetimes,
-                false,
-            )?)
-        } else {
-            None
-        };
-
-        match plain_fast_path {
-            Some(EncodedStruct::UnitPlain) => (
-                quote! {
-                    static _M: #s::Id = #s::Id::new(module_path!(), #name);
-                    types.__define_unit_plain(&_M, #docs)
-                },
-                names.imports(false, false),
-            ),
-            Some(EncodedStruct::NamedPlain(slice)) => {
-                let slice = invisible(slice);
-                (
-                    quote! {
-                        static _M: #s::Id = #s::Id::new(module_path!(), #name);
-                        types.__define_named_plain(&_M, #docs, #slice)
-                    },
-                    names.imports(true, false),
-                )
-            }
-            Some(EncodedStruct::UnnamedPlain(slice)) => {
-                let slice = invisible(slice);
-                (
-                    quote! {
-                        static _M: #s::Id = #s::Id::new(module_path!(), #name);
-                        types.__define_unnamed_plain(&_M, #docs, #slice)
-                    },
-                    names.imports(true, false),
-                )
-            }
-            other => {
-                let mut ops = Vec::new();
-                if let Some(identity) = &container_attrs.identity {
-                    let id_key = &identity.key;
-                    let version = identity.version;
-                    ops.push(quote!(#o::Key(#id_key, #version)));
-                }
-                if let Some(dep) =
-                    deprecated_op_tokens(o, container_attrs.common.deprecated.as_ref())
-                {
-                    ops.push(dep);
-                }
-                ops.extend(decl_attrs);
-
-                let needs_ty = if let Some(container_ty) = &container_attrs.r#type {
-                    let container_ty = type_with_inferred_ref_lifetimes(container_ty);
-                    match resolve_ty_spec(
-                        &names,
-                        &container_ty,
-                        used_generic_types,
-                        &bounded,
-                        BuildKind::Concrete,
-                    ) {
-                        ResolvedTy::Plain { ty, isolate } => {
-                            let flag =
-                                Literal::u8_unsuffixed(if isolate { FIELD_ISOLATE } else { 0 });
-                            ops.push(quote!(#o::O(<#ty as #ty_trait>::definition, #flag)));
-                        }
-                        ResolvedTy::DeclRoot { decl_ty, slots } => {
-                            ops.push(quote!(#o::OD(
-                                ::std::any::type_name::<#decl_ty>,
-                                <#decl_ty as #ty_trait>::definition,
-                                &[#(#slots),*],
-                            )));
-                        }
-                    }
-                    true
-                } else if let Some(EncodedStruct::Ops(struct_ops)) = other {
-                    ops.extend(struct_ops);
-                    true
-                } else {
-                    match (data, &items) {
-                        (Data::Struct(data), ContainerItems::Struct(items)) => {
-                            let EncodedStruct::Ops(struct_ops) = encode_struct(
-                                &names,
-                                &container_attrs,
-                                &concrete_container_attrs,
-                                data,
-                                items,
-                                used_generic_types,
-                                &bounded,
-                                BuildKind::Concrete,
-                                has_lifetimes,
-                                true,
-                            )?
-                            else {
-                                unreachable!("force_ops always produces EncodedStruct::Ops");
-                            };
-                            ops.extend(struct_ops);
-                            !matches!(data.fields, syn::Fields::Unit)
-                                || !concrete_container_attrs.resolved_ops.is_empty()
-                        }
-                        (Data::Enum(data), ContainerItems::Enum(items)) => {
-                            ops.extend(encode_enum_ops(
-                                &names,
-                                &container_attrs,
-                                &concrete_container_attrs,
-                                data,
-                                items,
-                                used_generic_types,
-                                &bounded,
-                                BuildKind::Concrete,
-                                has_lifetimes,
-                            )?);
-                            true
-                        }
-                        _ => unreachable!(),
-                    }
-                };
-
-                let ops_slice = invisible(quote!(&[#(#ops),*]));
-                (
-                    quote! {
-                        static _M: #s::Id = #s::Id::new(module_path!(), #name);
-                        types.__define_ops(&_M, #docs, #ops_slice)
-                    },
-                    names.imports(needs_ty, true),
-                )
-            }
+    //
+    // Everything else is one bytecode string (see `bytecode.rs`) plus the `fn`
+    // pointers it refers to.
+    let marker = quote!(static _M: #s::Id = #s::Id::new(module_path!(), #name););
+    let (body_tokens, needs_ty) = if uses_define_named {
+        // Docs, then the declaration prefix (key, deprecation, attributes), then
+        // the body.
+        let mut encoder = Encoder::default();
+        encoder.str(docs);
+        if let Some(identity) = &container_attrs.identity {
+            encoder.op(&Op::Key(identity.key.clone(), identity.version));
         }
+        encoder.ops(deprecated.as_slice());
+        encoder.ops(&decl_attrs);
+        encoder.append(encode_body(BuildKind::Concrete, &concrete_container_attrs)?);
+
+        let code = encoder.literal();
+        let fns = &encoder.fns;
+        let call = if encoder.tns.is_empty() {
+            quote!(types.__define(&_M, #code, &[#(#fns),*]))
+        } else {
+            let tns = &encoder.tns;
+            quote!(types.__define_tn(&_M, #code, &[#(#fns),*], &[#(#tns),*]))
+        };
+        (
+            invisible(quote! {
+                #marker
+                #call
+            }),
+            !fns.is_empty(),
+        )
     } else {
         let placeholder_params: Vec<&syn::Ident> = used_generic_types
             .iter()
@@ -529,14 +412,14 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                 .iter()
                 .any(|param| matches!(param, GenericParam::Type(ty) if ty.default.is_some()));
 
-        // `static_generics` / `default_generics` describe the declaration's
-        // generic list; `instantiation_params` is the per-parameter table
-        // `Types::__define_generic*` resolves. A parameter the implementation
-        // does not resolve is stepped over in place (`P::S`) so the parameters
-        // after it stay aligned (issue #609).
-        let mut static_generics: Vec<TokenStream> = Vec::new();
-        let mut default_generics: Vec<TokenStream> = Vec::new();
-        let mut instantiation_params: Vec<TokenStream> = Vec::new();
+        // `params` is the per-parameter list `Types::__define_generic` resolves on
+        // every call; `generic_defs` is the declaration's generic list. A
+        // parameter the implementation does not resolve is stepped over in place
+        // (`S`) so the parameters after it stay aligned (issue #609).
+        let mut params = Encoder::default();
+        let mut param_count = 0;
+        let mut generic_defs = Encoder::default();
+        let mut generic_def_count = 0;
 
         if !erase_generics {
             let all_params = has_generic_default.then(|| all_type_param_idents(generics));
@@ -555,82 +438,81 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                     parse_skip_default_generic(&t.attrs)?
                 };
 
+                param_count += 1;
                 if !used {
-                    instantiation_params.push(quote!(#s::P::S));
+                    params.tag('S');
                     if skip_default {
                         // Only this branch and the resolved one below name the
                         // parameter as a string; a parameter the implementation
                         // skips and does not declare never needs one.
-                        let i_str = i.to_string();
-                        if has_generic_default {
-                            default_generics.push(quote!(#s::GD::P(#i_str)));
-                        } else {
-                            static_generics.push(quote!(#s::gd(#i_str)));
-                        }
+                        generic_defs.tag('P');
+                        generic_defs.str(&i.to_string());
+                        generic_def_count += 1;
                     }
                     continue;
                 }
 
                 let i_str = i.to_string();
-                instantiation_params.push(quote!(#s::P::R(
-                    #i_str,
-                    ::std::any::type_name::<#i>,
-                    <#i as #ty_trait>::definition,
-                )));
+                params.tag('R');
+                params.str(&i_str);
+                params.tns.push(quote!(::std::any::type_name::<#i>));
+                params.fns.push(quote!(<#i as #ty_trait>::definition));
 
-                if has_generic_default {
-                    let gd_entry = match (&t.default, skip_default) {
-                        (_, true) | (None, false) => quote!(#s::GD::P(#i_str)),
-                        (Some(default), false) => {
-                            // The declaration omits parameters the type does not use,
-                            // so a default that references one of them cannot be
-                            // represented. Dropping the default avoids emitting a
-                            // dangling name or requiring a `Type` bound for a parameter
-                            // that is not exported;
-                            // `generic_defaults_do_not_reference_erased_parameters`
-                            // covers it.
-                            let erased_default =
-                                TypeScan::of(default, all_params.as_deref().unwrap_or(&[]))
-                                    .mentioned()
-                                    .iter()
-                                    .any(|param| !used_generic_types.contains(param));
+                generic_def_count += 1;
+                let default = match (&t.default, skip_default) {
+                    (Some(default), false) if has_generic_default => Some(default),
+                    _ => None,
+                };
+                let Some(default) = default else {
+                    generic_defs.tag('P');
+                    generic_defs.str(&i_str);
+                    continue;
+                };
 
-                            if erased_default {
-                                quote!(#s::GD::P(#i_str))
-                            } else {
-                                // A default may reference another parameter (`U = T`),
-                                // so resolve it with the same placeholder rewriting.
-                                let default = type_with_inferred_ref_lifetimes(default);
-                                match resolve_ty_spec(
-                                    &names,
-                                    &default,
-                                    used_generic_types,
-                                    &bounded,
-                                    BuildKind::Declaration,
-                                ) {
-                                    ResolvedTy::Plain { ty, isolate } => {
-                                        let flag = Literal::u8_unsuffixed(if isolate {
-                                            FIELD_ISOLATE
-                                        } else {
-                                            0
-                                        });
-                                        quote!(#s::GD::D(#i_str, <#ty as #ty_trait>::definition, #flag))
-                                    }
-                                    ResolvedTy::DeclRoot { decl_ty, slots } => {
-                                        quote!(#s::GD::DR(
-                                            #i_str,
-                                            ::std::any::type_name::<#decl_ty>,
-                                            <#decl_ty as #ty_trait>::definition,
-                                            &[#(#slots),*],
-                                        ))
-                                    }
-                                }
-                            }
-                        }
-                    };
-                    default_generics.push(gd_entry);
-                } else {
-                    static_generics.push(quote!(#s::gd(#i_str)));
+                // The declaration omits parameters the type does not use, so a
+                // default that references one of them cannot be represented.
+                // Dropping the default avoids emitting a dangling name or requiring
+                // a `Type` bound for a parameter that is not exported;
+                // `generic_defaults_do_not_reference_erased_parameters` covers it.
+                let erased_default = TypeScan::of(default, all_params.as_deref().unwrap_or(&[]))
+                    .mentioned()
+                    .iter()
+                    .any(|param| !used_generic_types.contains(param));
+                if erased_default {
+                    generic_defs.tag('P');
+                    generic_defs.str(&i_str);
+                    continue;
+                }
+
+                // A default may reference another parameter (`U = T`), so resolve
+                // it with the same placeholder rewriting.
+                let default = type_with_inferred_ref_lifetimes(default);
+                match resolve_ty_spec(
+                    &names,
+                    &default,
+                    used_generic_types,
+                    &bounded,
+                    BuildKind::Declaration,
+                ) {
+                    ResolvedTy::Plain { ty, isolate } => {
+                        generic_defs.tag('D');
+                        generic_defs.str(&i_str);
+                        generic_defs.num(if isolate { FIELD_ISOLATE.into() } else { 0 });
+                        generic_defs
+                            .fns
+                            .push(quote!(<#ty as #ty_trait>::definition));
+                    }
+                    ResolvedTy::DeclRoot { decl_ty, slots } => {
+                        generic_defs.tag('R');
+                        generic_defs.str(&i_str);
+                        generic_defs
+                            .tns
+                            .push(quote!(::std::any::type_name::<#decl_ty>));
+                        generic_defs
+                            .fns
+                            .push(quote!(<#decl_ty as #ty_trait>::definition));
+                        generic_defs.slots(&slots);
+                    }
                 }
             }
         }
@@ -645,115 +527,108 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         if shares_field_isolation(used_generic_types) {
             gflags |= GENERIC_ISOLATE_BODY;
         }
-        let gflags_lit = Literal::u8_unsuffixed(gflags);
+        if has_generic_default {
+            gflags |= GENERIC_HAS_DEFAULTS;
+        }
 
-        let use_body_struct = declaration_from_placeholders
+        // Everything that does not depend on the concrete arguments: flags, key,
+        // generic list, docs, deprecation and declaration attributes.
+        let mut meta = Encoder::default();
+        meta.num(gflags.into());
+        match &container_attrs.identity {
+            Some(identity) => {
+                meta.tag('K');
+                meta.str(&identity.key);
+                meta.num(identity.version as usize);
+            }
+            None => meta.tag('-'),
+        }
+        meta.num(generic_def_count);
+        meta.append(generic_defs);
+        meta.str(docs);
+        match &deprecated {
+            Some(op) => meta.op(op),
+            None => meta.tag('-'),
+        }
+        meta.ops(&decl_attrs);
+
+        let concrete = encode_body(BuildKind::Concrete, &concrete_container_attrs)?;
+
+        // When the placeholders can stand in for every parameter, the
+        // declaration is exactly the concrete body instantiated at the
+        // placeholder types: a placeholder's own definition *is* its `Generic`.
+        // That reuses the concrete body's bytecode with the placeholder
+        // resolvers.
+        let use_placeholder_body = declaration_from_placeholders
             && !has_lifetimes
             && !container_has_reference(&container_attrs, data, &items);
 
-        let mut uses_op = !decl_attrs.is_empty();
-        let (body_item, concrete_ref, decl_ref) = if use_body_struct {
-            let (concrete_body, body_uses_op) =
-                encode_generic_body(BuildKind::Concrete, &concrete_container_attrs)?;
-            uses_op |= body_uses_op;
-            let params = used_generic_types;
-            let placeholders = placeholder_params
+        let declaration = if use_placeholder_body {
+            let placeholders: Vec<(&syn::Ident, TokenStream)> = placeholder_params
                 .iter()
                 .enumerate()
-                .map(|(index, ident)| placeholder_tokens(s, ident, index));
-            let body_struct = quote! {
-                struct __B<#(#params),*>(::core::marker::PhantomData<fn() -> (#(#params,)*)>);
-                impl<#(#params: #ty_trait),*> __B<#(#params),*> {
-                    const V: #s::Body<'static> = #concrete_body;
-                }
-            };
-            (
-                Some(invisible(body_struct)),
-                quote!(&__B::<#(#params),*>::V),
-                quote!(&__B::<#(#placeholders),*>::V),
-            )
+                .map(|(index, ident)| (*ident, placeholder_tokens(s, ident, index)))
+                .collect();
+            Some(Encoder {
+                code: concrete.code.clone(),
+                fns: concrete
+                    .fns
+                    .iter()
+                    .map(|f| substitute_params(f, &placeholders))
+                    .collect(),
+                tns: concrete
+                    .tns
+                    .iter()
+                    .map(|f| substitute_params(f, &placeholders))
+                    .collect(),
+            })
         } else if !needs_declaration {
-            let (concrete_body, body_uses_op) =
-                encode_generic_body(BuildKind::Concrete, &concrete_container_attrs)?;
-            uses_op |= body_uses_op;
-            (
-                Some(quote!(let __body = #concrete_body;)),
-                quote!(&__body),
-                quote!(&__body),
-            )
+            None
         } else {
-            let (concrete_body, c_uses_op) =
-                encode_generic_body(BuildKind::Concrete, &concrete_container_attrs)?;
             let decl_container_attrs = if container_names_param {
                 lower_container_attrs(BuildKind::Declaration)
             } else {
                 concrete_container_attrs
             };
-            let (decl_body, d_uses_op) =
-                encode_generic_body(BuildKind::Declaration, &decl_container_attrs)?;
-            uses_op |= c_uses_op | d_uses_op;
-            (None, quote!(&#concrete_body), quote!(&#decl_body))
+            Some(encode_body(BuildKind::Declaration, &decl_container_attrs)?)
         };
 
-        let key = match &container_attrs.identity {
-            Some(identity) => {
-                let key = &identity.key;
-                let version = identity.version;
-                quote!(Some((#key, #version)))
+        let mut encoder = Encoder::default();
+        encoder.num(param_count);
+        encoder.append(params);
+        encoder.section(meta);
+        let same_code = declaration
+            .as_ref()
+            .is_none_or(|declaration| declaration.code == concrete.code);
+        let same_fns = declaration.as_ref().is_none_or(|declaration| {
+            same_tokens(&declaration.fns, &concrete.fns)
+                && same_tokens(&declaration.tns, &concrete.tns)
+        });
+        encoder.section(concrete);
+        match declaration {
+            _ if same_code && same_fns => encoder.tag('='),
+            Some(declaration) if same_code => {
+                encoder.tag('~');
+                encoder.fns.extend(declaration.fns);
+                encoder.tns.extend(declaration.tns);
             }
-            None => quote!(None),
-        };
-        let dep = deprecated_spec_tokens(container_attrs.common.deprecated.as_ref());
+            Some(declaration) => encoder.section(declaration),
+            None => unreachable!("an absent declaration reuses the concrete body"),
+        }
 
-        // Everything that does not depend on the concrete arguments lives in a
-        // `static` (`GM`), and the metadata builder, inline wrapping, and
-        // parameter resolution are compiled once in `specta`. A parameter
-        // default can name another parameter (`U = T`), so `default_generics`
-        // is passed alongside `&_M` instead of living in the `static`.
-        let meta_static = quote! {
-            static _M: #s::GM<'static> = #s::GM(
-                #s::Id::new(module_path!(), #name),
-                #key,
-                #docs,
-                #dep,
-                &[#(#decl_attrs),*],
-                &[#(#static_generics),*],
-                #gflags_lit,
-            );
-        };
-
-        let call = if has_generic_default {
-            quote! {
-                types.__define_generic_defaults(
-                    &_M,
-                    &[#(#default_generics),*],
-                    &[#(#instantiation_params),*],
-                    #concrete_ref,
-                    #decl_ref,
-                )
-            }
-        } else {
-            quote! {
-                types.__define_generic(
-                    &_M,
-                    &[#(#instantiation_params),*],
-                    #concrete_ref,
-                    #decl_ref,
-                )
-            }
-        };
-
+        let code = encoder.literal();
+        let fns = &encoder.fns;
+        let tns = &encoder.tns;
         (
             invisible(quote! {
                 #build_placeholders
-                #body_item
-                #meta_static
-                #call
+                #marker
+                types.__define_generic(&_M, #code, &[#(#fns),*], &[#(#tns),*])
             }),
-            names.imports(true, uses_op),
+            !fns.is_empty() || !build_placeholders.is_empty(),
         )
     };
-
+    let imports = names.imports(needs_ty);
     let bounds = generics_with_ident_and_bounds_only(generics);
     let type_args = generics_with_ident_only(generics);
     let where_bound = add_type_to_where_clause(
@@ -846,6 +721,11 @@ fn allows_deprecated(input: &DeriveInput) -> bool {
             .iter()
             .any(|field| field.attrs.iter().any(attr_allows_deprecated)),
     }
+}
+
+/// Whether two token lists print identically.
+fn same_tokens(a: &[TokenStream], b: &[TokenStream]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_string() == b.to_string())
 }
 
 /// Emits local fallback placeholder structs only for generic parameters whose

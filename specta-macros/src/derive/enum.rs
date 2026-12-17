@@ -1,17 +1,17 @@
-use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 use syn::{DataEnum, Fields, spanned::Spanned};
 
 use super::{
     FIELD_ISOLATE, FIELD_SKIP, Names, VARIANT_SKIP, VARIANT_TYPE_OVERRIDE,
     attr::*,
+    bytecode::Op,
     field::push_field_ops,
     generics::{BuildKind, ResolvedTy, resolve_ty_spec, type_with_inferred_ref_lifetimes},
     serde::ContainerRuntimeAttrs,
     r#struct::{VariantInfo, push_resolved_container_ops},
 };
 
-/// Encodes an enum into a flat sequence of `#o::*` bytecode ops starting with `#o::E`.
+/// Encodes an enum into its body ops, starting with `E`.
 ///
 /// `variants` are the decoded variant metadata, parallel to `data.variants`.
 #[allow(clippy::too_many_arguments)]
@@ -25,7 +25,7 @@ pub(crate) fn encode_enum_ops(
     bounded_params: &[&syn::Ident],
     build: BuildKind,
     has_lifetimes: bool,
-) -> syn::Result<Vec<TokenStream>> {
+) -> syn::Result<Vec<Op>> {
     if container_attrs.transparent {
         return Err(syn::Error::new(
             data.enum_token.span(),
@@ -33,8 +33,6 @@ pub(crate) fn encode_enum_ops(
         ));
     }
 
-    let s = &names.internal;
-    let o = &names.op;
     let ty_trait = &names.ty;
     let mut ops = Vec::with_capacity(
         1 + variants.len() * 3
@@ -42,7 +40,7 @@ pub(crate) fn encode_enum_ops(
             + container_runtime_attrs.resolved_ops.len(),
     );
 
-    ops.push(quote!(#o::E));
+    ops.push(Op::E);
     ops.extend(container_runtime_attrs.static_ops.iter().cloned());
 
     for (variant, info) in data.variants.iter().zip(variants) {
@@ -56,26 +54,22 @@ pub(crate) fn encode_enum_ops(
         if attrs.r#type.is_some() {
             vflags |= VARIANT_TYPE_OVERRIDE;
         }
-        let vflags_lit = Literal::u8_unsuffixed(vflags);
-
+        let name = name.clone();
         let header = if attrs.r#type.is_some() {
-            quote!(#o::VU(#name, #vflags_lit))
+            Op::VU(name, vflags)
         } else {
             match &variant.fields {
-                Fields::Unit => quote!(#o::V(#name, #vflags_lit)),
-                Fields::Unnamed(_) => quote!(#o::VU(#name, #vflags_lit)),
-                Fields::Named(_) => quote!(#o::VN(#name, #vflags_lit)),
+                Fields::Unit => Op::V(name, vflags),
+                Fields::Unnamed(_) => Op::VU(name, vflags),
+                Fields::Named(_) => Op::VN(name, vflags),
             }
         };
         ops.push(header);
 
         if !attrs.common.doc.is_empty() {
-            let docs = &attrs.common.doc;
-            ops.push(quote!(#o::Doc(#docs)));
+            ops.push(Op::Doc(attrs.common.doc.clone()));
         }
-        if let Some(dep) = deprecated_op_tokens(o, attrs.common.deprecated.as_ref()) {
-            ops.push(dep);
-        }
+        ops.extend(deprecated_op(attrs.common.deprecated.as_ref()));
         ops.extend(info.runtime_attrs.iter().cloned());
 
         if attrs.skip {
@@ -84,18 +78,17 @@ pub(crate) fn encode_enum_ops(
             // field layout with untyped fields, because Serde may serialize that
             // payload even when Specta hides it, and specta-serde reads the layout to
             // recognise the wire shape.
-            let skip_flag = Literal::u8_unsuffixed(FIELD_SKIP);
             match &variant.fields {
                 Fields::Unit => {}
                 Fields::Unnamed(_) => {
                     for _ in &info.fields {
-                        ops.push(quote!(#o::U(#s::skip, #skip_flag)));
+                        ops.push(Op::U(None, FIELD_SKIP));
                     }
                 }
                 Fields::Named(_) => {
                     for f in &info.fields {
-                        let fname = f.name.as_deref().unwrap_or("");
-                        ops.push(quote!(#o::F(#fname, #s::skip, #skip_flag)));
+                        let fname = f.name.as_deref().unwrap_or("").to_owned();
+                        ops.push(Op::F(fname, None, FIELD_SKIP));
                     }
                 }
             }
@@ -109,17 +102,17 @@ pub(crate) fn encode_enum_ops(
                 build,
             ) {
                 ResolvedTy::Plain { ty, isolate } => {
-                    let flag = Literal::u8_unsuffixed(if isolate { FIELD_ISOLATE } else { 0 });
-                    ops.push(quote!(#o::U(<#ty as #ty_trait>::definition, #flag)));
+                    let flag = if isolate { FIELD_ISOLATE } else { 0 };
+                    ops.push(Op::U(Some(quote!(<#ty as #ty_trait>::definition)), flag));
                 }
                 ResolvedTy::DeclRoot { decl_ty, slots } => {
-                    ops.push(quote!(#o::FD(
-                        "",
-                        ::std::any::type_name::<#decl_ty>,
-                        <#decl_ty as #ty_trait>::definition,
+                    ops.push(Op::FD(
+                        String::new(),
+                        quote!(::std::any::type_name::<#decl_ty>),
+                        quote!(<#decl_ty as #ty_trait>::definition),
                         0,
-                        &[#(#slots),*],
-                    )));
+                        slots,
+                    ));
                 }
             }
         } else {
@@ -165,6 +158,6 @@ pub(crate) fn encode_enum_ops(
         }
     }
 
-    push_resolved_container_ops(&mut ops, o, container_runtime_attrs);
+    push_resolved_container_ops(&mut ops, container_runtime_attrs);
     Ok(ops)
 }

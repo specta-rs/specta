@@ -1,10 +1,10 @@
 //! Hidden runtime builders called by `#[derive(Type)]`.
 //!
-//! Derived implementations describe their shape with `Copy` static tables
-//! instead of emitting imperative builder code per field and variant. Rust
-//! const-promotes those tables into read-only data, so every derived type
-//! compiles to a single call into the non-generic builders here rather than
-//! monomorphising builder chains, drop flags, and cleanup paths per field.
+//! Derived implementations describe their shape as one bytecode string plus
+//! the `fn` pointers it refers to, instead of emitting imperative builder code
+//! per field and variant. Every derived type compiles to a single call into the
+//! non-generic builders here, which decode the string with [`Reader`] rather
+//! than monomorphising builder chains, drop flags, and cleanup paths per field.
 
 #![allow(missing_docs)]
 
@@ -71,22 +71,10 @@ pub type ResolveFn = fn(&mut Types) -> DataType;
 
 /// Function pointer returning a type's [`std::any::type_name`].
 ///
-/// Storing the function pointer rather than calling `type_name::<T>()` inline
-/// lets rustc const-promote every descriptor array into read-only `.data.rel.ro`,
-/// even on stable toolchains where `const_type_name` is not yet stabilized.
+/// Passing the function pointer rather than calling `type_name::<T>()` inline
+/// keeps every table the derive emits const-promotable on stable toolchains,
+/// where `const_type_name` is not yet stabilized.
 pub type TypeNameFn = fn() -> &'static str;
-
-/// Static deprecation payload: `(since, note)`.
-///
-/// Bare `#[deprecated]` uses `(None, "")`, matching the legacy `Deprecated::with_since_note`
-/// encoding emitted by the derive.
-pub type DepSpec = (Option<&'static str>, &'static str);
-
-/// Plain named struct/variant field: `(name, resolve_fn, flags)`.
-pub type PlainNamedField = (&'static str, ResolveFn, u8);
-
-/// Plain unnamed struct/variant field: `(resolve_fn, flags)`.
-pub type PlainUnnamedField = (ResolveFn, u8);
 
 /// Field was declared as `Option<T>` (`specta:nullable`).
 pub const FIELD_NULLABLE: u8 = 1 << 0;
@@ -96,7 +84,7 @@ pub const FIELD_OPTIONAL: u8 = 1 << 1;
 pub const FIELD_INLINE: u8 = 1 << 2;
 /// Field type was overridden (`#[specta(type = ...)]` -> `specta:type_override`).
 pub const FIELD_TYPE_OVERRIDE: u8 = 1 << 3;
-/// Field is skipped (`Field::ty = None`); its resolver is never called.
+/// Field is skipped (`Field::ty = None`). It has no resolver in the `fn` table.
 pub const FIELD_SKIP: u8 = 1 << 4;
 /// Field mentions no enclosing generic parameter and must run in an empty substitution scope.
 pub const FIELD_ISOLATE: u8 = 1 << 5;
@@ -112,6 +100,9 @@ pub const GENERIC_HAS_CONST_PARAM: u8 = 1 << 0;
 pub const GENERIC_INLINE: u8 = 1 << 1;
 /// Container has no used type parameters and isolates its entire body in one empty scope.
 pub const GENERIC_ISOLATE_BODY: u8 = 1 << 2;
+/// A generic parameter declares a default, so the declaration's generic list
+/// is resolved on every call instead of being read when the declaration is built.
+pub const GENERIC_HAS_DEFAULTS: u8 = 1 << 3;
 
 /// Shared generic-parameter placeholder whose name (1..=16 UTF-8 bytes) is packed
 /// little-endian into `N`.
@@ -155,7 +146,7 @@ impl<const N: u128> Type for PH<N> {
     }
 }
 
-/// Placeholder resolver for skipped fields. Never invoked because `FIELD_SKIP` is set.
+/// Placeholder resolver standing in for a skipped field. Never invoked.
 pub fn skip(_: &mut Types) -> DataType {
     unreachable!("skipped field type is never resolved")
 }
@@ -165,30 +156,70 @@ pub fn generic(name: &'static str) -> DataType {
     DataType::Generic(Generic::new(Cow::Borrowed(name)))
 }
 
-/// Const constructor for a plain [`GenericDefinition`] with no default.
-pub const fn gd(name: &'static str) -> GenericDefinition {
-    GenericDefinition::new(Cow::Borrowed(name), None)
-}
-
-/// Static generic-substitution slot descriptor.
+/// Compact parameter descriptor for built-in `impl_ndt!` implementations.
 #[derive(Copy, Clone)]
-pub enum SL<'a> {
-    /// Enclosing parameter slot: `(std::any::type_name::<T>, "T")`.
-    G(TypeNameFn, &'static str),
-    /// Nested compound argument slots.
-    N(&'a [SL<'a>]),
-    /// Concrete argument to step over.
-    S,
+pub(crate) enum BuiltinParam {
+    Resolved(&'static str, TypeNameFn, ResolveFn),
+    Generic(&'static str, TypeNameFn),
 }
 
-/// Flat static bytecode instruction describing a derived container, its variants,
-/// fields, docs, deprecation, and format-agnostic runtime attributes.
+/// Runtime attribute keys the derive emits, addressed by their index.
 ///
-/// Using a single flat `&[Op<'_>]` slice instead of deeply nested slices reduces
-/// rustc promoted MIR bodies from O(fields + variants) to 1 per derive, cutting
-/// `type_check_crate`, `MIR_borrow_checking`, and emitted token volume.
-#[derive(Copy, Clone)]
-pub enum Op<'a> {
+/// Mirrored by `KEYS` in `specta-macros/src/derive/bytecode.rs`; the two crates
+/// are released together (pinned with `=`), so the order only has to agree
+/// within one release.
+const KEYS: &[&str] = &[
+    "specta:type_override",
+    "specta:serde_newtype_skip_ignored",
+    "serde:container:rename_serialize",
+    "serde:container:rename_deserialize",
+    "serde:container:rename_all_serialize",
+    "serde:container:rename_all_deserialize",
+    "serde:container:rename_all_fields_serialize",
+    "serde:container:rename_all_fields_deserialize",
+    "serde:container:tag",
+    "serde:container:content",
+    "serde:container:untagged",
+    "serde:container:default",
+    "serde:container:transparent",
+    "serde:container:deny_unknown_fields",
+    "serde:container:from_type_src",
+    "serde:container:from_resolved",
+    "serde:container:try_from_type_src",
+    "serde:container:try_from_resolved",
+    "serde:container:into_type_src",
+    "serde:container:into_resolved",
+    "serde:container:variant_identifier",
+    "serde:container:field_identifier",
+    "serde:variant:rename_serialize",
+    "serde:variant:rename_deserialize",
+    "serde:variant:aliases",
+    "serde:variant:rename_all_serialize",
+    "serde:variant:rename_all_deserialize",
+    "serde:variant:skip_serializing",
+    "serde:variant:skip_deserializing",
+    "serde:variant:has_serialize_with",
+    "serde:variant:has_deserialize_with",
+    "serde:variant:has_with",
+    "serde:variant:other",
+    "serde:variant:untagged",
+    "serde:field:rename_serialize",
+    "serde:field:rename_deserialize",
+    "serde:field:aliases",
+    "serde:field:default",
+    "serde:field:flatten",
+    "serde:field:skip_serializing",
+    "serde:field:skip_deserializing",
+    "serde:field:skip_serializing_if",
+    "serde:field:has_serialize_with",
+    "serde:field:has_deserialize_with",
+    "serde:field:has_with",
+];
+
+/// One decoded bytecode instruction describing a derived container, its
+/// variants, fields, docs, deprecation, and format-agnostic runtime attributes.
+#[allow(clippy::upper_case_acronyms)]
+enum Op {
     /// Shared identity `(key, version)`. Must appear before the body header when present.
     Key(&'static str, u32),
     /// Unit struct body (`Struct::unit()`). Switches target to `Container`.
@@ -202,7 +233,7 @@ pub enum Op<'a> {
     /// `#[specta(type = T)]` container override: `(resolve_fn, flags)`.
     O(ResolveFn, u8),
     /// `#[specta(type = T)]` container override in declaration: `(type_name_fn, resolve_fn, slots)`.
-    OD(TypeNameFn, ResolveFn, &'a [SL<'a>]),
+    OD(TypeNameFn, ResolveFn, Vec<GenericSubstitutionSlot>),
     /// Switches attribute target back to `Container` (used after fields/variants for
     /// container-level type-resolving attributes such as conversion targets).
     C,
@@ -217,7 +248,13 @@ pub enum Op<'a> {
     /// Unnamed field: `(resolve_fn, flags)`. Switches target to `Field`.
     U(ResolveFn, u8),
     /// Declaration field resolved via `define_root`: `(name, type_name_fn, resolve_fn, flags, slots)`.
-    FD(&'static str, TypeNameFn, ResolveFn, u8, &'a [SL<'a>]),
+    FD(
+        &'static str,
+        TypeNameFn,
+        ResolveFn,
+        u8,
+        Vec<GenericSubstitutionSlot>,
+    ),
     /// Documentation string for the current target (variant or field).
     Doc(&'static str),
     /// Deprecation metadata `(since, note)` for the current target (decl, variant, or field).
@@ -229,7 +266,7 @@ pub enum Op<'a> {
     /// Two keys sharing the same owned `String` value on the current target.
     AS2(&'static str, &'static str, &'static str),
     /// `Vec<String>` attribute on the current target.
-    AL(&'static str, &'static [&'static str]),
+    AL(&'static str, Vec<&'static str>),
     /// Resolved `DataType` attribute on the current target.
     AT(&'static str, ResolveFn),
     /// Resolved `DataType` attribute isolated in an empty substitution scope.
@@ -237,80 +274,321 @@ pub enum Op<'a> {
     /// Resolved `DataType` attribute via `define_root`.
     ATR(&'static str, TypeNameFn, ResolveFn),
     /// Resolved `DataType` attribute via `define_root` with substitution slots.
-    ATS(&'static str, TypeNameFn, ResolveFn, &'a [SL<'a>]),
+    ATS(
+        &'static str,
+        TypeNameFn,
+        ResolveFn,
+        Vec<GenericSubstitutionSlot>,
+    ),
 }
 
-/// Container body descriptor passed by generic / const / inline derives.
-#[derive(Copy, Clone)]
-pub enum Body<'a> {
-    /// Plain named struct (no container/field metadata).
-    NP(&'a [PlainNamedField]),
-    /// Plain unnamed struct (no container/field metadata).
-    UP(&'a [PlainUnnamedField]),
-    /// General bytecode stream (enums, rich/annotated structs, overrides, declarations).
-    Ops(&'a [Op<'a>]),
-}
-
-/// Compact generic instantiation parameter descriptor.
-#[derive(Copy, Clone)]
-pub enum P {
-    /// Resolved parameter: `(name, std::any::type_name::<T>, <T as Type>::definition)`.
-    R(&'static str, TypeNameFn, ResolveFn),
-    /// Unused/skipped parameter.
-    S,
-}
-
-/// Compact parameter descriptor for built-in `impl_ndt!` implementations.
-#[derive(Copy, Clone)]
-pub(crate) enum BuiltinParam {
-    Resolved(&'static str, TypeNameFn, ResolveFn),
-    Generic(&'static str, TypeNameFn),
-}
-
-/// Generic parameter default descriptor (only for containers with generic defaults).
-#[derive(Copy, Clone)]
-pub enum GD<'a> {
-    /// Parameter without a default.
-    P(&'static str),
-    /// Parameter with a plain/isolated default.
-    D(&'static str, ResolveFn, u8),
-    /// Parameter with a `define_root` default (with optional substitution slots).
-    DR(&'static str, TypeNameFn, ResolveFn, &'a [SL<'a>]),
-}
-
-/// Static metadata shared across all instantiations of a generic / const / inline container.
+/// Reads the bytecode string `#[derive(Type)]` emits.
 ///
-/// Embeds [`Id`] (which carries `module_path` and `name`) so `&GM` serves as both
-/// the declaration metadata and its unique static identity without an extra marker
-/// item. Kept as a tuple struct rather than a `const fn` constructor so
-/// `&[GenericDefinition]` arguments stay in static lifetime promotion without
-/// triggering `E0493`.
-pub struct GM<'a>(
-    pub Id,
-    pub Option<(&'static str, u32)>,
-    pub &'static str,
-    pub Option<DepSpec>,
-    pub &'a [Op<'a>],
-    pub &'static [GenericDefinition],
-    pub u8,
-);
-
-fn dep_from_spec((since, note): DepSpec) -> Deprecated {
-    Deprecated::with_since_note(since.map(Cow::Borrowed), Cow::Borrowed(note))
+/// The derive describes a container as one `&'static str` plus the `fn`
+/// pointers it needs instead of as a table of Rust values: a string literal is a
+/// single constant to rustc, while every tuple, enum constructor and string in a
+/// table was its own expression to type-check, borrow-check and const-evaluate.
+///
+/// Numbers are decimal and end in `:`. A string is its byte length followed by
+/// its bytes, so names and docs are borrowed straight out of `code`. Resolvers
+/// and `type_name` functions are taken from `fns`/`tns` in the order they are
+/// encoded. `specta-macros/src/derive/bytecode.rs` is the encoder.
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    code: &'static str,
+    pos: usize,
+    fns: &'a [ResolveFn],
+    tns: &'a [TypeNameFn],
 }
 
-fn convert_slots(slots: &[SL<'_>]) -> Vec<GenericSubstitutionSlot> {
-    slots
-        .iter()
-        .map(|slot| match *slot {
-            SL::G(type_name, generic) => GenericSubstitutionSlot::Generic {
-                name: type_name(),
-                generic: Generic::new(Cow::Borrowed(generic)),
-            },
-            SL::N(nested) => GenericSubstitutionSlot::Nested(convert_slots(nested)),
-            SL::S => GenericSubstitutionSlot::Skip,
-        })
-        .collect()
+impl<'a> Reader<'a> {
+    fn new(code: &'static str, fns: &'a [ResolveFn], tns: &'a [TypeNameFn]) -> Self {
+        Self {
+            code,
+            pos: 0,
+            fns,
+            tns,
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.code.as_bytes().get(self.pos).copied()
+    }
+
+    fn byte(&mut self) -> u8 {
+        let byte = self.code.as_bytes()[self.pos];
+        self.pos += 1;
+        byte
+    }
+
+    fn num(&mut self) -> usize {
+        let mut n = 0;
+        loop {
+            match self.byte() {
+                b':' => return n,
+                digit => n = n * 10 + usize::from(digit - b'0'),
+            }
+        }
+    }
+
+    fn flags(&mut self) -> u8 {
+        self.num() as u8
+    }
+
+    fn str(&mut self) -> &'static str {
+        let len = self.num();
+        let s = &self.code[self.pos..self.pos + len];
+        self.pos += len;
+        s
+    }
+
+    fn opt_str(&mut self) -> Option<&'static str> {
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+            None
+        } else {
+            Some(self.str())
+        }
+    }
+
+    fn key(&mut self) -> &'static str {
+        KEYS[self.num()]
+    }
+
+    fn resolve(&mut self) -> ResolveFn {
+        let (&f, rest) = self.fns.split_first().expect("resolver table is exhausted");
+        self.fns = rest;
+        f
+    }
+
+    fn type_name(&mut self) -> TypeNameFn {
+        let (&f, rest) = self
+            .tns
+            .split_first()
+            .expect("type name table is exhausted");
+        self.tns = rest;
+        f
+    }
+
+    fn slots(&mut self) -> Vec<GenericSubstitutionSlot> {
+        let len = self.num();
+        let mut slots = Vec::with_capacity(len);
+        for _ in 0..len {
+            slots.push(match self.byte() {
+                b'G' => {
+                    let generic = self.str();
+                    GenericSubstitutionSlot::Generic {
+                        name: self.type_name()(),
+                        generic: Generic::new(Cow::Borrowed(generic)),
+                    }
+                }
+                b'N' => GenericSubstitutionSlot::Nested(self.slots()),
+                b'S' => GenericSubstitutionSlot::Skip,
+                _ => unreachable!("invalid substitution slot"),
+            });
+        }
+        slots
+    }
+
+    /// Splits off a section (`len:fns:tns:` followed by `len` bytes) as its own reader.
+    fn section(&mut self) -> Self {
+        let len = self.num();
+        let fn_count = self.num();
+        let tn_count = self.num();
+        let code = &self.code[self.pos..self.pos + len];
+        self.pos += len;
+        let (fns, rest) = self.fns.split_at(fn_count);
+        self.fns = rest;
+        let (tns, rest) = self.tns.split_at(tn_count);
+        self.tns = rest;
+        Self::new(code, fns, tns)
+    }
+
+    /// One generic instantiation parameter: `(name, type_name, definition)`, or
+    /// `None` for a parameter the implementation does not resolve.
+    fn param(&mut self) -> Option<(&'static str, TypeNameFn, ResolveFn)> {
+        match self.byte() {
+            b'R' => {
+                let name = self.str();
+                Some((name, self.type_name(), self.resolve()))
+            }
+            b'S' => None,
+            _ => unreachable!("invalid generic parameter"),
+        }
+    }
+
+    fn is_body_header(&self) -> bool {
+        matches!(self.peek(), Some(b'u' | b'n' | b'g' | b'e' | b'O' | b'Q'))
+    }
+
+    fn op(&mut self) -> Option<Op> {
+        let op = match self.peek()? {
+            b'K' => {
+                self.pos += 1;
+                let key = self.str();
+                Op::Key(key, self.num() as u32)
+            }
+            b'u' => {
+                self.pos += 1;
+                Op::SU
+            }
+            b'n' => {
+                self.pos += 1;
+                Op::SN
+            }
+            b'g' => {
+                self.pos += 1;
+                Op::SG
+            }
+            b'e' => {
+                self.pos += 1;
+                Op::E
+            }
+            b'c' => {
+                self.pos += 1;
+                Op::C
+            }
+            b'O' => {
+                self.pos += 1;
+                let flags = self.flags();
+                Op::O(self.resolve(), flags)
+            }
+            b'Q' => {
+                self.pos += 1;
+                let type_name = self.type_name();
+                let resolve = self.resolve();
+                Op::OD(type_name, resolve, self.slots())
+            }
+            b'V' => {
+                self.pos += 1;
+                let name = self.str();
+                Op::V(name, self.flags())
+            }
+            b'W' => {
+                self.pos += 1;
+                let name = self.str();
+                Op::VU(name, self.flags())
+            }
+            b'X' => {
+                self.pos += 1;
+                let name = self.str();
+                Op::VN(name, self.flags())
+            }
+            b'F' => {
+                self.pos += 1;
+                let name = self.str();
+                let flags = self.flags();
+                Op::F(name, self.field_resolver(flags), flags)
+            }
+            b'U' => {
+                self.pos += 1;
+                let flags = self.flags();
+                Op::U(self.field_resolver(flags), flags)
+            }
+            b'D' => {
+                self.pos += 1;
+                let name = self.str();
+                let flags = self.flags();
+                let type_name = self.type_name();
+                let resolve = self.resolve();
+                Op::FD(name, type_name, resolve, flags, self.slots())
+            }
+            b'd' => {
+                self.pos += 1;
+                Op::Doc(self.str())
+            }
+            b'Z' => {
+                self.pos += 1;
+                let since = self.opt_str();
+                Op::Dep(since, self.str())
+            }
+            b'b' => {
+                self.pos += 1;
+                Op::AB(self.key())
+            }
+            b's' => {
+                self.pos += 1;
+                let key = self.key();
+                Op::AS(key, self.str())
+            }
+            b'S' => {
+                self.pos += 1;
+                let ser = self.key();
+                let de = self.key();
+                Op::AS2(ser, de, self.str())
+            }
+            b'l' => {
+                self.pos += 1;
+                let key = self.key();
+                let len = self.num();
+                Op::AL(key, (0..len).map(|_| self.str()).collect())
+            }
+            b't' => {
+                self.pos += 1;
+                let key = self.key();
+                Op::AT(key, self.resolve())
+            }
+            b'i' => {
+                self.pos += 1;
+                let key = self.key();
+                Op::ATI(key, self.resolve())
+            }
+            b'r' => {
+                self.pos += 1;
+                let key = self.key();
+                let type_name = self.type_name();
+                Op::ATR(key, type_name, self.resolve())
+            }
+            b'R' => {
+                self.pos += 1;
+                let key = self.key();
+                let type_name = self.type_name();
+                let resolve = self.resolve();
+                Op::ATS(key, type_name, resolve, self.slots())
+            }
+            _ => unreachable!("invalid derive bytecode"),
+        };
+        Some(op)
+    }
+
+    /// A skipped field has no resolver in the table.
+    fn field_resolver(&mut self, flags: u8) -> ResolveFn {
+        if flags & FIELD_SKIP != 0 {
+            skip
+        } else {
+            self.resolve()
+        }
+    }
+
+    /// The declaration's generic parameter list. Defaults are resolved here.
+    fn generics(&mut self, types: &mut Types) -> Vec<GenericDefinition> {
+        let len = self.num();
+        let mut generics = Vec::with_capacity(len);
+        for _ in 0..len {
+            let tag = self.byte();
+            let name = self.str();
+            let default = match tag {
+                b'P' => None,
+                b'D' => {
+                    let flags = self.flags();
+                    resolve_plain_ty(types, self.resolve(), flags)
+                }
+                b'R' => {
+                    let type_name = self.type_name();
+                    let resolve = self.resolve();
+                    let slots = self.slots();
+                    resolve_decl_ty(types, type_name, resolve, 0, &slots)
+                }
+                _ => unreachable!("invalid generic definition"),
+            };
+            generics.push(GenericDefinition::new(Cow::Borrowed(name), default));
+        }
+        generics
+    }
+}
+
+fn dep_from_spec(since: Option<&'static str>, note: &'static str) -> Deprecated {
+    Deprecated::with_since_note(since.map(Cow::Borrowed), Cow::Borrowed(note))
 }
 
 fn resolve_plain_ty(types: &mut Types, resolve: ResolveFn, flags: u8) -> Option<DataType> {
@@ -338,7 +616,7 @@ fn resolve_decl_ty(
     type_name: TypeNameFn,
     resolve: ResolveFn,
     flags: u8,
-    slots: &[SL<'_>],
+    slots: &[GenericSubstitutionSlot],
 ) -> Option<DataType> {
     if flags & FIELD_SKIP != 0 {
         return None;
@@ -350,23 +628,20 @@ fn resolve_decl_ty(
             if slots.is_empty() {
                 types.define_root_with(name, resolve)
             } else {
-                let converted = convert_slots(slots);
-                types.with_generic_substitution(&converted, |types| {
-                    types.define_root_with(name, resolve)
-                })
+                types
+                    .with_generic_substitution(slots, |types| types.define_root_with(name, resolve))
             }
         })
     } else if slots.is_empty() {
         types.define_root_with(name, resolve)
     } else {
-        let converted = convert_slots(slots);
-        types.with_generic_substitution(&converted, |types| types.define_root_with(name, resolve))
+        types.with_generic_substitution(slots, |types| types.define_root_with(name, resolve))
     };
 
     Some(dt)
 }
 
-fn apply_attr_op(types: &mut Types, target: &mut Attributes, op: &Op<'_>) {
+fn apply_attr_op(types: &mut Types, target: &mut Attributes, op: &Op) {
     match *op {
         Op::AB(key) => target.insert_bool(key, true),
         Op::AS(key, value) => target.insert(key, value.to_owned()),
@@ -374,7 +649,7 @@ fn apply_attr_op(types: &mut Types, target: &mut Attributes, op: &Op<'_>) {
             target.insert(key1, value.to_owned());
             target.insert(key2, value.to_owned());
         }
-        Op::AL(key, values) => {
+        Op::AL(key, ref values) => {
             let owned: Vec<String> = values.iter().map(|&v| v.to_owned()).collect();
             target.insert(key, owned);
         }
@@ -390,9 +665,8 @@ fn apply_attr_op(types: &mut Types, target: &mut Attributes, op: &Op<'_>) {
             let dt = types.define_root_with(type_name(), resolve);
             target.insert(key, dt);
         }
-        Op::ATS(key, type_name, resolve, slots) => {
-            let converted = convert_slots(slots);
-            let dt = types.with_generic_substitution(&converted, |types| {
+        Op::ATS(key, type_name, resolve, ref slots) => {
+            let dt = types.with_generic_substitution(slots, |types| {
                 types.define_root_with(type_name(), resolve)
             });
             target.insert(key, dt);
@@ -424,56 +698,24 @@ fn build_plain_field(types: &mut Types, resolve: ResolveFn, flags: u8) -> Field 
     build_field_with_ty(ty, flags)
 }
 
-fn build_named_plain_fields(types: &mut Types, fields: &[PlainNamedField]) -> NamedFields {
-    let mut out = Vec::with_capacity(fields.len());
-    for &(name, resolve, flags) in fields {
-        out.push((
-            Cow::Borrowed(name),
-            build_plain_field(types, resolve, flags),
-        ));
-    }
-    NamedFields { fields: out }
-}
-
-fn build_unnamed_plain_fields(types: &mut Types, fields: &[PlainUnnamedField]) -> UnnamedFields {
-    let mut out = Vec::with_capacity(fields.len());
-    for &(resolve, flags) in fields {
-        out.push(build_plain_field(types, resolve, flags));
-    }
-    UnnamedFields { fields: out }
-}
-
-fn is_body_header(op: &Op<'_>) -> bool {
-    matches!(
-        op,
-        Op::SU | Op::SN | Op::SG | Op::E | Op::O(_, _) | Op::OD(_, _, _)
-    )
-}
-
-/// Splits an `Op` stream into `(decl_prefix_ops, body_ops)` and extracts any
-/// leading `Op::Key`.
-fn split_decl_prefix<'a>(
-    ops: &'a [Op<'a>],
-) -> (Option<(&'static str, u32)>, &'a [Op<'a>], &'a [Op<'a>]) {
+/// Reads the ops in front of a non-generic container's body header: its key,
+/// deprecation and declaration attributes.
+fn read_decl_prefix(reader: &mut Reader<'_>) -> (Option<(&'static str, u32)>, Vec<Op>) {
     let mut key = None;
-    let mut body_start = 0;
-    for (i, op) in ops.iter().enumerate() {
-        if is_body_header(op) {
-            body_start = i;
-            break;
-        }
-        if let Op::Key(k, v) = *op {
-            key = Some((k, v));
+    let mut decl_ops = Vec::new();
+    while !reader.is_body_header() {
+        match reader.op().expect("container body header") {
+            Op::Key(k, v) => key = Some((k, v)),
+            op => decl_ops.push(op),
         }
     }
-    (key, &ops[..body_start], &ops[body_start..])
+    (key, decl_ops)
 }
 
-fn apply_decl_ops(types: &mut Types, ndt: &mut NamedDataType, decl_ops: &[Op<'_>]) {
+fn apply_decl_ops(types: &mut Types, ndt: &mut NamedDataType, decl_ops: &[Op]) {
     for op in decl_ops {
         match *op {
-            Op::Key(_, _) => {}
-            Op::Dep(since, note) => ndt.deprecated = Some(dep_from_spec((since, note))),
+            Op::Dep(since, note) => ndt.deprecated = Some(dep_from_spec(since, note)),
             _ => apply_attr_op(types, &mut ndt.attributes, op),
         }
     }
@@ -585,12 +827,12 @@ impl ContainerBuilder {
     }
 }
 
-fn build_ops(types: &mut Types, body_ops: &[Op<'_>]) -> DataType {
-    let Some((header, rest)) = body_ops.split_first() else {
-        unreachable!("body_ops must start with a body header op");
-    };
+/// Builds a container body: a body header op followed by its variants, fields
+/// and attributes.
+fn build_ops(types: &mut Types, mut reader: Reader<'_>) -> DataType {
+    let header = reader.op().expect("body must start with a body header op");
 
-    let mut builder = match *header {
+    let mut builder = match header {
         Op::SU => ContainerBuilder::Struct(Struct::unit()),
         Op::SN => ContainerBuilder::Struct(Struct {
             fields: Fields::Named(NamedFields { fields: Vec::new() }),
@@ -619,19 +861,18 @@ fn build_ops(types: &mut Types, body_ops: &[Op<'_>]) -> DataType {
                 if slots.is_empty() {
                     types.define_root_with(name, resolve)
                 } else {
-                    let converted = convert_slots(slots);
-                    types.with_generic_substitution(&converted, |types| {
+                    types.with_generic_substitution(&slots, |types| {
                         types.define_root_with(name, resolve)
                     })
                 }
             });
         }
-        _ => unreachable!("body_ops must start with a body header op"),
+        _ => unreachable!("body must start with a body header op"),
     };
 
     let mut target = Target::Container;
-    for op in rest {
-        match *op {
+    while let Some(op) = reader.op() {
+        match op {
             Op::C => target = Target::Container,
             Op::V(name, flags) => {
                 builder.push_variant(name, flags, Fields::Unit);
@@ -664,7 +905,7 @@ fn build_ops(types: &mut Types, body_ops: &[Op<'_>]) -> DataType {
                 target = Target::Field;
             }
             Op::FD(name, type_name, resolve, flags, slots) => {
-                let ty = resolve_decl_ty(types, type_name, resolve, flags, slots);
+                let ty = resolve_decl_ty(types, type_name, resolve, flags, &slots);
                 let field = build_field_with_ty(ty, flags);
                 builder.push_decl_field(name, field);
                 target = Target::Field;
@@ -675,7 +916,7 @@ fn build_ops(types: &mut Types, body_ops: &[Op<'_>]) -> DataType {
                 Target::Container => unreachable!("container docs are passed directly"),
             },
             Op::Dep(since, note) => {
-                let dep = Box::new(dep_from_spec((since, note)));
+                let dep = Box::new(dep_from_spec(since, note));
                 match target {
                     Target::Variant => builder.current_variant_mut().deprecated = Some(dep),
                     Target::Field => builder.current_field_mut().deprecated = Some(dep),
@@ -684,13 +925,13 @@ fn build_ops(types: &mut Types, body_ops: &[Op<'_>]) -> DataType {
                     }
                 }
             }
-            _ => {
+            op => {
                 let attrs = match target {
                     Target::Container => builder.container_attrs_mut(),
                     Target::Variant => &mut builder.current_variant_mut().attributes,
                     Target::Field => &mut builder.current_field_mut().attributes,
                 };
-                apply_attr_op(types, attrs, op);
+                apply_attr_op(types, attrs, &op);
             }
         }
     }
@@ -698,42 +939,34 @@ fn build_ops(types: &mut Types, body_ops: &[Op<'_>]) -> DataType {
     builder.into_datatype()
 }
 
-fn build_body(types: &mut Types, body: &Body<'_>) -> DataType {
-    match *body {
-        Body::NP(fields) => DataType::Struct(Struct {
-            fields: Fields::Named(build_named_plain_fields(types, fields)),
-            attributes: Attributes::default(),
-        }),
-        Body::UP(fields) => DataType::Struct(Struct {
-            fields: Fields::Unnamed(build_unnamed_plain_fields(types, fields)),
-            attributes: Attributes::default(),
-        }),
-        Body::Ops(ops) => build_ops(types, ops),
-    }
-}
-
-fn build_body_maybe_isolated(types: &mut Types, body: &Body<'_>, isolate: bool) -> DataType {
+fn build_body_maybe_isolated(types: &mut Types, body: Reader<'_>, isolate: bool) -> DataType {
     if isolate {
-        types.with_generic_substitution(&[], |types| build_body(types, body))
+        types.with_generic_substitution(&[], |types| build_ops(types, body))
     } else {
-        build_body(types, body)
+        build_ops(types, body)
     }
 }
 
-fn collect_identities<'a>(params: &[P], buf: &'a mut [&'static str; 8]) -> Cow<'a, [&'static str]> {
-    let mut len = 0;
+/// Collects the `type_name` identity of every resolved parameter, on the stack
+/// for up to eight parameters.
+fn collect_identities<'a>(
+    mut params: Reader<'_>,
+    len: usize,
+    buf: &'a mut [&'static str; 8],
+) -> Cow<'a, [&'static str]> {
+    let mut used = 0;
     let mut overflow: Option<Vec<&'static str>> = None;
-    for param in params {
-        if let P::R(_, identity_fn, _) = *param {
+    for _ in 0..len {
+        if let Some((_, identity_fn, _)) = params.param() {
             let identity = identity_fn();
             if let Some(vec) = &mut overflow {
                 vec.push(identity);
-            } else if len < buf.len() {
-                buf[len] = identity;
-                len += 1;
+            } else if used < buf.len() {
+                buf[used] = identity;
+                used += 1;
             } else {
-                let mut vec = Vec::with_capacity(params.len());
-                vec.extend_from_slice(&buf[..len]);
+                let mut vec = Vec::with_capacity(len);
+                vec.extend_from_slice(&buf[..used]);
                 vec.push(identity);
                 overflow = Some(vec);
             }
@@ -741,7 +974,7 @@ fn collect_identities<'a>(params: &[P], buf: &'a mut [&'static str; 8]) -> Cow<'
     }
     match overflow {
         Some(vec) => Cow::Owned(vec),
-        None => Cow::Borrowed(&buf[..len]),
+        None => Cow::Borrowed(&buf[..used]),
     }
 }
 
@@ -752,7 +985,7 @@ impl Types {
         marker: &'static Id,
         key: Option<(&'static str, u32)>,
         docs: &'static str,
-        decl_ops: &[Op<'_>],
+        decl_ops: &[Op],
         build: &dyn Fn(&mut Types) -> DataType,
     ) -> DataType {
         let (id, version) = NamedId::static_declaration(marker, key);
@@ -794,80 +1027,101 @@ impl Types {
         })
     }
 
-    /// Registers a plain named struct (no key, deprecation, or container/field metadata).
+    /// Registers a non-generic container described by `code` (see [`Reader`]):
+    /// its docs, any key, deprecation and declaration attributes, then its body.
     #[doc(hidden)]
     #[track_caller]
-    pub fn __define_named_plain(
+    pub fn __define(
         &mut self,
         marker: &'static Id,
-        docs: &'static str,
-        fields: &[PlainNamedField],
+        code: &'static str,
+        fns: &[ResolveFn],
     ) -> DataType {
-        self.define_named_with(marker, None, docs, &[], &|types| {
-            DataType::Struct(Struct {
-                fields: Fields::Named(build_named_plain_fields(types, fields)),
-                attributes: Attributes::default(),
-            })
-        })
+        self.define_code(marker, Reader::new(code, fns, &[]))
     }
 
-    /// Registers a plain unnamed (tuple/newtype/transparent) struct.
+    /// [`Types::__define`] for a container whose bytecode also names types by
+    /// their [`std::any::type_name`].
     #[doc(hidden)]
     #[track_caller]
-    pub fn __define_unnamed_plain(
+    pub fn __define_tn(
         &mut self,
         marker: &'static Id,
-        docs: &'static str,
-        fields: &[PlainUnnamedField],
+        code: &'static str,
+        fns: &[ResolveFn],
+        tns: &[TypeNameFn],
     ) -> DataType {
-        self.define_named_with(marker, None, docs, &[], &|types| {
-            DataType::Struct(Struct {
-                fields: Fields::Unnamed(build_unnamed_plain_fields(types, fields)),
-                attributes: Attributes::default(),
-            })
+        self.define_code(marker, Reader::new(code, fns, tns))
+    }
+
+    #[track_caller]
+    fn define_code(&mut self, marker: &'static Id, mut reader: Reader<'_>) -> DataType {
+        let docs = reader.str();
+        let (key, decl_ops) = read_decl_prefix(&mut reader);
+        self.define_named_with(marker, key, docs, &decl_ops, &|types| {
+            build_ops(types, reader)
         })
     }
 
-    /// Registers a plain unit struct.
+    /// Registers a generic, const-generic, or `#[specta(inline)]` container.
+    ///
+    /// `code` holds the instantiation parameters, then three sections: the
+    /// declaration metadata, the concrete body, and the declaration body (or a
+    /// marker reusing the concrete body's code).
     #[doc(hidden)]
     #[track_caller]
-    pub fn __define_unit_plain(&mut self, marker: &'static Id, docs: &'static str) -> DataType {
-        self.define_named_with(marker, None, docs, &[], &|_| {
-            DataType::Struct(Struct::unit())
-        })
-    }
-
-    /// Registers any non-generic container described by a flat [`Op`] bytecode slice.
-    #[doc(hidden)]
-    #[track_caller]
-    pub fn __define_ops(
+    pub fn __define_generic(
         &mut self,
         marker: &'static Id,
-        docs: &'static str,
-        ops: &[Op<'_>],
+        code: &'static str,
+        fns: &[ResolveFn],
+        tns: &[TypeNameFn],
     ) -> DataType {
-        let (key, decl_ops, body_ops) = split_decl_prefix(ops);
-        self.define_named_with(marker, key, docs, decl_ops, &|types| {
-            build_ops(types, body_ops)
-        })
-    }
+        let mut reader = Reader::new(code, fns, tns);
 
-    #[track_caller]
-    fn define_generic_with(
-        &mut self,
-        meta: &'static GM<'static>,
-        generics: Cow<'static, [GenericDefinition]>,
-        params: &[P],
-        concrete: &Body<'_>,
-        declaration: &Body<'_>,
-    ) -> DataType {
-        let (id, version) = NamedId::static_declaration(&meta.0, meta.1);
-        let has_const_param = meta.6 & GENERIC_HAS_CONST_PARAM != 0;
-        let inline = meta.6 & GENERIC_INLINE != 0;
-        let isolate = meta.6 & GENERIC_ISOLATE_BODY != 0;
+        let param_count = reader.num();
+        let params = reader;
+        for _ in 0..param_count {
+            reader.param();
+        }
+
+        let mut meta = reader.section();
+        let concrete = reader.section();
+        let declaration = match reader.peek() {
+            // The declaration is the concrete body itself.
+            Some(b'=') => concrete,
+            // The declaration reuses the concrete body's code with its own resolvers.
+            Some(b'~') => {
+                let (fns, _) = reader.fns.split_at(concrete.fns.len());
+                let (tns, _) = reader.tns.split_at(concrete.tns.len());
+                Reader::new(concrete.code, fns, tns)
+            }
+            _ => reader.section(),
+        };
+
+        let gflags = meta.flags();
+        let key = match meta.byte() {
+            b'K' => {
+                let key = meta.str();
+                Some((key, meta.num() as u32))
+            }
+            _ => None,
+        };
+        // A default may resolve a type, which has to happen on every call in the
+        // caller's substitution scope. Without defaults the list is read only
+        // when the declaration is built.
+        let resolved_generics = (gflags & GENERIC_HAS_DEFAULTS != 0).then(|| {
+            let generics = meta.generics(self);
+            (generics, meta)
+        });
+
+        let (id, version) = NamedId::static_declaration(marker, key);
+        let has_const_param = gflags & GENERIC_HAS_CONST_PARAM != 0;
+        let inline = gflags & GENERIC_INLINE != 0;
+        let isolate = gflags & GENERIC_ISOLATE_BODY != 0;
 
         let mut id_buf = [""; 8];
-        let identities = collect_identities(params, &mut id_buf);
+        let identities = collect_identities(params, param_count, &mut id_buf);
         let identities: &[&'static str] = &identities;
 
         let build_concrete =
@@ -892,11 +1146,12 @@ impl Types {
         }
 
         let generic_substitution_base = self.generic_substitution_cursor();
-        let mut instantiation_generics = Vec::with_capacity(params.len());
+        let mut instantiation_generics = Vec::with_capacity(param_count);
         let mut id_idx = 0;
-        for param in params {
-            match *param {
-                P::R(name, _, definition) => {
+        let mut params = params;
+        for _ in 0..param_count {
+            match params.param() {
+                Some((name, _, definition)) => {
                     let identity = identities[id_idx];
                     id_idx += 1;
                     instantiation_generics.push((
@@ -904,13 +1159,13 @@ impl Types {
                         self.define_param_with(identity, definition),
                     ));
                 }
-                P::S => self.skip_param_slot(),
+                None => self.skip_param_slot(),
             }
         }
 
         if !inline && !self.should_inline && self.is_completed(&id, version) {
             // `NamedDataType::init` rewinds the substitution scope to the base
-            // before checking the slot and `define_generic_with` restores it to
+            // before checking the slot and the generic definition restores it to
             // the position the parameters left. A build that does not run still
             // performs both rewinds, clearing the consumed flags in that range,
             // so do the same here.
@@ -932,13 +1187,24 @@ impl Types {
 
         let run = |types: &mut Types| {
             let build_ndt = |types: &mut Types, ndt: &mut NamedDataType| {
-                ndt.name = Cow::Borrowed(meta.0.name);
-                ndt.module_path = Cow::Borrowed(meta.0.module_path);
-                ndt.generics = generics.clone();
-                ndt.docs = Cow::Borrowed(meta.2);
-                ndt.deprecated = meta.3.map(dep_from_spec);
-                for op in meta.4 {
-                    apply_attr_op(types, &mut ndt.attributes, op);
+                let (generics, mut meta) = match &resolved_generics {
+                    Some((generics, meta)) => (generics.clone(), *meta),
+                    None => {
+                        let mut meta = meta;
+                        (meta.generics(types), meta)
+                    }
+                };
+                ndt.name = Cow::Borrowed(marker.name);
+                ndt.module_path = Cow::Borrowed(marker.module_path);
+                ndt.generics = Cow::Owned(generics);
+                ndt.docs = Cow::Borrowed(meta.str());
+                if meta.peek() == Some(b'-') {
+                    meta.byte();
+                } else if let Some(Op::Dep(since, note)) = meta.op() {
+                    ndt.deprecated = Some(dep_from_spec(since, note));
+                }
+                while let Some(op) = meta.op() {
+                    apply_attr_op(types, &mut ndt.attributes, &op);
                 }
                 if !inline {
                     ndt.ty = Some(build_decl(types));
@@ -968,47 +1234,7 @@ impl Types {
             run(self)
         }
     }
-
-    /// Registers a generic, const-generic, or `#[specta(inline)]` container with static generic definitions.
-    #[doc(hidden)]
-    #[track_caller]
-    pub fn __define_generic(
-        &mut self,
-        meta: &'static GM<'static>,
-        params: &[P],
-        concrete: &Body<'_>,
-        declaration: &Body<'_>,
-    ) -> DataType {
-        self.define_generic_with(meta, Cow::Borrowed(meta.5), params, concrete, declaration)
-    }
-
-    /// Registers a generic container whose generic parameters declare defaults.
-    #[doc(hidden)]
-    #[track_caller]
-    pub fn __define_generic_defaults(
-        &mut self,
-        meta: &'static GM<'static>,
-        defaults: &[GD<'_>],
-        params: &[P],
-        concrete: &Body<'_>,
-        declaration: &Body<'_>,
-    ) -> DataType {
-        let mut resolved = Vec::with_capacity(defaults.len());
-        for def in defaults {
-            let (name, default) = match *def {
-                GD::P(name) => (name, None),
-                GD::D(name, resolve, flags) => (name, resolve_plain_ty(self, resolve, flags)),
-                GD::DR(name, type_name, resolve, slots) => {
-                    (name, resolve_decl_ty(self, type_name, resolve, 0, slots))
-                }
-            };
-            resolved.push(GenericDefinition::new(Cow::Borrowed(name), default));
-        }
-
-        self.define_generic_with(meta, Cow::Owned(resolved), params, concrete, declaration)
-    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

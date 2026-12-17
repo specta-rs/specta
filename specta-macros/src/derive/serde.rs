@@ -9,13 +9,13 @@
 //! attribute. Interpretation stays in `specta-serde`. See
 //! <https://github.com/specta-rs/specta/issues/590>.
 
-use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, LitStr, Meta, Result, Type, meta::ParseNestedMeta};
 
 use super::{
     GenericsContext, Names,
     attr::parse::is_attr_skipped,
+    bytecode::Op,
     generics::{ResolvedTy, resolve_ty_spec},
 };
 
@@ -427,28 +427,20 @@ fn parse_lit_str(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
 /// after the body header) and type-resolving conversion ops (emitted after fields/variants).
 #[derive(Default)]
 pub(crate) struct ContainerRuntimeAttrs {
-    pub(crate) static_ops: Vec<TokenStream>,
-    pub(crate) resolved_ops: Vec<TokenStream>,
+    pub(crate) static_ops: Vec<Op>,
+    pub(crate) resolved_ops: Vec<Op>,
 }
 
-impl ContainerRuntimeAttrs {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.static_ops.is_empty() && self.resolved_ops.is_empty()
-    }
-}
-
-/// Lowers already-parsed container serde attributes into `#o::A*` bytecode ops.
+/// Lowers already-parsed container serde attributes into attribute ops.
 pub(crate) fn container_attr_entries(
     names: &Names,
     attrs: &ContainerAttrs,
     conversions: Conversions<'_>,
 ) -> ContainerRuntimeAttrs {
-    let o = &names.op;
     let mut static_ops = Vec::new();
     let mut resolved_ops = Vec::new();
     push_str_pair(
         &mut static_ops,
-        o,
         "serde:container:rename_serialize",
         "serde:container:rename_deserialize",
         attrs.rename_serialize.as_deref(),
@@ -456,7 +448,6 @@ pub(crate) fn container_attr_entries(
     );
     push_rule_pair(
         &mut static_ops,
-        o,
         "serde:container:rename_all_serialize",
         "serde:container:rename_all_deserialize",
         attrs.rename_all_serialize,
@@ -464,40 +455,26 @@ pub(crate) fn container_attr_entries(
     );
     push_rule_pair(
         &mut static_ops,
-        o,
         "serde:container:rename_all_fields_serialize",
         "serde:container:rename_all_fields_deserialize",
         attrs.rename_all_fields_serialize,
         attrs.rename_all_fields_deserialize,
     );
+    push_opt_str(&mut static_ops, "serde:container:tag", attrs.tag.as_deref());
     push_opt_str(
         &mut static_ops,
-        o,
-        "serde:container:tag",
-        attrs.tag.as_deref(),
-    );
-    push_opt_str(
-        &mut static_ops,
-        o,
         "serde:container:content",
         attrs.content.as_deref(),
     );
+    push_bool(&mut static_ops, "serde:container:untagged", attrs.untagged);
+    push_bool(&mut static_ops, "serde:container:default", attrs.default);
     push_bool(
         &mut static_ops,
-        o,
-        "serde:container:untagged",
-        attrs.untagged,
-    );
-    push_bool(&mut static_ops, o, "serde:container:default", attrs.default);
-    push_bool(
-        &mut static_ops,
-        o,
         "serde:container:transparent",
         attrs.transparent,
     );
     push_bool(
         &mut static_ops,
-        o,
         "serde:container:deny_unknown_fields",
         attrs.deny_unknown_fields,
     );
@@ -530,13 +507,11 @@ pub(crate) fn container_attr_entries(
     );
     push_bool(
         &mut static_ops,
-        o,
         "serde:container:variant_identifier",
         attrs.variant_identifier,
     );
     push_bool(
         &mut static_ops,
-        o,
         "serde:container:field_identifier",
         attrs.field_identifier,
     );
@@ -547,22 +522,19 @@ pub(crate) fn container_attr_entries(
     }
 }
 
-/// Lowers already-parsed variant serde attributes into `#o::A*` bytecode ops.
-pub(crate) fn variant_attr_entries(names: &Names, attrs: &VariantAttrs) -> Vec<TokenStream> {
-    let o = &names.op;
+/// Lowers already-parsed variant serde attributes into attribute ops.
+pub(crate) fn variant_attr_entries(attrs: &VariantAttrs) -> Vec<Op> {
     let mut entries = Vec::new();
     push_str_pair(
         &mut entries,
-        o,
         "serde:variant:rename_serialize",
         "serde:variant:rename_deserialize",
         attrs.rename_serialize.as_deref(),
         attrs.rename_deserialize.as_deref(),
     );
-    push_vec_str(&mut entries, o, "serde:variant:aliases", &attrs.aliases);
+    push_vec_str(&mut entries, "serde:variant:aliases", &attrs.aliases);
     push_rule_pair(
         &mut entries,
-        o,
         "serde:variant:rename_all_serialize",
         "serde:variant:rename_all_deserialize",
         attrs.rename_all_serialize,
@@ -570,105 +542,92 @@ pub(crate) fn variant_attr_entries(names: &Names, attrs: &VariantAttrs) -> Vec<T
     );
     push_bool(
         &mut entries,
-        o,
         "serde:variant:skip_serializing",
         attrs.skip_serializing,
     );
     push_bool(
         &mut entries,
-        o,
         "serde:variant:skip_deserializing",
         attrs.skip_deserializing,
     );
     push_bool(
         &mut entries,
-        o,
         "serde:variant:has_serialize_with",
         attrs.has_serialize_with,
     );
     push_bool(
         &mut entries,
-        o,
         "serde:variant:has_deserialize_with",
         attrs.has_deserialize_with,
     );
-    push_bool(&mut entries, o, "serde:variant:has_with", attrs.has_with);
-    push_bool(&mut entries, o, "serde:variant:other", attrs.other);
-    push_bool(&mut entries, o, "serde:variant:untagged", attrs.untagged);
+    push_bool(&mut entries, "serde:variant:has_with", attrs.has_with);
+    push_bool(&mut entries, "serde:variant:other", attrs.other);
+    push_bool(&mut entries, "serde:variant:untagged", attrs.untagged);
 
     entries
 }
 
-/// Lowers already-parsed field serde attributes into `#o::A*` bytecode ops.
-pub(crate) fn field_attr_entries(names: &Names, attrs: &FieldAttrs) -> Vec<TokenStream> {
-    let o = &names.op;
+/// Lowers already-parsed field serde attributes into attribute ops.
+pub(crate) fn field_attr_entries(attrs: &FieldAttrs) -> Vec<Op> {
     let mut entries = Vec::new();
     push_str_pair(
         &mut entries,
-        o,
         "serde:field:rename_serialize",
         "serde:field:rename_deserialize",
         attrs.rename_serialize.as_deref(),
         attrs.rename_deserialize.as_deref(),
     );
-    push_vec_str(&mut entries, o, "serde:field:aliases", &attrs.aliases);
-    push_bool(&mut entries, o, "serde:field:default", attrs.default);
-    push_bool(&mut entries, o, "serde:field:flatten", attrs.flatten);
+    push_vec_str(&mut entries, "serde:field:aliases", &attrs.aliases);
+    push_bool(&mut entries, "serde:field:default", attrs.default);
+    push_bool(&mut entries, "serde:field:flatten", attrs.flatten);
     push_bool(
         &mut entries,
-        o,
         "serde:field:skip_serializing",
         attrs.skip_serializing,
     );
     push_bool(
         &mut entries,
-        o,
         "serde:field:skip_deserializing",
         attrs.skip_deserializing,
     );
     push_opt_str(
         &mut entries,
-        o,
         "serde:field:skip_serializing_if",
         attrs.skip_serializing_if.as_deref(),
     );
     push_bool(
         &mut entries,
-        o,
         "serde:field:has_serialize_with",
         attrs.has_serialize_with,
     );
     push_bool(
         &mut entries,
-        o,
         "serde:field:has_deserialize_with",
         attrs.has_deserialize_with,
     );
-    push_bool(&mut entries, o, "serde:field:has_with", attrs.has_with);
+    push_bool(&mut entries, "serde:field:has_with", attrs.has_with);
 
     entries
 }
 
 fn push_str_pair(
-    entries: &mut Vec<TokenStream>,
-    o: &syn::Ident,
+    entries: &mut Vec<Op>,
     ser_key: &'static str,
     de_key: &'static str,
     ser: Option<&str>,
     de: Option<&str>,
 ) {
     match (ser, de) {
-        (Some(a), Some(b)) if a == b => entries.push(quote!(#o::AS2(#ser_key, #de_key, #a))),
+        (Some(a), Some(b)) if a == b => entries.push(Op::AS2(ser_key, de_key, a.to_owned())),
         (ser, de) => {
-            push_opt_str(entries, o, ser_key, ser);
-            push_opt_str(entries, o, de_key, de);
+            push_opt_str(entries, ser_key, ser);
+            push_opt_str(entries, de_key, de);
         }
     }
 }
 
 fn push_rule_pair(
-    entries: &mut Vec<TokenStream>,
-    o: &syn::Ident,
+    entries: &mut Vec<Op>,
     ser_key: &'static str,
     de_key: &'static str,
     ser: Option<RenameRule>,
@@ -676,7 +635,6 @@ fn push_rule_pair(
 ) {
     push_str_pair(
         entries,
-        o,
         ser_key,
         de_key,
         ser.map(RenameRule::as_str),
@@ -684,37 +642,27 @@ fn push_rule_pair(
     );
 }
 
-fn push_opt_str(
-    entries: &mut Vec<TokenStream>,
-    o: &syn::Ident,
-    key: &'static str,
-    value: Option<&str>,
-) {
+fn push_opt_str(entries: &mut Vec<Op>, key: &'static str, value: Option<&str>) {
     if let Some(value) = value {
-        entries.push(quote!(#o::AS(#key, #value)));
+        entries.push(Op::AS(key, value.to_owned()));
     }
 }
 
-fn push_vec_str(
-    entries: &mut Vec<TokenStream>,
-    o: &syn::Ident,
-    key: &'static str,
-    values: &[String],
-) {
+fn push_vec_str(entries: &mut Vec<Op>, key: &'static str, values: &[String]) {
     if !values.is_empty() {
-        entries.push(quote!(#o::AL(#key, &[#(#values),*])));
+        entries.push(Op::AL(key, values.to_vec()));
     }
 }
 
-fn push_bool(entries: &mut Vec<TokenStream>, o: &syn::Ident, key: &'static str, value: bool) {
+fn push_bool(entries: &mut Vec<Op>, key: &'static str, value: bool) {
     if value {
-        entries.push(quote!(#o::AB(#key)));
+        entries.push(Op::AB(key));
     }
 }
 
 fn push_opt_conversion(
-    static_ops: &mut Vec<TokenStream>,
-    resolved_ops: &mut Vec<TokenStream>,
+    static_ops: &mut Vec<Op>,
+    resolved_ops: &mut Vec<Op>,
     names: &Names,
     src_key: &'static str,
     resolved_key: &'static str,
@@ -725,10 +673,8 @@ fn push_opt_conversion(
         return;
     };
 
-    let o = &names.op;
     let ty_trait = &names.ty;
-    let type_src = &value.type_src;
-    static_ops.push(quote!(#o::AS(#src_key, #type_src)));
+    static_ops.push(Op::AS(src_key, value.type_src.clone()));
 
     let Conversions::Resolve(generics) = conversions else {
         return;
@@ -743,33 +689,27 @@ fn push_opt_conversion(
         Some((used_generic_types, bounded_params, build)) => {
             match resolve_ty_spec(names, &value.ty, used_generic_types, bounded_params, build) {
                 ResolvedTy::Plain { ty, isolate } => {
+                    let resolve = quote!(<#ty as #ty_trait>::definition);
                     if isolate {
-                        quote!(#o::ATI(#resolved_key, <#ty as #ty_trait>::definition))
+                        Op::ATI(resolved_key, resolve)
                     } else {
-                        quote!(#o::AT(#resolved_key, <#ty as #ty_trait>::definition))
+                        Op::AT(resolved_key, resolve)
                     }
                 }
                 ResolvedTy::DeclRoot { decl_ty, slots } => {
+                    let type_name = quote!(::std::any::type_name::<#decl_ty>);
+                    let resolve = quote!(<#decl_ty as #ty_trait>::definition);
                     if slots.is_empty() {
-                        quote!(#o::ATR(
-                            #resolved_key,
-                            ::std::any::type_name::<#decl_ty>,
-                            <#decl_ty as #ty_trait>::definition,
-                        ))
+                        Op::ATR(resolved_key, type_name, resolve)
                     } else {
-                        quote!(#o::ATS(
-                            #resolved_key,
-                            ::std::any::type_name::<#decl_ty>,
-                            <#decl_ty as #ty_trait>::definition,
-                            &[#(#slots),*],
-                        ))
+                        Op::ATS(resolved_key, type_name, resolve, slots)
                     }
                 }
             }
         }
         None => {
             let ty = &value.ty;
-            quote!(#o::AT(#resolved_key, <#ty as #ty_trait>::definition))
+            Op::AT(resolved_key, quote!(<#ty as #ty_trait>::definition))
         }
     };
 

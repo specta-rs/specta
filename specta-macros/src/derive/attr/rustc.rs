@@ -1,10 +1,9 @@
 use std::borrow::Cow;
 
-use proc_macro2::TokenStream;
-use quote::quote;
 use syn::{Expr, ExprLit, Lit, Meta, Result, spanned::Spanned};
 
 use super::parse::{attr_ident, is_attr_skipped};
+use crate::derive::bytecode::Op;
 
 // Copy of `specta/src/datatype/named.rs`
 #[derive(Clone)]
@@ -152,35 +151,11 @@ fn skip_meta_value(meta: &syn::meta::ParseNestedMeta<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Encodes `Option<&Deprecated>` as a `Copy` `Option<DepSpec>` literal:
-/// `None` or `Some((Option<&'static str>, &'static str))`.
-///
-/// The generated code keeps this inside a `static` descriptor table so a
-/// `definition` body does not build an owned `Option<Deprecated>` temporary
-/// (and the drop flag, drop glue, and cleanup path that come with it) once
-/// per monomorphisation.
-pub(crate) fn deprecated_spec_tokens(deprecated: Option<&Deprecated>) -> TokenStream {
-    let Some(Deprecated { note, since }) = deprecated else {
-        return quote!(None);
-    };
-    let since = match since.as_deref() {
-        Some(v) => quote!(Some(#v)),
-        None => quote!(None),
-    };
-    let note = note.as_deref().unwrap_or("");
-    quote!(Some((#since, #note)))
-}
-
-/// Encodes `Option<&Deprecated>` as an `#op::Dep(since, note)` bytecode op when present.
-pub(crate) fn deprecated_op_tokens(
-    op: &syn::Ident,
-    deprecated: Option<&Deprecated>,
-) -> Option<TokenStream> {
+/// Encodes `Option<&Deprecated>` as a `Dep(since, note)` op when present.
+pub(crate) fn deprecated_op(deprecated: Option<&Deprecated>) -> Option<Op> {
     let Deprecated { note, since } = deprecated?;
-    let since = match since.as_deref() {
-        Some(v) => quote!(Some(#v)),
-        None => quote!(None),
-    };
-    let note = note.as_deref().unwrap_or("");
-    Some(quote!(#op::Dep(#since, #note)))
+    Some(Op::Dep(
+        since.as_deref().map(str::to_owned),
+        note.as_deref().unwrap_or("").to_owned(),
+    ))
 }

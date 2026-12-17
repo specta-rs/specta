@@ -1,63 +1,17 @@
 use std::borrow::Cow;
 
-use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 use syn::Type;
 
-use crate::derive::attr::deprecated_op_tokens;
+use crate::derive::attr::deprecated_op;
 
 use super::{
     FIELD_INLINE, FIELD_ISOLATE, FIELD_NULLABLE, FIELD_OPTIONAL, FIELD_SKIP, FIELD_TYPE_OVERRIDE,
     Names,
-    generics::{
-        BuildKind, ResolvedTy, TypeScan, bare_param, pack_placeholder_name, resolve_ty_spec,
-        type_with_inferred_ref_lifetimes,
-    },
+    bytecode::Op,
+    generics::{BuildKind, ResolvedTy, resolve_ty_spec, type_with_inferred_ref_lifetimes},
     r#struct::FieldInfo,
 };
-
-/// Whether `field` carries no docs, deprecation, or extra runtime attributes.
-pub(crate) fn field_has_no_rich_meta(field: &FieldInfo) -> bool {
-    field.attrs.common.doc.is_empty()
-        && field.attrs.common.deprecated.is_none()
-        && field.runtime_attrs.is_empty()
-        && !field.attrs.serde_newtype_skip_ignored
-}
-
-/// Whether `field` can be lowered into a plain tuple (`(&str, fn, u8)` or `(fn, u8)`).
-pub(crate) fn field_is_plain(
-    field: &FieldInfo,
-    field_ty: &Type,
-    used_generic_types: &[&syn::Ident],
-    bounded_params: &[&syn::Ident],
-    build: BuildKind,
-) -> bool {
-    if !field_has_no_rich_meta(field) {
-        return false;
-    }
-    if build == BuildKind::Concrete || used_generic_types.is_empty() || field.attrs.skip {
-        return true;
-    }
-
-    let ty = field.attrs.r#type.as_ref().unwrap_or(field_ty);
-    if bare_param(ty, used_generic_types)
-        .is_some_and(|ident| pack_placeholder_name(&ident.to_string()).is_some())
-    {
-        return true;
-    }
-
-    let scan = TypeScan::of(ty, used_generic_types);
-    if scan.mentions_nothing() {
-        return true;
-    }
-    if scan.opaque {
-        return false;
-    }
-    scan.mentioned()
-        .iter()
-        .all(|ident| !bounded_params.contains(ident))
-}
-
 fn base_flags(field: &FieldInfo, field_ty: &Type) -> u8 {
     let attrs = &field.attrs;
     let mut flags: u8 = 0;
@@ -104,56 +58,10 @@ fn effective_field_ty<'a>(
     }
 }
 
-/// Encodes a field known to be plain into `("name", <T as __T>::definition, flags)`
-/// or `(<T as __T>::definition, flags)`.
-pub(crate) fn encode_field_plain(
-    names: &Names,
-    field: &FieldInfo,
-    field_ty: &Type,
-    name: Option<&str>,
-    used_generic_types: &[&syn::Ident],
-    bounded_params: &[&syn::Ident],
-    build: BuildKind,
-    has_lifetimes: bool,
-) -> TokenStream {
-    let ty_trait = &names.ty;
-    let s = &names.internal;
-    let mut flags = base_flags(field, field_ty);
-
-    if field.attrs.skip {
-        // A skipped field never enters the datatype graph, so its type is not
-        // resolved at all.
-        let flags_lit = Literal::u8_unsuffixed(flags);
-        return match name {
-            Some(n) => quote!((#n, #s::skip, #flags_lit)),
-            None => quote!((#s::skip, #flags_lit)),
-        };
-    }
-
-    let effective_ty = effective_field_ty(field, field_ty, has_lifetimes);
-    let ResolvedTy::Plain { ty, isolate } = resolve_ty_spec(
-        names,
-        &effective_ty,
-        used_generic_types,
-        bounded_params,
-        build,
-    ) else {
-        unreachable!("field_is_plain guarantees ResolvedTy::Plain");
-    };
-
-    if isolate {
-        flags |= FIELD_ISOLATE;
-    }
-    let flags_lit = Literal::u8_unsuffixed(flags);
-    match name {
-        Some(n) => quote!((#n, <#ty as #ty_trait>::definition, #flags_lit)),
-        None => quote!((<#ty as #ty_trait>::definition, #flags_lit)),
-    }
-}
-
-/// Appends flat `#o::*` bytecode ops for a field into `ops`.
+/// Appends the ops describing a field into `ops`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_field_ops(
-    ops: &mut Vec<TokenStream>,
+    ops: &mut Vec<Op>,
     names: &Names,
     field: &FieldInfo,
     field_ty: &Type,
@@ -165,17 +73,14 @@ pub(crate) fn push_field_ops(
 ) {
     let attrs = &field.attrs;
     let ty_trait = &names.ty;
-    let s = &names.internal;
-    let o = &names.op;
     let mut flags = base_flags(field, field_ty);
 
     if attrs.skip {
         // A skipped field never enters the datatype graph, so its type is not
         // resolved at all.
-        let flags_lit = Literal::u8_unsuffixed(flags);
         ops.push(match name {
-            Some(n) => quote!(#o::F(#n, #s::skip, #flags_lit)),
-            None => quote!(#o::U(#s::skip, #flags_lit)),
+            Some(n) => Op::F(n.to_owned(), None, flags),
+            None => Op::U(None, flags),
         });
     } else {
         let effective_ty = effective_field_ty(field, field_ty, has_lifetimes);
@@ -190,39 +95,33 @@ pub(crate) fn push_field_ops(
                 if isolate {
                     flags |= FIELD_ISOLATE;
                 }
-                let flags_lit = Literal::u8_unsuffixed(flags);
+                let resolve = Some(quote!(<#ty as #ty_trait>::definition));
                 ops.push(match name {
-                    Some(n) => quote!(#o::F(#n, <#ty as #ty_trait>::definition, #flags_lit)),
-                    None => quote!(#o::U(<#ty as #ty_trait>::definition, #flags_lit)),
+                    Some(n) => Op::F(n.to_owned(), resolve, flags),
+                    None => Op::U(resolve, flags),
                 });
             }
             ResolvedTy::DeclRoot { decl_ty, slots } => {
-                let flags_lit = Literal::u8_unsuffixed(flags);
-                let field_name = name.unwrap_or("");
-                ops.push(quote!(#o::FD(
-                    #field_name,
-                    ::std::any::type_name::<#decl_ty>,
-                    <#decl_ty as #ty_trait>::definition,
-                    #flags_lit,
-                    &[#(#slots),*],
-                )));
+                ops.push(Op::FD(
+                    name.unwrap_or("").to_owned(),
+                    quote!(::std::any::type_name::<#decl_ty>),
+                    quote!(<#decl_ty as #ty_trait>::definition),
+                    flags,
+                    slots,
+                ));
             }
         }
     }
 
     if !attrs.common.doc.is_empty() {
-        let docs = &attrs.common.doc;
-        ops.push(quote!(#o::Doc(#docs)));
+        ops.push(Op::Doc(attrs.common.doc.clone()));
     }
-    if let Some(dep) = deprecated_op_tokens(o, attrs.common.deprecated.as_ref()) {
-        ops.push(dep);
-    }
+    ops.extend(deprecated_op(attrs.common.deprecated.as_ref()));
     ops.extend(field.runtime_attrs.iter().cloned());
     if attrs.serde_newtype_skip_ignored {
-        ops.push(quote!(#o::AB("specta:serde_newtype_skip_ignored")));
+        ops.push(Op::AB("specta:serde_newtype_skip_ignored"));
     }
 }
-
 /// Whether a type is syntactically the standard `Option<T>`.
 ///
 /// A bare single-segment `Option` is assumed to be the prelude's (a local
