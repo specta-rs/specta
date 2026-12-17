@@ -1269,6 +1269,32 @@ mod tests {
     }
 
     #[test]
+    fn reader_decodes_numbers_strings_and_sections() {
+        // A string may contain the `:` and digits the framing uses.
+        let mut reader = Reader::new("12:3:a:1-5:hello3:0:0:XYZ+", &[], &[]);
+        assert_eq!(reader.num(), 12);
+        assert_eq!(reader.str(), "a:1");
+        assert_eq!(reader.opt_str(), None);
+        assert_eq!(reader.opt_str(), Some("hello"));
+        let section = reader.section();
+        assert_eq!(section.code, "XYZ");
+        assert_eq!(reader.peek(), Some(b'+'));
+    }
+
+    #[test]
+    fn derive_source_splits_at_the_first_nul() {
+        // Docs in the bytecode may contain NULs; the path cannot.
+        assert_eq!(
+            split_source("my_crate::module::Name\0doc\0more"),
+            ("my_crate::module::Name", "doc\0more"),
+        );
+        assert_eq!(
+            split_path("my_crate::module::Name"),
+            ("my_crate::module", "Name")
+        );
+    }
+
+    #[test]
     fn static_id_addresses_are_distinct() {
         static A: Id = Id::new("Twin");
         static B: Id = Id::new("Twin");
