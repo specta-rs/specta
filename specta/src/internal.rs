@@ -562,11 +562,16 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Splits a derive's `module_path::Name\0code` source into the path and the bytecode.
+/// Splits a derive's `len:code` + `module_path::Name` source into the path and
+/// the bytecode.
+///
+/// The bytecode comes first because the derive cannot know the module path
+/// (`concat!(module_path!(), ..)` appends it), and its length prefix finds the
+/// path without scanning.
 fn split_source(source: &'static str) -> (&'static str, &'static str) {
-    source
-        .split_once('\0')
-        .expect("derive source holds its path and bytecode")
+    let mut reader = Reader::new(source, &[], &[]);
+    let code = reader.str();
+    (&source[reader.pos..], code)
 }
 
 /// Splits `module_path::Name` into its module path and name.
@@ -685,18 +690,14 @@ fn build_plain_field(types: &mut Types, resolve: ResolveFn, flags: u8) -> Field 
     build_field_with_ty(ty, flags)
 }
 
-/// Reads the ops in front of a non-generic container's body header: its key,
+/// Reads the ops in front of a non-generic container's body header: its
 /// deprecation and declaration attributes.
-fn read_decl_prefix(reader: &mut Reader<'_>) -> (Option<(&'static str, u32)>, Vec<Op>) {
-    let mut key = None;
+fn read_decl_prefix(reader: &mut Reader<'_>) -> Vec<Op> {
     let mut decl_ops = Vec::new();
     while !reader.is_body_header() {
-        match reader.op().expect("container body header") {
-            Op::Key(k, v) => key = Some((k, v)),
-            op => decl_ops.push(op),
-        }
+        decl_ops.push(reader.op().expect("container body header"));
     }
-    (key, decl_ops)
+    decl_ops
 }
 
 fn apply_decl_ops(types: &mut Types, ndt: &mut NamedDataType, decl_ops: &[Op]) {
@@ -934,48 +935,52 @@ fn build_body_maybe_isolated(types: &mut Types, body: Reader<'_>, isolate: bool)
     }
 }
 
-/// Collects the `type_name` identity of every resolved parameter, on the stack
-/// for up to eight parameters.
-fn collect_identities<'a>(
-    mut params: Reader<'_>,
-    len: usize,
-    buf: &'a mut [&'static str; 8],
-) -> Cow<'a, [&'static str]> {
-    let mut used = 0;
-    let mut overflow: Option<Vec<&'static str>> = None;
-    for _ in 0..len {
-        if let Some((_, identity_fn, _)) = params.param() {
-            let identity = identity_fn();
-            if let Some(vec) = &mut overflow {
-                vec.push(identity);
-            } else if used < buf.len() {
-                buf[used] = identity;
-                used += 1;
-            } else {
-                let mut vec = Vec::with_capacity(len);
-                vec.extend_from_slice(&buf[..used]);
-                vec.push(identity);
-                overflow = Some(vec);
-            }
+/// Generic parameters decoded on the stack before falling back to the heap.
+const PARAM_STACK: usize = 8;
+
+/// A generic container's concrete and declaration bodies, which follow its
+/// metadata section: the concrete body, then the declaration body or a marker
+/// reusing the concrete body's code.
+fn read_bodies(mut reader: Reader<'_>) -> (Reader<'_>, Reader<'_>) {
+    reader.section();
+    let concrete = reader.section();
+    let declaration = match reader.peek() {
+        // The declaration is the concrete body itself.
+        Some(b'=') => concrete,
+        // The declaration reuses the concrete body's code with its own resolvers.
+        Some(b'~') => {
+            let (fns, _) = reader.fns.split_at(concrete.fns.len());
+            let (tns, _) = reader.tns.split_at(concrete.tns.len());
+            Reader::new(concrete.code, fns, tns)
         }
-    }
-    match overflow {
-        Some(vec) => Cow::Owned(vec),
-        None => Cow::Borrowed(&buf[..used]),
-    }
+        _ => reader.section(),
+    };
+    (concrete, declaration)
 }
 
 impl Types {
+    /// Registers a non-generic container described by `source` (see
+    /// [`Types::__define`]).
+    ///
+    /// The bytecode is decoded only when the declaration is built: a repeated
+    /// reference to a completed, unkeyed declaration returns without reading it.
     #[track_caller]
-    fn define_named_with(
+    fn define_code(
         &mut self,
         marker: *const u8,
-        path: &'static str,
-        key: Option<(&'static str, u32)>,
-        docs: &'static str,
-        decl_ops: &[Op],
-        build: &dyn Fn(&mut Types) -> DataType,
+        source: &'static str,
+        fns: &[ResolveFn],
+        tns: &[TypeNameFn],
     ) -> DataType {
+        let (path, code) = split_source(source);
+        let mut reader = Reader::new(code, fns, tns);
+        let key = match reader.peek() {
+            Some(b'K') => match reader.op() {
+                Some(Op::Key(key, version)) => Some((key, version)),
+                _ => unreachable!("a `K` byte starts a key"),
+            },
+            _ => None,
+        };
         let (id, version) = NamedId::static_declaration(marker.addr(), path, key);
 
         if !self.should_inline && self.is_completed(&id, version) {
@@ -988,6 +993,9 @@ impl Types {
             .into();
         }
 
+        let docs = reader.str();
+        let decl_ops = read_decl_prefix(&mut reader);
+        let build = |types: &mut Types| build_ops(types, reader);
         let generic_substitution_base = self.generic_substitution_cursor();
         let location = Location::caller().to_owned();
 
@@ -1007,10 +1015,10 @@ impl Types {
                     ndt.name = Cow::Borrowed(name);
                     ndt.module_path = Cow::Borrowed(module_path);
                     ndt.docs = Cow::Borrowed(docs);
-                    apply_decl_ops(types, ndt, decl_ops);
+                    apply_decl_ops(types, ndt, &decl_ops);
                     ndt.ty = Some(build(types));
                 },
-                build,
+                &build,
             )
             .into()
         })
@@ -1022,9 +1030,10 @@ impl Types {
     /// `definition`. Being writable, it is never merged with another static, so
     /// its address identifies the `impl` block. It is never read or written.
     ///
-    /// `source` is the declaration's path (`module_path::Name`), a NUL, and
-    /// the bytecode (see [`Reader`]): docs, any key, deprecation and declaration
-    /// attributes, then the body.
+    /// `source` is the bytecode (see [`Reader`]) as a length-prefixed string,
+    /// followed by the declaration's path (`module_path::Name`). The bytecode
+    /// holds any key, docs, deprecation and declaration attributes, then the
+    /// body; everything after the key is decoded only on a cache miss.
     #[doc(hidden)]
     #[track_caller]
     pub fn __define(
@@ -1033,8 +1042,7 @@ impl Types {
         source: &'static str,
         fns: &[ResolveFn],
     ) -> DataType {
-        let (path, code) = split_source(source);
-        self.define_code(marker, path, Reader::new(code, fns, &[]))
+        self.define_code(marker, source, fns, &[])
     }
 
     /// [`Types::__define`] for a container whose bytecode also names types by
@@ -1048,31 +1056,16 @@ impl Types {
         fns: &[ResolveFn],
         tns: &[TypeNameFn],
     ) -> DataType {
-        let (path, code) = split_source(source);
-        self.define_code(marker, path, Reader::new(code, fns, tns))
-    }
-
-    #[track_caller]
-    fn define_code(
-        &mut self,
-        marker: *const u8,
-        path: &'static str,
-        mut reader: Reader<'_>,
-    ) -> DataType {
-        let docs = reader.str();
-        let (key, decl_ops) = read_decl_prefix(&mut reader);
-        self.define_named_with(marker, path, key, docs, &decl_ops, &|types| {
-            build_ops(types, reader)
-        })
+        self.define_code(marker, source, fns, tns)
     }
 
     /// Registers a generic, const-generic, or `#[specta(inline)]` container.
     ///
     /// `marker` and `source` are as for [`Types::__define`]; a `static` in a
     /// generic function is one item, so every instantiation shares the marker.
-    /// The bytecode holds the instantiation parameters, then three sections:
-    /// the declaration metadata, the concrete body, and the declaration body
-    /// (or a marker reusing the concrete body's code).
+    /// The bytecode holds the flags, any key and the instantiation parameters,
+    /// then three sections: the declaration metadata, the concrete body, and the
+    /// declaration body (or a marker reusing the concrete body's code).
     ///
     /// The resolver and `type_name` tables arrive as one promoted pair rather
     /// than two slices: as separate arguments they pushed every instantiation's
@@ -1090,38 +1083,56 @@ impl Types {
         let (fns, tns) = *tables;
         let mut reader = Reader::new(code, fns, tns);
 
-        let param_count = reader.num();
-        let params = reader;
-        for _ in 0..param_count {
-            reader.param();
-        }
-
-        let mut meta = reader.section();
-        let concrete = reader.section();
-        let declaration = match reader.peek() {
-            // The declaration is the concrete body itself.
-            Some(b'=') => concrete,
-            // The declaration reuses the concrete body's code with its own resolvers.
-            Some(b'~') => {
-                let (fns, _) = reader.fns.split_at(concrete.fns.len());
-                let (tns, _) = reader.tns.split_at(concrete.tns.len());
-                Reader::new(concrete.code, fns, tns)
-            }
-            _ => reader.section(),
-        };
-
-        let gflags = meta.flags();
-        let key = match meta.byte() {
+        // Flags and key come first: with the parameters, they are all a lookup of
+        // a completed declaration reads.
+        let gflags = reader.flags();
+        let key = match reader.byte() {
             b'K' => {
-                let key = meta.str();
-                Some((key, meta.num() as u32))
+                let key = reader.str();
+                Some((key, reader.num() as u32))
             }
             _ => None,
         };
+
+        // Every call resolves its parameters, so they are decoded once, on the
+        // stack for up to eight.
+        let param_count = reader.num();
+        let mut param_buf: [Option<(&'static str, ResolveFn)>; PARAM_STACK] = [None; PARAM_STACK];
+        let mut identity_buf = [""; PARAM_STACK];
+        let mut param_vec = Vec::new();
+        let mut identity_vec = Vec::new();
+        let (params, identities): (&[_], &[&'static str]) = if param_count <= PARAM_STACK {
+            let mut identity_count = 0;
+            for slot in &mut param_buf[..param_count] {
+                *slot = reader.param().map(|(name, type_name, definition)| {
+                    identity_buf[identity_count] = type_name();
+                    identity_count += 1;
+                    (name, definition)
+                });
+            }
+            (&param_buf[..param_count], &identity_buf[..identity_count])
+        } else {
+            for _ in 0..param_count {
+                let param = reader.param().map(|(name, type_name, definition)| {
+                    identity_vec.push(type_name());
+                    (name, definition)
+                });
+                param_vec.push(param);
+            }
+            (&param_vec, &identity_vec)
+        };
+
+        // The metadata and body sections are only read when they are needed.
+        let sections = reader;
+
         // A default may resolve a type, which has to happen on every call in the
         // caller's substitution scope. Without defaults the list is read only
         // when the declaration is built.
         let resolved_generics = (gflags & GENERIC_HAS_DEFAULTS != 0).then(|| {
+            let mut meta = {
+                let mut sections = sections;
+                sections.section()
+            };
             let generics = meta.generics(self);
             (generics, meta)
         });
@@ -1131,13 +1142,10 @@ impl Types {
         let inline = gflags & GENERIC_INLINE != 0;
         let isolate = gflags & GENERIC_ISOLATE_BODY != 0;
 
-        let mut id_buf = [""; 8];
-        let identities = collect_identities(params, param_count, &mut id_buf);
-        let identities: &[&'static str] = &identities;
-
         let build_concrete =
-            |types: &mut Types| build_body_maybe_isolated(types, concrete, isolate);
-        let build_decl = |types: &mut Types| build_body_maybe_isolated(types, declaration, isolate);
+            |types: &mut Types| build_body_maybe_isolated(types, read_bodies(sections).0, isolate);
+        let build_decl =
+            |types: &mut Types| build_body_maybe_isolated(types, read_bodies(sections).1, isolate);
 
         if inline
             && self.generic_substitutions.is_empty()
@@ -1157,14 +1165,12 @@ impl Types {
         }
 
         let generic_substitution_base = self.generic_substitution_cursor();
-        let mut instantiation_generics = Vec::with_capacity(param_count);
-        let mut id_idx = 0;
-        let mut params = params;
-        for _ in 0..param_count {
-            match params.param() {
-                Some((name, _, definition)) => {
-                    let identity = identities[id_idx];
-                    id_idx += 1;
+        let mut instantiation_generics = Vec::with_capacity(identities.len());
+        let mut identities_iter = identities.iter();
+        for param in params {
+            match *param {
+                Some((name, definition)) => {
+                    let identity = *identities_iter.next().expect("one identity per parameter");
                     instantiation_generics.push((
                         Generic::new(Cow::Borrowed(name)),
                         self.define_param_with(identity, definition),
@@ -1201,7 +1207,10 @@ impl Types {
                 let (generics, mut meta) = match &resolved_generics {
                     Some((generics, meta)) => (generics.clone(), *meta),
                     None => {
-                        let mut meta = meta;
+                        let mut meta = {
+                            let mut sections = sections;
+                            sections.section()
+                        };
                         (meta.generics(types), meta)
                     }
                 };
@@ -1282,11 +1291,11 @@ mod tests {
     }
 
     #[test]
-    fn derive_source_splits_at_the_first_nul() {
-        // Docs in the bytecode may contain NULs; the path cannot.
+    fn derive_source_splits_bytecode_from_path() {
+        // The bytecode may contain anything, including `::`; its length finds the path.
         assert_eq!(
-            split_source("my_crate::module::Name\0doc\0more"),
-            ("my_crate::module::Name", "doc\0more"),
+            split_source("10:doc::\0moremy_crate::module::Name"),
+            ("my_crate::module::Name", "doc::\0more"),
         );
         assert_eq!(
             split_path("my_crate::module::Name"),

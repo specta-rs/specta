@@ -375,22 +375,24 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     let marker = quote!(
         static mut _M: u8 = 0;
     );
-    // The declaration's path (`module_path::Name`, also its diagnostic label)
-    // and its bytecode travel as one string, `path\0code`. Arguments past the
-    // eighth register are passed on the stack, so folding the two `&str`s into
-    // one keeps every call site's codegen small.
+    // The bytecode and the declaration's path (`module_path::Name`, also its
+    // diagnostic label) travel as one string. Arguments past the eighth
+    // register are passed on the stack, so folding the two `&str`s into one
+    // keeps every call site's codegen small. The bytecode comes first, prefixed
+    // with its length, because only `concat!` knows where the module path ends.
     let source = |code: &str| {
-        let suffix = format!("::{name}\0{code}");
-        quote!(concat!(module_path!(), #suffix))
+        let prefix = format!("{}:{code}", code.len());
+        let suffix = format!("::{name}");
+        quote!(concat!(#prefix, module_path!(), #suffix))
     };
     let (body_tokens, needs_ty) = if uses_define_named {
-        // Docs, then the declaration prefix (key, deprecation, attributes), then
-        // the body.
+        // Any key first (the runtime needs only that before a cache hit), then
+        // the docs, the declaration prefix (deprecation, attributes) and the body.
         let mut encoder = Encoder::default();
-        encoder.str(docs);
         if let Some(identity) = &container_attrs.identity {
             encoder.op(&Op::Key(identity.key.clone(), identity.version));
         }
+        encoder.str(docs);
         encoder.ops(deprecated.as_slice());
         encoder.ops(&decl_attrs);
         encoder.append(encode_body(BuildKind::Concrete, &concrete_container_attrs)?);
@@ -538,18 +540,9 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             gflags |= GENERIC_HAS_DEFAULTS;
         }
 
-        // Everything that does not depend on the concrete arguments: flags, key,
-        // generic list, docs, deprecation and declaration attributes.
+        // The rest of what does not depend on the concrete arguments: generic
+        // list, docs, deprecation and declaration attributes.
         let mut meta = Encoder::default();
-        meta.num(gflags.into());
-        match &container_attrs.identity {
-            Some(identity) => {
-                meta.tag('K');
-                meta.str(&identity.key);
-                meta.num(identity.version as usize);
-            }
-            None => meta.tag('-'),
-        }
         meta.num(generic_def_count);
         meta.append(generic_defs);
         meta.str(docs);
@@ -596,7 +589,18 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             Some(encode_body(BuildKind::Declaration, &decl_container_attrs)?)
         };
 
+        // Flags, key and parameters first: they are all a lookup of a completed
+        // declaration reads.
         let mut encoder = Encoder::default();
+        encoder.num(gflags.into());
+        match &container_attrs.identity {
+            Some(identity) => {
+                encoder.tag('K');
+                encoder.str(&identity.key);
+                encoder.num(identity.version as usize);
+            }
+            None => encoder.tag('-'),
+        }
         encoder.num(param_count);
         encoder.append(params);
         encoder.section(meta);
