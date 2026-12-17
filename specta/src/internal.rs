@@ -20,48 +20,23 @@ use crate::{
     types::GenericSubstitutionSlot,
 };
 
-/// Process-unique static marker whose address identifies one `impl Type` block.
+/// Process-unique static marker whose address identifies one built-in
+/// `impl_ndt!` declaration.
 ///
-/// Storing a 1-byte [`AtomicU8`] guarantees a non-zero-sized, interior-mutable
-/// global that LLVM and linkers cannot merge across distinct `static` items
-/// (even under fat LTO / ICF), eliminating per-derive marker structs and
-/// `TypeId::of` monomorphisations. Also carries `module_path` and `name` so
-/// diagnostic paths (`module_path::name`) require neither `concat!` macro
-/// expansions nor extra call arguments.
+/// The 1-byte [`AtomicU8`] makes it a non-zero-sized, interior-mutable global
+/// that LLVM and linkers cannot merge with another. `#[derive(Type)]` uses a
+/// `static mut _M: u8` marker instead, which rustc checks far more cheaply.
 pub struct Id {
     #[allow(dead_code)]
     pin: AtomicU8,
-    pub(crate) module_path: &'static str,
     pub(crate) name: &'static str,
 }
 
 impl Id {
-    pub const fn new(module_path: &'static str, name: &'static str) -> Self {
+    pub const fn new(name: &'static str) -> Self {
         Self {
             pin: AtomicU8::new(0),
-            module_path,
             name,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn addr(&'static self) -> usize {
-        std::ptr::from_ref(self).addr()
-    }
-
-    pub(crate) fn display(&self) -> Cow<'static, str> {
-        if self.module_path.is_empty() {
-            Cow::Borrowed(self.name)
-        } else {
-            Cow::Owned(format!("{}::{}", self.module_path, self.name))
-        }
-    }
-
-    pub(crate) fn fmt_debug(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.module_path.is_empty() {
-            write!(f, "i:{}", self.name)
-        } else {
-            write!(f, "i:{}::{}", self.module_path, self.name)
         }
     }
 }
@@ -587,6 +562,18 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Splits a derive's `module_path::Name\0code` source into the path and the bytecode.
+fn split_source(source: &'static str) -> (&'static str, &'static str) {
+    source
+        .split_once('\0')
+        .expect("derive source holds its path and bytecode")
+}
+
+/// Splits `module_path::Name` into its module path and name.
+fn split_path(path: &'static str) -> (&'static str, &'static str) {
+    path.rsplit_once("::").unwrap_or(("", path))
+}
+
 fn dep_from_spec(since: Option<&'static str>, note: &'static str) -> Deprecated {
     Deprecated::with_since_note(since.map(Cow::Borrowed), Cow::Borrowed(note))
 }
@@ -982,13 +969,14 @@ impl Types {
     #[track_caller]
     fn define_named_with(
         &mut self,
-        marker: &'static Id,
+        marker: *const u8,
+        path: &'static str,
         key: Option<(&'static str, u32)>,
         docs: &'static str,
         decl_ops: &[Op],
         build: &dyn Fn(&mut Types) -> DataType,
     ) -> DataType {
-        let (id, version) = NamedId::static_declaration(marker, key);
+        let (id, version) = NamedId::static_declaration(marker.addr(), path, key);
 
         if !self.should_inline && self.is_completed(&id, version) {
             return Reference::Named(NamedReference {
@@ -1015,8 +1003,9 @@ impl Types {
                 location,
                 types,
                 &|types, ndt| {
-                    ndt.name = Cow::Borrowed(marker.name);
-                    ndt.module_path = Cow::Borrowed(marker.module_path);
+                    let (module_path, name) = split_path(path);
+                    ndt.name = Cow::Borrowed(name);
+                    ndt.module_path = Cow::Borrowed(module_path);
                     ndt.docs = Cow::Borrowed(docs);
                     apply_decl_ops(types, ndt, decl_ops);
                     ndt.ty = Some(build(types));
@@ -1027,17 +1016,25 @@ impl Types {
         })
     }
 
-    /// Registers a non-generic container described by `code` (see [`Reader`]):
-    /// its docs, any key, deprecation and declaration attributes, then its body.
+    /// Registers a non-generic container.
+    ///
+    /// `marker` is the address of a `static mut _M: u8` declared in
+    /// `definition`. Being writable, it is never merged with another static, so
+    /// its address identifies the `impl` block. It is never read or written.
+    ///
+    /// `source` is the declaration's path (`module_path::Name`), a NUL, and
+    /// the bytecode (see [`Reader`]): docs, any key, deprecation and declaration
+    /// attributes, then the body.
     #[doc(hidden)]
     #[track_caller]
     pub fn __define(
         &mut self,
-        marker: &'static Id,
-        code: &'static str,
+        marker: *const u8,
+        source: &'static str,
         fns: &[ResolveFn],
     ) -> DataType {
-        self.define_code(marker, Reader::new(code, fns, &[]))
+        let (path, code) = split_source(source);
+        self.define_code(marker, path, Reader::new(code, fns, &[]))
     }
 
     /// [`Types::__define`] for a container whose bytecode also names types by
@@ -1046,37 +1043,46 @@ impl Types {
     #[track_caller]
     pub fn __define_tn(
         &mut self,
-        marker: &'static Id,
-        code: &'static str,
+        marker: *const u8,
+        source: &'static str,
         fns: &[ResolveFn],
         tns: &[TypeNameFn],
     ) -> DataType {
-        self.define_code(marker, Reader::new(code, fns, tns))
+        let (path, code) = split_source(source);
+        self.define_code(marker, path, Reader::new(code, fns, tns))
     }
 
     #[track_caller]
-    fn define_code(&mut self, marker: &'static Id, mut reader: Reader<'_>) -> DataType {
+    fn define_code(
+        &mut self,
+        marker: *const u8,
+        path: &'static str,
+        mut reader: Reader<'_>,
+    ) -> DataType {
         let docs = reader.str();
         let (key, decl_ops) = read_decl_prefix(&mut reader);
-        self.define_named_with(marker, key, docs, &decl_ops, &|types| {
+        self.define_named_with(marker, path, key, docs, &decl_ops, &|types| {
             build_ops(types, reader)
         })
     }
 
     /// Registers a generic, const-generic, or `#[specta(inline)]` container.
     ///
-    /// `code` holds the instantiation parameters, then three sections: the
-    /// declaration metadata, the concrete body, and the declaration body (or a
-    /// marker reusing the concrete body's code).
+    /// `marker` and `source` are as for [`Types::__define`]; a `static` in a
+    /// generic function is one item, so every instantiation shares the marker.
+    /// The bytecode holds the instantiation parameters, then three sections:
+    /// the declaration metadata, the concrete body, and the declaration body
+    /// (or a marker reusing the concrete body's code).
     #[doc(hidden)]
     #[track_caller]
     pub fn __define_generic(
         &mut self,
-        marker: &'static Id,
-        code: &'static str,
+        marker: *const u8,
+        source: &'static str,
         fns: &[ResolveFn],
         tns: &[TypeNameFn],
     ) -> DataType {
+        let (path, code) = split_source(source);
         let mut reader = Reader::new(code, fns, tns);
 
         let param_count = reader.num();
@@ -1115,7 +1121,7 @@ impl Types {
             (generics, meta)
         });
 
-        let (id, version) = NamedId::static_declaration(marker, key);
+        let (id, version) = NamedId::static_declaration(marker.addr(), path, key);
         let has_const_param = gflags & GENERIC_HAS_CONST_PARAM != 0;
         let inline = gflags & GENERIC_INLINE != 0;
         let isolate = gflags & GENERIC_ISOLATE_BODY != 0;
@@ -1194,8 +1200,9 @@ impl Types {
                         (meta.generics(types), meta)
                     }
                 };
-                ndt.name = Cow::Borrowed(marker.name);
-                ndt.module_path = Cow::Borrowed(marker.module_path);
+                let (module_path, name) = split_path(path);
+                ndt.name = Cow::Borrowed(name);
+                ndt.module_path = Cow::Borrowed(module_path);
                 ndt.generics = Cow::Owned(generics);
                 ndt.docs = Cow::Borrowed(meta.str());
                 if meta.peek() == Some(b'-') {
@@ -1258,9 +1265,8 @@ mod tests {
 
     #[test]
     fn static_id_addresses_are_distinct() {
-        static A: Id = Id::new("m", "Twin");
-        static B: Id = Id::new("m", "Twin");
-        assert_ne!(A.addr(), B.addr());
-        assert_eq!(A.display(), "m::Twin");
+        static A: Id = Id::new("Twin");
+        static B: Id = Id::new("Twin");
+        assert!(!std::ptr::eq(&A, &B));
     }
 }

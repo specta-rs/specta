@@ -910,7 +910,11 @@ impl Types {
         body: BuiltinBody,
     ) -> DataType {
         let location = Location::caller().to_owned();
-        let id_version = NamedId::static_declaration(&declaration.id, None);
+        let id_version = NamedId::static_declaration(
+            std::ptr::from_ref(&declaration.id).addr(),
+            declaration.id.name,
+            None,
+        );
 
         // Built-in `impl_ndt!` types have at most 4 type parameters; keep the
         // resolved slice on the stack so repeated calls allocate nothing.

@@ -362,15 +362,29 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         Ok(encoder)
     };
 
-    // A declaration is identified by the address of a `static _M` declared
-    // inside `fn definition` (unless it opts into a shared key). Because a
-    // static inside a function body does not depend on enclosing generics, a
-    // generic type shares one identity across all instantiations while each
-    // `macro_rules!` expansion gets its own.
+    // A declaration is identified by the address of a `static mut _M: u8`
+    // declared inside `fn definition` (unless it opts into a shared key).
+    // Because a static inside a function body does not depend on enclosing
+    // generics, a generic type shares one identity across all instantiations
+    // while each `macro_rules!` expansion gets its own. A writable static is
+    // never merged with another, even under LTO or identical-code folding, and
+    // `&raw const` takes its address without `unsafe`. A `u8` with a literal
+    // initializer is also far cheaper for rustc to check and evaluate than a
+    // `static` built by a `const fn`.
     //
     // Everything else is one bytecode string (see `bytecode.rs`) plus the `fn`
     // pointers it refers to.
-    let marker = quote!(static _M: #s::Id = #s::Id::new(module_path!(), #name););
+    let marker = quote!(
+        static mut _M: u8 = 0;
+    );
+    // The declaration's path (`module_path::Name`, also its diagnostic label)
+    // and its bytecode travel as one string, `path\0code`. Arguments past the
+    // eighth register are passed on the stack, so folding the two `&str`s into
+    // one keeps every call site's codegen small.
+    let source = |code: &str| {
+        let suffix = format!("::{name}\0{code}");
+        quote!(concat!(module_path!(), #suffix))
+    };
     let (body_tokens, needs_ty) = if uses_define_named {
         // Docs, then the declaration prefix (key, deprecation, attributes), then
         // the body.
@@ -383,13 +397,13 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         encoder.ops(&decl_attrs);
         encoder.append(encode_body(BuildKind::Concrete, &concrete_container_attrs)?);
 
-        let code = encoder.literal();
+        let source = source(&encoder.code);
         let fns = &encoder.fns;
         let call = if encoder.tns.is_empty() {
-            quote!(types.__define(&_M, #code, &[#(#fns),*]))
+            quote!(types.__define(&raw const _M, #source, &[#(#fns),*]))
         } else {
             let tns = &encoder.tns;
-            quote!(types.__define_tn(&_M, #code, &[#(#fns),*], &[#(#tns),*]))
+            quote!(types.__define_tn(&raw const _M, #source, &[#(#fns),*], &[#(#tns),*]))
         };
         (
             invisible(quote! {
@@ -616,14 +630,14 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             None => unreachable!("an absent declaration reuses the concrete body"),
         }
 
-        let code = encoder.literal();
+        let source = source(&encoder.code);
         let fns = &encoder.fns;
         let tns = &encoder.tns;
         (
             invisible(quote! {
                 #build_placeholders
                 #marker
-                types.__define_generic(&_M, #code, &[#(#fns),*], &[#(#tns),*])
+                types.__define_generic(&raw const _M, #source, &[#(#fns),*], &[#(#tns),*])
             }),
             !fns.is_empty() || !build_placeholders.is_empty(),
         )

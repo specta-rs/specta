@@ -14,7 +14,7 @@
 
 use std::fmt::Write;
 
-use proc_macro2::{Literal, TokenStream, TokenTree};
+use proc_macro2::{TokenStream, TokenTree};
 
 /// Runtime attribute keys, encoded as their index.
 ///
@@ -293,11 +293,6 @@ impl Encoder {
         self.code.push_str(&inner.code);
         self.fns.extend(inner.fns);
         self.tns.extend(inner.tns);
-    }
-
-    /// The bytecode as a string literal.
-    pub(crate) fn literal(&self) -> Literal {
-        Literal::string(&self.code)
     }
 }
 

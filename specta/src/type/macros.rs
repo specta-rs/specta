@@ -347,7 +347,7 @@ macro_rules! _impl_ndt {
         // embedded `Id` (`AtomicU8`) avoids a `TypeId::of` monomorphisation.
         static __SPECTA_DECLARATION: $crate::types::BuiltinDeclaration =
             $crate::types::BuiltinDeclaration {
-                id: $crate::__internal::Id::new("", $sentinel),
+                id: $crate::__internal::Id::new($sentinel),
                 name: impl_ndt!(@type_name $($type_name)*),
                 module_path: $module_path,
                 generics: &[
@@ -492,7 +492,7 @@ macro_rules! _impl_passthrough {
     (@body $head:ident :: $( $tail:ident )::+ < $( $generic:ident ),+ >, $kind:ident, $types:ident) => {{
         static __SPECTA_DECLARATION: $crate::types::BuiltinDeclaration =
             $crate::types::BuiltinDeclaration {
-                id: $crate::__internal::Id::new("", stringify!($head::$( $tail )::+ < $( $generic ),+ >)),
+                id: $crate::__internal::Id::new(stringify!($head::$( $tail )::+ < $( $generic ),+ >)),
                 name: impl_ndt!(@type_name $head :: $( $tail )::+ < $( $generic ),+ >),
                 module_path: impl_ndt!(@module_path $head :: $( $tail )::+),
                 generics: &[
