@@ -344,10 +344,34 @@ pub(crate) fn type_name_table(out: &mut TokenStream, tns: &[Type]) {
 
 /// A type's tokens. A field type kept as its tokens (`Type::Verbatim`, see
 /// `input.rs`) is written as one invisible group: appending the stream itself
-/// would flush both streams through the proc-macro bridge.
+/// would flush both streams through the proc-macro bridge. So is a verbatim
+/// generic argument of a path (`input.rs` keeps `Option<...>`'s that way).
 fn push_type(ty: &Type, out: &mut TokenStream) {
     match ty {
         Type::Verbatim(tokens) => out.extend([invisible(tokens.clone())]),
+        Type::Path(syn::TypePath { qself: None, path }) => {
+            path.leading_colon.to_tokens(out);
+            for pair in path.segments.pairs() {
+                let segment = pair.value();
+                segment.ident.to_tokens(out);
+                match &segment.arguments {
+                    syn::PathArguments::AngleBracketed(arguments) => {
+                        arguments.colon2_token.to_tokens(out);
+                        arguments.lt_token.to_tokens(out);
+                        for argument in arguments.args.pairs() {
+                            match argument.value() {
+                                syn::GenericArgument::Type(ty) => push_type(ty, out),
+                                argument => argument.to_tokens(out),
+                            }
+                            argument.punct().to_tokens(out);
+                        }
+                        arguments.gt_token.to_tokens(out);
+                    }
+                    arguments => arguments.to_tokens(out),
+                }
+                pair.punct().to_tokens(out);
+            }
+        }
         ty => ty.to_tokens(out),
     }
 }

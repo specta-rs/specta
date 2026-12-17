@@ -153,7 +153,10 @@ fn parse_variant(input: ParseStream<'_>, verbatim: bool) -> Result<Variant> {
         let eq_token: Token![=] = input.parse()?;
         // Only the tokens are needed, and `syn` without its `full` feature
         // cannot parse every expression anyway.
-        Some((eq_token, Expr::Verbatim(until_comma(input)?)))
+        Some((
+            eq_token,
+            Expr::Verbatim(until_comma(input)?.into_iter().collect()),
+        ))
     } else {
         None
     };
@@ -217,18 +220,13 @@ fn fields_unnamed(input: ParseStream<'_>, verbatim: bool) -> Result<FieldsUnname
 
 /// A field type, kept as its tokens.
 ///
-/// A type that may be `Option<T>` (which the derive records on the field), or
-/// that starts with a group, is parsed: the derive inspects those syntactically.
+/// The derive inspects a field type for one thing: whether it is `Option<T>`
+/// (see `is_option_type`), which only depends on its path. Such a type is
+/// returned as a path whose generic arguments are kept as their tokens. A
+/// type that starts with a group (a tuple, array or a macro's `$ty`) is
+/// parsed in full, so a parenthesized or grouped `Option` is still seen.
 fn verbatim_type(input: ParseStream<'_>) -> Result<Type> {
-    let inspected = match input.cursor().token_tree() {
-        Some((TokenTree::Ident(ident), _)) => {
-            matches!(ident.to_string().as_str(), "Option" | "std" | "core")
-        }
-        Some((TokenTree::Punct(punct), _)) => punct.as_char() == ':',
-        Some((TokenTree::Group(_), _)) => true,
-        _ => false,
-    };
-    if inspected {
+    if let Some((TokenTree::Group(_), _)) = input.cursor().token_tree() {
         return input.parse();
     }
     let tokens = until_comma(input)?;
@@ -236,14 +234,116 @@ fn verbatim_type(input: ParseStream<'_>) -> Result<Type> {
         // Let `syn` report the missing type.
         return input.parse();
     }
-    Ok(Type::Verbatim(tokens))
+    Ok(option_path(&tokens).unwrap_or_else(|| Type::Verbatim(tokens.into_iter().collect())))
+}
+
+/// `Option<...>`, `std::option::Option<...>` or `core::option::Option<...>`
+/// (optionally with a leading `::` or a turbofish) as a path, with the
+/// generic arguments kept as their tokens. `None` for any other type.
+///
+/// The tokens are re-emitted exactly as written: every punctuation keeps its
+/// span, and the arguments' own tokens are untouched.
+fn option_path(tokens: &[TokenTree]) -> Option<Type> {
+    let mut rest = tokens;
+    let take_sep = |rest: &mut &[TokenTree]| match rest {
+        [TokenTree::Punct(a), TokenTree::Punct(b), tail @ ..]
+            if a.as_char() == ':' && a.spacing() == Spacing::Joint && b.as_char() == ':' =>
+        {
+            let sep = Token![::]([a.span(), b.span()]);
+            *rest = tail;
+            Some(sep)
+        }
+        _ => None,
+    };
+    let leading_colon = take_sep(&mut rest);
+
+    let mut segments = syn::punctuated::Punctuated::<syn::PathSegment, Token![::]>::new();
+    let ident = |tree: Option<&TokenTree>, name: &str| match tree {
+        Some(TokenTree::Ident(ident)) if ident == name => Some(ident.clone()),
+        _ => None,
+    };
+    let Some(TokenTree::Ident(first)) = rest.first() else {
+        return None;
+    };
+    // Comparing an `Ident` with a `str` formats it, so format it once.
+    match first.to_string().as_str() {
+        "Option" => {
+            segments.push_value(first.clone().into());
+            rest = &rest[1..];
+        }
+        "std" | "core" => {
+            segments.push_value(first.clone().into());
+            rest = &rest[1..];
+            for name in ["option", "Option"] {
+                let sep = take_sep(&mut rest)?;
+                segments.push_punct(sep);
+                segments.push_value(ident(rest.first(), name)?.into());
+                rest = &rest[1..];
+            }
+        }
+        _ => return None,
+    }
+
+    if !rest.is_empty() {
+        let colon2_token = take_sep(&mut rest);
+        let (TokenTree::Punct(lt), [args @ .., TokenTree::Punct(gt)]) = (rest.first()?, &rest[1..])
+        else {
+            return None;
+        };
+        if lt.as_char() != '<' || gt.as_char() != '>' || !closes_at_end(args) {
+            return None;
+        }
+        let mut arguments = syn::punctuated::Punctuated::new();
+        arguments.push_value(syn::GenericArgument::Type(Type::Verbatim(
+            args.iter().cloned().collect(),
+        )));
+        segments.last_mut()?.arguments =
+            syn::PathArguments::AngleBracketed(syn::AngleBracketedGenericArguments {
+                colon2_token,
+                lt_token: Token![<](lt.span()),
+                args: arguments,
+                gt_token: Token![>](gt.span()),
+            });
+    }
+
+    Some(Type::Path(syn::TypePath {
+        qself: None,
+        path: syn::Path {
+            leading_colon,
+            segments,
+        },
+    }))
+}
+
+/// Whether `args` (the tokens between an opening `<` and a final `>`) leave
+/// that final `>` closing the opening `<`, i.e. it is not followed by more
+/// path segments such as `Option<T>::Assoc` would be.
+fn closes_at_end(args: &[TokenTree]) -> bool {
+    let mut depth = 0usize;
+    let mut after_joint_minus = false;
+    for tree in args {
+        if let TokenTree::Punct(punct) = tree {
+            match punct.as_char() {
+                '<' => depth += 1,
+                '>' if !after_joint_minus => match depth.checked_sub(1) {
+                    Some(d) => depth = d,
+                    None => return false,
+                },
+                _ => {}
+            }
+            after_joint_minus = punct.as_char() == '-' && punct.spacing() == Spacing::Joint;
+        } else {
+            after_joint_minus = false;
+        }
+    }
+    depth == 0 && !args.is_empty()
 }
 
 /// The tokens up to the next comma outside any `<...>`, which a type's
 /// generic arguments are not grouped by.
-fn until_comma(input: ParseStream<'_>) -> Result<TokenStream> {
+fn until_comma(input: ParseStream<'_>) -> Result<Vec<TokenTree>> {
     input.step(|cursor| {
-        let mut tokens = TokenStream::new();
+        let mut tokens = Vec::new();
         let mut rest = *cursor;
         let mut depth = 0usize;
         // A `>` closes a `<` unless it is the second half of `->`.
@@ -260,7 +360,7 @@ fn until_comma(input: ParseStream<'_>) -> Result<TokenStream> {
             } else {
                 after_joint_minus = false;
             }
-            tokens.extend([tree]);
+            tokens.push(tree);
             rest = next;
         }
         Ok((tokens, rest))
@@ -282,6 +382,61 @@ mod tests {
         }
     }
 
+    /// `Option` is the one thing the derive inspects on a field type, so its
+    /// spellings are kept as a path (with verbatim arguments); every other
+    /// type, including paths that merely end in `Option`, stays verbatim.
+    #[test]
+    fn option_paths_are_recognised_without_parsing_the_type() {
+        let input = quote! {
+            struct A {
+                a: Option<u32>,
+                b: std::option::Option<Vec<u8>>,
+                c: ::core::option::Option<(u8, i8)>,
+                d: Option::<u8>,
+                e: Option,
+                f: Option<T>::Assoc,
+                g: wire::Option<u8>,
+                h: std::option::Some<u8>,
+                i: std::collections::HashMap<String, Option<u8>>,
+                j: Optional<u8>,
+            }
+        };
+        let Ok(syn::Data::Struct(data)) = super::parse(input).map(|input| input.data) else {
+            panic!("struct");
+        };
+        let kinds = data
+            .fields
+            .iter()
+            .map(|field| match &field.ty {
+                syn::Type::Path(_) => "path",
+                syn::Type::Verbatim(_) => "verbatim",
+                _ => "parsed",
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            [
+                "path", "path", "path", "path", "path", "verbatim", "verbatim", "verbatim",
+                "verbatim", "verbatim"
+            ]
+        );
+        let printed = data
+            .fields
+            .iter()
+            .take(4)
+            .map(|field| field.ty.to_token_stream().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            printed,
+            [
+                "Option < u32 >",
+                "std :: option :: Option < Vec < u8 >>",
+                ":: core :: option :: Option < (u8 , i8) >",
+                "Option :: < u8 >",
+            ]
+        );
+    }
+
     #[test]
     fn verbatim_types_end_at_top_level_commas() {
         assert_eq!(
@@ -295,7 +450,7 @@ mod tests {
                 }
             }),
             [
-                "std :: collections :: HashMap < String , Vec < (u8 , i8) > >",
+                "std :: collections :: HashMap < String , Vec < (u8 , i8) >>",
                 "fn (u8 , u16) -> Option < u32 >",
                 "[u8 ; 4]",
                 "Box < dyn Fn (u8) -> u8 >",
