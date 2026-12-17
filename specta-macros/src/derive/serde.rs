@@ -9,7 +9,6 @@
 //! attribute. Interpretation stays in `specta-serde`. See
 //! <https://github.com/specta-rs/specta/issues/590>.
 
-use quote::quote;
 use syn::{Attribute, LitStr, Meta, Result, Type, meta::ParseNestedMeta};
 
 use super::{
@@ -673,7 +672,6 @@ fn push_opt_conversion(
         return;
     };
 
-    let ty_trait = &names.ty;
     static_ops.push(Op::AS(src_key, value.type_src.clone()));
 
     let Conversions::Resolve(generics) = conversions else {
@@ -689,28 +687,22 @@ fn push_opt_conversion(
         Some((used_generic_types, bounded_params, build)) => {
             match resolve_ty_spec(names, &value.ty, used_generic_types, bounded_params, build) {
                 ResolvedTy::Plain { ty, isolate } => {
-                    let resolve = quote!(<#ty as #ty_trait>::definition);
                     if isolate {
-                        Op::ATI(resolved_key, resolve)
+                        Op::ATI(resolved_key, ty)
                     } else {
-                        Op::AT(resolved_key, resolve)
+                        Op::AT(resolved_key, ty)
                     }
                 }
                 ResolvedTy::DeclRoot { decl_ty, slots } => {
-                    let type_name = quote!(::std::any::type_name::<#decl_ty>);
-                    let resolve = quote!(<#decl_ty as #ty_trait>::definition);
                     if slots.is_empty() {
-                        Op::ATR(resolved_key, type_name, resolve)
+                        Op::ATR(resolved_key, decl_ty.clone(), decl_ty)
                     } else {
-                        Op::ATS(resolved_key, type_name, resolve, slots)
+                        Op::ATS(resolved_key, decl_ty.clone(), decl_ty, slots)
                     }
                 }
             }
         }
-        None => {
-            let ty = &value.ty;
-            Op::AT(resolved_key, quote!(<#ty as #ty_trait>::definition))
-        }
+        None => Op::AT(resolved_key, value.ty.clone()),
     };
 
     resolved_ops.push(entry);

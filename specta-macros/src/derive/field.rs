@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use quote::quote;
 use syn::Type;
 
 use crate::derive::attr::deprecated_op;
@@ -72,7 +71,6 @@ pub(crate) fn push_field_ops(
     has_lifetimes: bool,
 ) {
     let attrs = &field.attrs;
-    let ty_trait = &names.ty;
     let mut flags = base_flags(field, field_ty);
 
     if attrs.skip {
@@ -95,7 +93,7 @@ pub(crate) fn push_field_ops(
                 if isolate {
                     flags |= FIELD_ISOLATE;
                 }
-                let resolve = Some(quote!(<#ty as #ty_trait>::definition));
+                let resolve = Some(ty);
                 ops.push(match name {
                     Some(n) => Op::F(n.to_owned(), resolve, flags),
                     None => Op::U(resolve, flags),
@@ -104,8 +102,8 @@ pub(crate) fn push_field_ops(
             ResolvedTy::DeclRoot { decl_ty, slots } => {
                 ops.push(Op::FD(
                     name.unwrap_or("").to_owned(),
-                    quote!(::std::any::type_name::<#decl_ty>),
-                    quote!(<#decl_ty as #ty_trait>::definition),
+                    decl_ty.clone(),
+                    decl_ty,
                     flags,
                     slots,
                 ));

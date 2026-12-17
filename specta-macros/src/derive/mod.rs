@@ -1,5 +1,5 @@
 use attr::*;
-use bytecode::{Encoder, Op, substitute_params};
+use bytecode::{Encoder, Op, resolver_table, type_name_table};
 use r#enum::encode_enum_ops;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
@@ -11,8 +11,8 @@ use crate::derive::attr::parse::{invisible, parse_skip_default_generic, unraw_ra
 use self::generics::{
     BuildKind, ResolvedTy, TypeScan, add_type_to_where_clause, all_type_param_idents,
     fallback_placeholder_ident, generics_with_ident_and_bounds_only, generics_with_ident_only,
-    pack_placeholder_name, placeholder_tokens, resolve_ty_spec, shares_field_isolation,
-    type_with_inferred_ref_lifetimes, used_type_params,
+    pack_placeholder_name, path_type, resolve_ty_spec, rewrite_generics_with_placeholders,
+    shares_field_isolation, type_with_inferred_ref_lifetimes, used_type_params,
 };
 use self::serde::{ContainerRuntimeAttrs, Conversions};
 
@@ -86,13 +86,15 @@ impl Names {
         }
     }
 
-    /// The aliases `fn definition`'s body imports.
-    fn imports(&self, needs_ty: bool) -> TokenStream {
+    /// The aliases `fn definition`'s body imports: `__T` when it names a
+    /// resolver, `__S` when it names a placeholder (only generic containers do).
+    fn imports(&self, needs_ty: bool, needs_internal: bool) -> TokenStream {
         let crate_ref = &self.crate_ref;
-        if needs_ty {
-            quote!(use #crate_ref::{Type as __T, __internal as __S};)
-        } else {
-            quote!(use #crate_ref::__internal as __S;)
+        match (needs_ty, needs_internal) {
+            (true, true) => quote!(use #crate_ref::{Type as __T, __internal as __S};),
+            (true, false) => quote!(use #crate_ref::Type as __T;),
+            (false, true) => quote!(use #crate_ref::__internal as __S;),
+            (false, false) => TokenStream::new(),
         }
     }
 }
@@ -320,15 +322,10 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                 &bounded,
                 build,
             ) {
-                ResolvedTy::Plain { ty, isolate } => Op::O(
-                    quote!(<#ty as #ty_trait>::definition),
-                    if isolate { FIELD_ISOLATE } else { 0 },
-                ),
-                ResolvedTy::DeclRoot { decl_ty, slots } => Op::OD(
-                    quote!(::std::any::type_name::<#decl_ty>),
-                    quote!(<#decl_ty as #ty_trait>::definition),
-                    slots,
-                ),
+                ResolvedTy::Plain { ty, isolate } => {
+                    Op::O(ty, if isolate { FIELD_ISOLATE } else { 0 })
+                }
+                ResolvedTy::DeclRoot { decl_ty, slots } => Op::OD(decl_ty.clone(), decl_ty, slots),
             });
             return Ok(encoder);
         }
@@ -398,19 +395,19 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         encoder.append(encode_body(BuildKind::Concrete, &concrete_container_attrs)?);
 
         let source = source(&encoder.code);
-        let fns = &encoder.fns;
+        let fns = resolver_table(&encoder.fns, ty_trait);
         let call = if encoder.tns.is_empty() {
-            quote!(types.__define(&raw const _M, #source, &[#(#fns),*]))
+            quote!(types.__define(&raw const _M, #source, #fns))
         } else {
-            let tns = &encoder.tns;
-            quote!(types.__define_tn(&raw const _M, #source, &[#(#fns),*], &[#(#tns),*]))
+            let tns = type_name_table(&encoder.tns);
+            quote!(types.__define_tn(&raw const _M, #source, #fns, #tns))
         };
         (
             invisible(quote! {
                 #marker
                 #call
             }),
-            !fns.is_empty(),
+            !encoder.fns.is_empty(),
         )
     } else {
         let placeholder_params: Vec<&syn::Ident> = used_generic_types
@@ -469,8 +466,9 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                 let i_str = i.to_string();
                 params.tag('R');
                 params.str(&i_str);
-                params.tns.push(quote!(::std::any::type_name::<#i>));
-                params.fns.push(quote!(<#i as #ty_trait>::definition));
+                let param_ty = path_type(syn::Path::from(i.clone()));
+                params.tns.push(param_ty.clone());
+                params.fns.push(param_ty);
 
                 generic_def_count += 1;
                 let default = match (&t.default, skip_default) {
@@ -512,19 +510,13 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
                         generic_defs.tag('D');
                         generic_defs.str(&i_str);
                         generic_defs.num(if isolate { FIELD_ISOLATE.into() } else { 0 });
-                        generic_defs
-                            .fns
-                            .push(quote!(<#ty as #ty_trait>::definition));
+                        generic_defs.fns.push(ty);
                     }
                     ResolvedTy::DeclRoot { decl_ty, slots } => {
                         generic_defs.tag('R');
                         generic_defs.str(&i_str);
-                        generic_defs
-                            .tns
-                            .push(quote!(::std::any::type_name::<#decl_ty>));
-                        generic_defs
-                            .fns
-                            .push(quote!(<#decl_ty as #ty_trait>::definition));
+                        generic_defs.tns.push(decl_ty.clone());
+                        generic_defs.fns.push(decl_ty);
                         generic_defs.slots(&slots);
                     }
                 }
@@ -577,24 +569,20 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             && !has_lifetimes
             && !container_has_reference(&container_attrs, data, &items);
 
+        // Whether the declaration's resolvers differ from the concrete ones.
+        let mut rewritten = false;
         let declaration = if use_placeholder_body {
-            let placeholders: Vec<(&syn::Ident, TokenStream)> = placeholder_params
-                .iter()
-                .enumerate()
-                .map(|(index, ident)| (*ident, placeholder_tokens(s, ident, index)))
-                .collect();
+            let mut to_placeholders = |ty: &syn::Type| {
+                let (ty, changed) = rewrite_generics_with_placeholders(s, ty, &placeholder_params);
+                rewritten |= changed;
+                ty
+            };
+            let fns = concrete.fns.iter().map(&mut to_placeholders).collect();
+            let tns = concrete.tns.iter().map(&mut to_placeholders).collect();
             Some(Encoder {
                 code: concrete.code.clone(),
-                fns: concrete
-                    .fns
-                    .iter()
-                    .map(|f| substitute_params(f, &placeholders))
-                    .collect(),
-                tns: concrete
-                    .tns
-                    .iter()
-                    .map(|f| substitute_params(f, &placeholders))
-                    .collect(),
+                fns,
+                tns,
             })
         } else if !needs_declaration {
             None
@@ -614,10 +602,9 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         let same_code = declaration
             .as_ref()
             .is_none_or(|declaration| declaration.code == concrete.code);
-        let same_fns = declaration.as_ref().is_none_or(|declaration| {
-            same_tokens(&declaration.fns, &concrete.fns)
-                && same_tokens(&declaration.tns, &concrete.tns)
-        });
+        // A declaration built from its own `BuildKind::Declaration` encoding
+        // always gets its own resolvers, even when they happen to match.
+        let same_fns = declaration.is_none() || (use_placeholder_body && !rewritten);
         encoder.section(concrete);
         match declaration {
             _ if same_code && same_fns => encoder.tag('='),
@@ -631,18 +618,18 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         }
 
         let source = source(&encoder.code);
-        let fns = &encoder.fns;
-        let tns = &encoder.tns;
+        let fns = resolver_table(&encoder.fns, ty_trait);
+        let tns = type_name_table(&encoder.tns);
         (
             invisible(quote! {
                 #build_placeholders
                 #marker
-                types.__define_generic(&raw const _M, #source, &[#(#fns),*], &[#(#tns),*])
+                types.__define_generic(&raw const _M, #source, #fns, #tns)
             }),
-            !fns.is_empty() || !build_placeholders.is_empty(),
+            !encoder.fns.is_empty() || !build_placeholders.is_empty(),
         )
     };
-    let imports = names.imports(needs_ty);
+    let imports = names.imports(needs_ty, !uses_define_named);
     let bounds = generics_with_ident_and_bounds_only(generics);
     let type_args = generics_with_ident_only(generics);
     let where_bound = add_type_to_where_clause(
@@ -735,11 +722,6 @@ fn allows_deprecated(input: &DeriveInput) -> bool {
             .iter()
             .any(|field| field.attrs.iter().any(attr_allows_deprecated)),
     }
-}
-
-/// Whether two token lists print identically.
-fn same_tokens(a: &[TokenStream], b: &[TokenStream]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_string() == b.to_string())
 }
 
 /// Emits local fallback placeholder structs only for generic parameters whose

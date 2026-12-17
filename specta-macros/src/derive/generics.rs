@@ -317,23 +317,6 @@ pub(crate) fn placeholder_path(
     }
 }
 
-/// Emits the placeholder type tokens (`__S::PH<N>` or `__P{index}`) directly without
-/// building a `syn::Path`.
-pub(crate) fn placeholder_tokens(
-    internal: &syn::Ident,
-    ident: &syn::Ident,
-    index: usize,
-) -> TokenStream {
-    let name = ident.to_string();
-    if let Some(packed) = pack_placeholder_name(&name) {
-        let lit = proc_macro2::Literal::u128_unsuffixed(packed);
-        quote!(#internal::PH<#lit>)
-    } else {
-        let fallback = fallback_placeholder_ident(index);
-        quote!(#fallback)
-    }
-}
-
 /// Rewrites single-segment paths that name one of `params` to their
 /// placeholder type, so the declaration is built with `Generic` placeholders
 /// instead of the concrete arguments. Also reports whether any path named one
@@ -578,12 +561,9 @@ pub(crate) enum BuildKind {
 /// How a field, override, or conversion type is resolved inside a static descriptor.
 pub(crate) enum ResolvedTy {
     /// `<#ty as __T>::definition`, optionally isolated in an empty substitution scope.
-    Plain { ty: TokenStream, isolate: bool },
+    Plain { ty: Type, isolate: bool },
     /// Canonical declaration resolved via `define_root_with` (with optional slots).
-    DeclRoot {
-        decl_ty: TokenStream,
-        slots: Vec<Slot>,
-    },
+    DeclRoot { decl_ty: Type, slots: Vec<Slot> },
 }
 
 /// Determines how `ty` is resolved in `build`.
@@ -619,7 +599,7 @@ pub(crate) fn resolve_ty_spec(
         // scope: its own concrete element type could otherwise match an enclosing
         // slot and bake that parameter into a nested declaration (issue #609).
         return ResolvedTy::Plain {
-            ty: ty.to_token_stream(),
+            ty: ty.clone(),
             isolate: !shares_field_isolation(used_generic_types),
         };
     }
@@ -632,7 +612,7 @@ pub(crate) fn resolve_ty_spec(
         // empty scope baked the first instantiation's concrete arguments into a
         // generic inline declaration).
         return ResolvedTy::Plain {
-            ty: ty.to_token_stream(),
+            ty: ty.clone(),
             isolate: false,
         };
     }
@@ -645,7 +625,7 @@ pub(crate) fn resolve_ty_spec(
         && pack_placeholder_name(&ident.to_string()).is_some()
     {
         return ResolvedTy::Plain {
-            ty: placeholder_tokens(&names.internal, ident, 0),
+            ty: path_type(placeholder_path(&names.internal, ident, 0)),
             isolate: false,
         };
     }
@@ -687,7 +667,7 @@ pub(crate) fn resolve_ty_spec(
         // No substitution scope: the declaration resolves with one call,
         // isolated from any enclosing declaration scope.
         return ResolvedTy::Plain {
-            ty: declaration_ty.to_token_stream(),
+            ty: declaration_ty.clone(),
             isolate: true,
         };
     }
@@ -702,7 +682,7 @@ pub(crate) fn resolve_ty_spec(
     let slots = generic_substitution_slots(declaration_ty, &substituted, scan.opaque);
 
     ResolvedTy::DeclRoot {
-        decl_ty: declaration_ty.to_token_stream(),
+        decl_ty: declaration_ty.clone(),
         slots,
     }
 }
@@ -757,7 +737,12 @@ fn slot_for_argument(argument: &Type, substituted: &[&syn::Ident]) -> Slot {
 }
 
 fn generic_slot(ident: &syn::Ident) -> Slot {
-    Slot::G(quote!(::std::any::type_name::<#ident>), ident.to_string())
+    Slot::G(ident.clone())
+}
+
+/// A path as a type.
+pub(crate) fn path_type(path: Path) -> Type {
+    Type::Path(syn::TypePath { qself: None, path })
 }
 
 /// The ident if `ty` is a bare single-segment path naming one of `substituted`.

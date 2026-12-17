@@ -14,7 +14,9 @@
 
 use std::fmt::Write;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Punct, Spacing, Span, TokenStream, TokenTree};
+use quote::ToTokens;
+use syn::Type;
 
 /// Runtime attribute keys, encoded as their index.
 ///
@@ -68,17 +70,17 @@ const KEYS: &[&str] = &[
     "serde:field:has_with",
 ];
 
-/// A resolver expression: `<T as __T>::definition`.
-pub(crate) type Resolve = TokenStream;
+/// A type resolved by `<T as __T>::definition`.
+pub(crate) type Resolve = Type;
 
-/// A `type_name` expression: `::std::any::type_name::<T>`.
-pub(crate) type TypeName = TokenStream;
+/// A type named by `::std::any::type_name::<T>`.
+pub(crate) type TypeName = Type;
 
 /// One generic-substitution slot (`GenericSubstitutionSlot` at runtime).
 #[derive(Clone)]
 pub(crate) enum Slot {
-    /// An enclosing parameter: its concrete type's `type_name` and its name.
-    G(TypeName, String),
+    /// An enclosing parameter, named by its concrete type's `type_name`.
+    G(syn::Ident),
     /// A compound argument with nested slots.
     N(Vec<Slot>),
     /// An argument that mentions no enclosing parameter.
@@ -87,8 +89,10 @@ pub(crate) enum Slot {
 
 /// One instruction. Documented on the runtime `Op` in `specta/src/internal.rs`,
 /// whose variant names it shares.
+///
+/// Ops live only while one derive expands, so their size does not matter.
 #[derive(Clone)]
-#[allow(clippy::upper_case_acronyms)]
+#[allow(clippy::upper_case_acronyms, clippy::large_enum_variant)]
 pub(crate) enum Op {
     Key(String, u32),
     SU,
@@ -151,10 +155,13 @@ impl Encoder {
         self.num(slots.len());
         for slot in slots {
             match slot {
-                Slot::G(type_name, name) => {
+                Slot::G(param) => {
                     self.tag('G');
-                    self.str(name);
-                    self.tns.push(type_name.clone());
+                    self.str(&param.to_string());
+                    self.tns.push(Type::Path(syn::TypePath {
+                        qself: None,
+                        path: param.clone().into(),
+                    }));
                 }
                 Slot::N(nested) => {
                     self.tag('N');
@@ -296,37 +303,68 @@ impl Encoder {
     }
 }
 
-/// Replaces every type parameter in `tokens` with its placeholder.
+/// `&[<T0 as __T>::definition, ...]`.
 ///
-/// An ident right after `::` or `'` is a path segment or a lifetime, never the
-/// parameter itself, so it is left alone.
-pub(crate) fn substitute_params(
-    tokens: &TokenStream,
-    params: &[(&syn::Ident, TokenStream)],
-) -> TokenStream {
-    let mut out = TokenStream::new();
-    let mut after_path_sep = false;
-    for tree in tokens.clone() {
-        let next_after_sep =
-            matches!(&tree, TokenTree::Punct(p) if p.as_char() == ':' || p.as_char() == '\'');
-        match tree {
-            TokenTree::Ident(ident) if !after_path_sep => {
-                match params.iter().find(|(param, _)| **param == ident) {
-                    Some((_, placeholder)) => out.extend(placeholder.clone()),
-                    None => out.extend([TokenTree::Ident(ident)]),
-                }
-            }
-            TokenTree::Group(group) => {
-                let mut new = proc_macro2::Group::new(
-                    group.delimiter(),
-                    substitute_params(&group.stream(), params),
-                );
-                new.set_span(group.span());
-                out.extend([TokenTree::Group(new)]);
-            }
-            tree => out.extend([tree]),
+/// Every type's tokens are written straight into one stream: interpolating a
+/// separately built `TokenStream` per element costs several round trips
+/// through the compiler's proc-macro bridge each.
+pub(crate) fn resolver_table(fns: &[Type], ty_trait: &syn::Ident) -> TokenStream {
+    table(fns, |ty, out| {
+        out.extend([punct('<')]);
+        ty.to_tokens(out);
+        out.extend([
+            TokenTree::Ident(syn::Ident::new("as", Span::call_site())),
+            TokenTree::Ident(ty_trait.clone()),
+            punct('>'),
+        ]);
+        path_sep(out);
+        out.extend([TokenTree::Ident(syn::Ident::new(
+            "definition",
+            Span::call_site(),
+        ))]);
+    })
+}
+
+/// `&[::std::any::type_name::<T0>, ...]`.
+pub(crate) fn type_name_table(tns: &[Type]) -> TokenStream {
+    table(tns, |ty, out| {
+        for segment in ["std", "any", "type_name"] {
+            path_sep(out);
+            out.extend([TokenTree::Ident(syn::Ident::new(
+                segment,
+                Span::call_site(),
+            ))]);
         }
-        after_path_sep = next_after_sep;
+        path_sep(out);
+        out.extend([punct('<')]);
+        ty.to_tokens(out);
+        out.extend([punct('>')]);
+    })
+}
+
+fn table(items: &[Type], mut item: impl FnMut(&Type, &mut TokenStream)) -> TokenStream {
+    let mut inner = TokenStream::new();
+    for (index, ty) in items.iter().enumerate() {
+        if index > 0 {
+            inner.extend([punct(',')]);
+        }
+        item(ty, &mut inner);
     }
+    let mut out = TokenStream::new();
+    out.extend([
+        punct('&'),
+        TokenTree::Group(Group::new(Delimiter::Bracket, inner)),
+    ]);
     out
+}
+
+fn punct(ch: char) -> TokenTree {
+    TokenTree::Punct(Punct::new(ch, Spacing::Alone))
+}
+
+fn path_sep(out: &mut TokenStream) {
+    out.extend([
+        TokenTree::Punct(Punct::new(':', Spacing::Joint)),
+        TokenTree::Punct(Punct::new(':', Spacing::Alone)),
+    ]);
 }

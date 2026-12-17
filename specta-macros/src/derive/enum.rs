@@ -1,4 +1,3 @@
-use quote::quote;
 use syn::{DataEnum, Fields, spanned::Spanned};
 
 use super::{
@@ -33,7 +32,6 @@ pub(crate) fn encode_enum_ops(
         ));
     }
 
-    let ty_trait = &names.ty;
     let mut ops = Vec::with_capacity(
         1 + variants.len() * 3
             + container_runtime_attrs.static_ops.len()
@@ -103,16 +101,10 @@ pub(crate) fn encode_enum_ops(
             ) {
                 ResolvedTy::Plain { ty, isolate } => {
                     let flag = if isolate { FIELD_ISOLATE } else { 0 };
-                    ops.push(Op::U(Some(quote!(<#ty as #ty_trait>::definition)), flag));
+                    ops.push(Op::U(Some(ty), flag));
                 }
                 ResolvedTy::DeclRoot { decl_ty, slots } => {
-                    ops.push(Op::FD(
-                        String::new(),
-                        quote!(::std::any::type_name::<#decl_ty>),
-                        quote!(<#decl_ty as #ty_trait>::definition),
-                        0,
-                        slots,
-                    ));
+                    ops.push(Op::FD(String::new(), decl_ty.clone(), decl_ty, 0, slots));
                 }
             }
         } else {
