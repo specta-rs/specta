@@ -625,7 +625,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
             invisible(quote! {
                 #build_placeholders
                 #marker
-                types.__define_generic(&raw const _M, #source, #fns, #tns)
+                types.__define_generic(&raw const _M, #source, &(#fns, #tns))
             }),
             !encoder.fns.is_empty() || !build_placeholders.is_empty(),
         )

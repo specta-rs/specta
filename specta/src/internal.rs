@@ -1073,16 +1073,21 @@ impl Types {
     /// The bytecode holds the instantiation parameters, then three sections:
     /// the declaration metadata, the concrete body, and the declaration body
     /// (or a marker reusing the concrete body's code).
+    ///
+    /// The resolver and `type_name` tables arrive as one promoted pair rather
+    /// than two slices: as separate arguments they pushed every instantiation's
+    /// call past the eight argument registers, and a crate can have thousands
+    /// of instantiations.
     #[doc(hidden)]
     #[track_caller]
     pub fn __define_generic(
         &mut self,
         marker: *const u8,
         source: &'static str,
-        fns: &[ResolveFn],
-        tns: &[TypeNameFn],
+        tables: &(&[ResolveFn], &[TypeNameFn]),
     ) -> DataType {
         let (path, code) = split_source(source);
+        let (fns, tns) = *tables;
         let mut reader = Reader::new(code, fns, tns);
 
         let param_count = reader.num();
