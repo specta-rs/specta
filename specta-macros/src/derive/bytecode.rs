@@ -15,6 +15,8 @@
 use std::fmt::Write;
 
 use proc_macro2::{Delimiter, Group, Punct, Spacing, Span, TokenStream, TokenTree};
+
+use super::attr::parse::invisible;
 use quote::ToTokens;
 use syn::Type;
 
@@ -303,46 +305,54 @@ impl Encoder {
     }
 }
 
-/// `&[<T0 as __T>::definition, ...]`.
+/// Writes `&[<T0 as __T>::definition, ...]` into `out`.
 ///
 /// Every type's tokens are written straight into one stream: interpolating a
 /// separately built `TokenStream` per element costs several round trips
-/// through the compiler's proc-macro bridge each.
-pub(crate) fn resolver_table(fns: &[Type], ty_trait: &syn::Ident) -> TokenStream {
-    table(fns, |ty, out| {
+/// through the compiler's proc-macro bridge each (see `invisible`).
+pub(crate) fn resolver_table(out: &mut TokenStream, fns: &[Type], ty_trait: &syn::Ident) {
+    let as_ = TokenTree::Ident(syn::Ident::new("as", Span::call_site()));
+    let ty_trait = TokenTree::Ident(ty_trait.clone());
+    let definition = TokenTree::Ident(syn::Ident::new("definition", Span::call_site()));
+    table(out, fns, |ty, out| {
         out.extend([punct('<')]);
-        ty.to_tokens(out);
+        push_type(ty, out);
         out.extend([
-            TokenTree::Ident(syn::Ident::new("as", Span::call_site())),
-            TokenTree::Ident(ty_trait.clone()),
+            as_.clone(),
+            ty_trait.clone(),
             punct('>'),
+            joint(':'),
+            punct(':'),
+            definition.clone(),
         ]);
-        path_sep(out);
-        out.extend([TokenTree::Ident(syn::Ident::new(
-            "definition",
-            Span::call_site(),
-        ))]);
     })
 }
 
-/// `&[::std::any::type_name::<T0>, ...]`.
-pub(crate) fn type_name_table(tns: &[Type]) -> TokenStream {
-    table(tns, |ty, out| {
-        for segment in ["std", "any", "type_name"] {
-            path_sep(out);
-            out.extend([TokenTree::Ident(syn::Ident::new(
-                segment,
-                Span::call_site(),
-            ))]);
+/// Writes `&[::std::any::type_name::<T0>, ...]` into `out`.
+pub(crate) fn type_name_table(out: &mut TokenStream, tns: &[Type]) {
+    let path =
+        ["std", "any", "type_name"].map(|segment| syn::Ident::new(segment, Span::call_site()));
+    table(out, tns, |ty, out| {
+        for segment in &path {
+            out.extend([joint(':'), punct(':'), TokenTree::Ident(segment.clone())]);
         }
-        path_sep(out);
-        out.extend([punct('<')]);
-        ty.to_tokens(out);
+        out.extend([joint(':'), punct(':'), punct('<')]);
+        push_type(ty, out);
         out.extend([punct('>')]);
     })
 }
 
-fn table(items: &[Type], mut item: impl FnMut(&Type, &mut TokenStream)) -> TokenStream {
+/// A type's tokens. A field type kept as its tokens (`Type::Verbatim`, see
+/// `input.rs`) is written as one invisible group: appending the stream itself
+/// would flush both streams through the proc-macro bridge.
+fn push_type(ty: &Type, out: &mut TokenStream) {
+    match ty {
+        Type::Verbatim(tokens) => out.extend([invisible(tokens.clone())]),
+        ty => ty.to_tokens(out),
+    }
+}
+
+fn table(out: &mut TokenStream, items: &[Type], mut item: impl FnMut(&Type, &mut TokenStream)) {
     let mut inner = TokenStream::new();
     for (index, ty) in items.iter().enumerate() {
         if index > 0 {
@@ -350,21 +360,16 @@ fn table(items: &[Type], mut item: impl FnMut(&Type, &mut TokenStream)) -> Token
         }
         item(ty, &mut inner);
     }
-    let mut out = TokenStream::new();
     out.extend([
         punct('&'),
         TokenTree::Group(Group::new(Delimiter::Bracket, inner)),
     ]);
-    out
 }
 
 fn punct(ch: char) -> TokenTree {
     TokenTree::Punct(Punct::new(ch, Spacing::Alone))
 }
 
-fn path_sep(out: &mut TokenStream) {
-    out.extend([
-        TokenTree::Punct(Punct::new(':', Spacing::Joint)),
-        TokenTree::Punct(Punct::new(':', Spacing::Alone)),
-    ]);
+fn joint(ch: char) -> TokenTree {
+    TokenTree::Punct(Punct::new(ch, Spacing::Joint))
 }

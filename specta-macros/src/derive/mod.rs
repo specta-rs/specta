@@ -1,12 +1,12 @@
 use attr::*;
 use bytecode::{Encoder, Op, resolver_table, type_name_table};
 use r#enum::encode_enum_ops;
-use proc_macro2::TokenStream;
+use proc_macro2::{Delimiter, Group, Literal, Punct, Spacing, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote};
 use r#struct::{ContainerItems, container_has_reference, decode_items, encode_struct};
 use syn::{Data, DeriveInput, GenericParam, Token, punctuated::Punctuated};
 
-use crate::derive::attr::parse::{invisible, parse_skip_default_generic, unraw_raw_ident};
+use crate::derive::attr::parse::{Emit, invisible, parse_skip_default_generic, unraw_raw_ident};
 
 use self::generics::{
     BuildKind, ResolvedTy, TypeScan, add_type_to_where_clause, all_type_param_idents,
@@ -87,16 +87,41 @@ impl Names {
         }
     }
 
-    /// The aliases `fn definition`'s body imports: `__T` when it names a
-    /// resolver, `__S` when it names a placeholder (only generic containers do).
-    fn imports(&self, needs_ty: bool, needs_internal: bool) -> TokenStream {
-        let crate_ref = &self.crate_ref;
+    /// Writes the aliases `fn definition`'s body imports: `__T` when it
+    /// names a resolver, `__S` when it names a placeholder (only generic
+    /// containers do).
+    ///
+    /// Written as trees straight into `out` (see `invisible`); only the
+    /// `{...}` of a two-alias import is a group of its own.
+    fn imports(&self, out: &mut TokenStream, needs_ty: bool, needs_internal: bool) {
+        let alias = |out: &mut TokenStream, name: &str, alias: &syn::Ident| {
+            out.extend([
+                TokenTree::Ident(call_site_ident(name)),
+                TokenTree::Ident(call_site_ident("as")),
+                TokenTree::Ident(alias.clone()),
+            ]);
+        };
+        let mut tree = TokenStream::new();
         match (needs_ty, needs_internal) {
-            (true, true) => quote!(use #crate_ref::{Type as __T, __internal as __S};),
-            (true, false) => quote!(use #crate_ref::Type as __T;),
-            (false, true) => quote!(use #crate_ref::__internal as __S;),
-            (false, false) => TokenStream::new(),
+            (false, false) => return,
+            (true, false) => alias(&mut tree, "Type", &self.ty),
+            (false, true) => alias(&mut tree, "__internal", &self.internal),
+            (true, true) => {
+                let mut group = TokenStream::new();
+                alias(&mut group, "Type", &self.ty);
+                group.extend([TokenTree::Punct(Punct::new(',', Spacing::Alone))]);
+                alias(&mut group, "__internal", &self.internal);
+                tree.extend([TokenTree::Group(Group::new(Delimiter::Brace, group))]);
+            }
         }
+        out.extend([TokenTree::Ident(call_site_ident("use"))]);
+        self.crate_ref.to_tokens(out);
+        out.extend([
+            TokenTree::Punct(Punct::new(':', Spacing::Joint)),
+            TokenTree::Punct(Punct::new(':', Spacing::Alone)),
+        ]);
+        out.extend(tree);
+        out.extend([TokenTree::Punct(Punct::new(';', Spacing::Alone))]);
     }
 }
 
@@ -148,10 +173,10 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     let s = &names.internal;
     let ty_trait = &names.ty;
 
-    let ident = container_attrs
-        .remote
-        .clone()
-        .unwrap_or_else(|| raw_ident.to_token_stream());
+    let ident = Emit(|out: &mut TokenStream| match &container_attrs.remote {
+        Some(remote) => out.extend([invisible(remote.clone())]),
+        None => raw_ident.to_tokens(out),
+    });
     let name = unraw_raw_ident(raw_ident);
 
     // Every item's attributes are decoded once here. The type-parameter scan and
@@ -373,9 +398,10 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     //
     // Everything else is one bytecode string (see `bytecode.rs`) plus the `fn`
     // pointers it refers to.
-    let marker = quote!(
-        static mut _M: u8 = 0;
-    );
+    //
+    // Every fragment below is interpolated as trees or written by `Emit`
+    // straight into the stream being built (see `invisible`).
+    let zero = Literal::u8_unsuffixed(0);
     // The bytecode and the declaration's path (`module_path::Name`, also its
     // diagnostic label) travel as one string. Arguments past the eighth
     // register are passed on the stack, so folding the two `&str`s into one
@@ -384,9 +410,16 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
     let source = |code: &str| {
         let prefix = format!("{}:{code}", code.len());
         let suffix = format!("::{name}");
-        quote!(concat!(#prefix, module_path!(), #suffix))
+        [
+            TokenTree::Ident(call_site_ident("concat")),
+            TokenTree::Punct(Punct::new('!', Spacing::Alone)),
+            TokenTree::Group(Group::new(
+                Delimiter::Parenthesis,
+                quote!(#prefix, module_path!(), #suffix),
+            )),
+        ]
     };
-    let (body_tokens, needs_ty) = if uses_define_named {
+    let body = if uses_define_named {
         // Any key first (the runtime needs only that before a cache hit), then
         // the docs, the declaration prefix (deprecation, attributes) and the body.
         let mut encoder = Encoder::default();
@@ -399,19 +432,22 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         encoder.append(encode_body(BuildKind::Concrete, &concrete_container_attrs)?);
 
         let source = source(&encoder.code);
-        let fns = resolver_table(&encoder.fns, ty_trait);
+        let fns = Emit(|out: &mut TokenStream| resolver_table(out, &encoder.fns, ty_trait));
+        let imports =
+            Emit(|out: &mut TokenStream| names.imports(out, !encoder.fns.is_empty(), false));
         let call = if encoder.tns.is_empty() {
-            quote!(types.__define(&raw const _M, #source, #fns))
+            quote!(types.__define(&raw const _M, #(#source)*, #fns))
         } else {
-            let tns = type_name_table(&encoder.tns);
-            quote!(types.__define_tn(&raw const _M, #source, #fns, #tns))
+            let tns = Emit(|out: &mut TokenStream| type_name_table(out, &encoder.tns));
+            quote!(types.__define_tn(&raw const _M, #(#source)*, #fns, #tns))
         };
-        (
-            invisible(quote! {
-                #marker
+        Group::new(
+            Delimiter::Brace,
+            quote! {
+                #imports
+                static mut _M: u8 = #zero;
                 #call
-            }),
-            !encoder.fns.is_empty(),
+            },
         )
     } else {
         let placeholder_params: Vec<&syn::Ident> = used_generic_types
@@ -624,20 +660,27 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         }
 
         let source = source(&encoder.code);
-        let fns = resolver_table(&encoder.fns, ty_trait);
-        let tns = type_name_table(&encoder.tns);
-        (
-            invisible(quote! {
+        let fns = Emit(|out: &mut TokenStream| resolver_table(out, &encoder.fns, ty_trait));
+        let tns = Emit(|out: &mut TokenStream| type_name_table(out, &encoder.tns));
+        let needs_ty = !encoder.fns.is_empty() || !build_placeholders.is_empty();
+        let imports = Emit(|out: &mut TokenStream| names.imports(out, needs_ty, true));
+        let build_placeholders = Emit(|out: &mut TokenStream| {
+            if !build_placeholders.is_empty() {
+                out.extend([invisible(build_placeholders.clone())]);
+            }
+        });
+        Group::new(
+            Delimiter::Brace,
+            quote! {
+                #imports
                 #build_placeholders
-                #marker
-                types.__define_generic(&raw const _M, #source, &(#fns, #tns))
-            }),
-            !encoder.fns.is_empty() || !build_placeholders.is_empty(),
+                static mut _M: u8 = #zero;
+                types.__define_generic(&raw const _M, #(#source)*, &(#fns, #tns))
+            },
         )
     };
-    let imports = names.imports(needs_ty, !uses_define_named);
-    let bounds = generics_with_ident_and_bounds_only(generics);
-    let type_args = generics_with_ident_only(generics);
+    let bounds = Emit(|out: &mut TokenStream| generics_with_ident_and_bounds_only(out, generics));
+    let type_args = Emit(|out: &mut TokenStream| generics_with_ident_only(out, generics));
     let where_bound = add_type_to_where_clause(
         crate_ref,
         generics,
@@ -681,10 +724,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
         #[automatically_derived]
         #allow_deprecated
         impl #bounds #crate_ref::Type for #ident #type_args #where_bound {
-            fn definition(types: &mut #crate_ref::Types) -> #crate_ref::datatype::DataType {
-                #imports
-                #body_tokens
-            }
+            fn definition(types: &mut #crate_ref::Types) -> #crate_ref::datatype::DataType #body
         }
 
         #collect

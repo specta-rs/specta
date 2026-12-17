@@ -1,8 +1,9 @@
 use proc_macro2::{Span, TokenStream};
-use quote::{ToTokens, quote};
+use quote::ToTokens;
 use std::borrow::Cow;
 use syn::{
-    ConstParam, Data, GenericParam, Generics, LifetimeParam, Path, Type, TypeParam, WhereClause,
+    ConstParam, Data, GenericParam, Generics, LifetimeParam, Path, Token, Type, TypeParam,
+    WhereClause,
     visit::{self, Visit},
     visit_mut::{self, VisitMut},
 };
@@ -13,46 +14,76 @@ use super::{
     r#struct::{ContainerItems, FieldInfo},
 };
 
-pub(crate) fn generics_with_ident_and_bounds_only(generics: &Generics) -> Option<TokenStream> {
-    (!generics.params.is_empty())
-        .then(|| {
-            use GenericParam::*;
-            generics.params.iter().map(|param| match param {
-                Type(TypeParam {
-                    ident,
-                    colon_token,
-                    bounds,
-                    ..
-                }) => quote!(#ident #colon_token #bounds),
-                Lifetime(LifetimeParam {
-                    lifetime,
-                    colon_token,
-                    bounds,
-                    ..
-                }) => quote!(#lifetime #colon_token #bounds),
-                Const(ConstParam {
-                    const_token,
-                    ident,
-                    colon_token,
-                    ty,
-                    ..
-                }) => quote!(#const_token #ident #colon_token #ty),
-            })
-        })
-        .map(|gs| quote!(<#(#gs),*>))
+/// Writes `<T: Bound, 'a, const N: usize>` (no attributes or defaults) into
+/// `out`, or nothing for a container without parameters.
+///
+/// Written straight into the destination rather than built as a stream: a
+/// stream interpolated by `quote!` costs three proc-macro bridge round trips
+/// (see `invisible`).
+pub(crate) fn generics_with_ident_and_bounds_only(out: &mut TokenStream, generics: &Generics) {
+    use GenericParam::*;
+    write_generic_list(out, generics, |param, out| match param {
+        Type(TypeParam {
+            ident,
+            colon_token,
+            bounds,
+            ..
+        }) => {
+            ident.to_tokens(out);
+            colon_token.to_tokens(out);
+            bounds.to_tokens(out);
+        }
+        Lifetime(LifetimeParam {
+            lifetime,
+            colon_token,
+            bounds,
+            ..
+        }) => {
+            lifetime.to_tokens(out);
+            colon_token.to_tokens(out);
+            bounds.to_tokens(out);
+        }
+        Const(ConstParam {
+            const_token,
+            ident,
+            colon_token,
+            ty,
+            ..
+        }) => {
+            const_token.to_tokens(out);
+            ident.to_tokens(out);
+            colon_token.to_tokens(out);
+            ty.to_tokens(out);
+        }
+    });
 }
 
-pub(crate) fn generics_with_ident_only(generics: &Generics) -> Option<TokenStream> {
-    (!generics.params.is_empty())
-        .then(|| {
-            use GenericParam::*;
+/// Writes `<T, 'a, N>` into `out`, or nothing for a container without
+/// parameters.
+pub(crate) fn generics_with_ident_only(out: &mut TokenStream, generics: &Generics) {
+    use GenericParam::*;
+    write_generic_list(out, generics, |param, out| match param {
+        Type(TypeParam { ident, .. }) | Const(ConstParam { ident, .. }) => ident.to_tokens(out),
+        Lifetime(LifetimeParam { lifetime, .. }) => lifetime.to_tokens(out),
+    });
+}
 
-            generics.params.iter().map(|param| match param {
-                Type(TypeParam { ident, .. }) | Const(ConstParam { ident, .. }) => quote!(#ident),
-                Lifetime(LifetimeParam { lifetime, .. }) => quote!(#lifetime),
-            })
-        })
-        .map(|gs| quote!(<#(#gs),*>))
+fn write_generic_list(
+    out: &mut TokenStream,
+    generics: &Generics,
+    mut param: impl FnMut(&GenericParam, &mut TokenStream),
+) {
+    if generics.params.is_empty() {
+        return;
+    }
+    <Token![<]>::default().to_tokens(out);
+    for (index, p) in generics.params.iter().enumerate() {
+        if index > 0 {
+            <Token![,]>::default().to_tokens(out);
+        }
+        param(p, out);
+    }
+    <Token![>]>::default().to_tokens(out);
 }
 
 /// `crate_ref::Type`.
@@ -933,7 +964,7 @@ mod tests {
 
         for ty in [
             parse("type_from_macro!(U)"),
-            Type::Verbatim(quote!(some::verbatim::T)),
+            Type::Verbatim(quote::quote!(some::verbatim::T)),
         ] {
             let scan = TypeScan::of(&ty, &candidates);
             assert!(scan.opaque);
