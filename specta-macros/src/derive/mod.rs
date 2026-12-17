@@ -227,7 +227,7 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
 
     // A container with no type parameters at all (or erased ones), no const
     // parameter, and no container-wide inline request collapses to a single
-    // `__define_*_plain` / `__define_ops` call. That call enters the empty
+    // `__define` call. That call enters the empty
     // substitution scope a non-generic container needs by itself (issue #609).
     let uses_define_named =
         (!has_type_param || erase_generics) && !has_const_param && !container_attrs.inline;
@@ -236,8 +236,9 @@ fn expand_tokens(input: TokenStream) -> syn::Result<TokenStream> {
 
     // When the placeholders can stand in for every parameter, the declaration is
     // exactly the concrete body instantiated at the placeholder types: a
-    // placeholder's own definition *is* its `Generic`. That saves emitting the
-    // declaration descriptor table a second time (via `struct __B`).
+    // placeholder's own definition *is* its `Generic`. That saves encoding the
+    // declaration body a second time: it reuses the concrete body's bytecode
+    // with the placeholder resolvers.
     //
     // This needs a parameter that no declared bound can make a field type
     // require (see `resolve_ty_spec`), no const parameter (`[T; N]` names it),

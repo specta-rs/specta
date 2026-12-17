@@ -386,10 +386,11 @@ impl From<Reference> for DataType {
 
 /// Unique identifier for a [NamedDataType].
 ///
-/// An implementation's identity is the [`TypeId`] of a marker type declared in
-/// its `definition` body, so every `impl Type` is distinct by default. Items
-/// in a function body cannot use the enclosing generics, so every
-/// instantiation of a generic type shares one marker, and therefore one
+/// An implementation's identity is the address of a writable `static` marker
+/// declared in its `definition` body (or, for the legacy hidden entry points,
+/// the [`TypeId`] of a marker type), so every `impl Type` is distinct by
+/// default. Items in a function body cannot use the enclosing generics, so
+/// every instantiation of a generic type shares one marker, and therefore one
 /// declaration.
 ///
 /// A keyed declaration opts into a shared identity: every implementation with

@@ -3,7 +3,7 @@
 //! Derived implementations describe their shape as one bytecode string plus
 //! the `fn` pointers it refers to, instead of emitting imperative builder code
 //! per field and variant. Every derived type compiles to a single call into the
-//! non-generic builders here, which decode the string with [`Reader`] rather
+//! non-generic builders here, which decode the string with `Reader` rather
 //! than monomorphising builder chains, drop flags, and cleanup paths per field.
 
 #![allow(missing_docs)]
@@ -1030,7 +1030,7 @@ impl Types {
     /// `definition`. Being writable, it is never merged with another static, so
     /// its address identifies the `impl` block. It is never read or written.
     ///
-    /// `source` is the bytecode (see [`Reader`]) as a length-prefixed string,
+    /// `source` is the bytecode (see `Reader`) as a length-prefixed string,
     /// followed by the declaration's path (`module_path::Name`). The bytecode
     /// holds any key, docs, deprecation and declaration attributes, then the
     /// body; everything after the key is decoded only on a cache miss.
