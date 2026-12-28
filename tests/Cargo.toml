@@ -49,7 +49,7 @@ heapless = { version = "0.9", default-features = false }
 semver = { version = "1", default-features = false }
 smol_str = { version = "0.3", default-features = false }
 arrayvec = { version = ">=0.6, <0.8", default-features = false }
-smallvec = { version = "1", default-features = false }
+smallvec = { version = "2", default-features = false }
 geojson = { version = "1.0", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.18"
