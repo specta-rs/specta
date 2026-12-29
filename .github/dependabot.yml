@@ -16,6 +16,6 @@ updates:
     multi-ecosystem-group: "specta-deps"
     patterns: ["*"]
     ignore:
-      # smallvec 2 requires Rust 1.100, above our 1.95 MSRV, and changes SmallVec's API.
+      # smallvec 1.x and 2.x are supported through separate features, so majors are upgraded manually.
       - dependency-name: "smallvec"
         update-types: ["version-update:semver-major"]

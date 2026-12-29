@@ -81,6 +81,18 @@ where
     }
 }
 
+#[cfg(feature = "smallvec2")]
+#[cfg_attr(docsrs, doc(cfg(feature = "smallvec2")))]
+impl<T, const N: usize, A> Type for smallvec2::SmallVec<T, N, A>
+where
+    T: Type,
+    A: core::alloc::Allocator,
+{
+    fn definition(types: &mut Types) -> DataType {
+        types.define::<[T]>()
+    }
+}
+
 #[cfg(feature = "bytes1")]
 #[cfg_attr(docsrs, doc(cfg(feature = "bytes1")))]
 impl_ndt!(

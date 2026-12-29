@@ -153,12 +153,26 @@ fn bounded_sequence_containers_are_variable_length_lists() {
 #[test]
 fn smallvec_uses_its_item_type() {
     assert_variable_list::<smallvec::SmallVec<[i32; 8]>>(Primitive::i32);
+    assert_variable_list::<smallvec2::SmallVec<i32, 8>>(Primitive::i32);
 }
 
 #[test]
 fn nested_smallvecs_do_not_trigger_false_recursion() {
     let mut types = Types::default();
     let data_type = smallvec::SmallVec::<[smallvec::SmallVec<[i32; 4]>; 4]>::definition(&mut types);
+    let DataType::List(outer) = data_type else {
+        panic!("outer SmallVec should be modeled as a list");
+    };
+    let DataType::List(inner) = outer.ty.as_ref() else {
+        panic!("inner SmallVec should be modeled as a list");
+    };
+
+    assert_eq!(outer.length, None);
+    assert_eq!(inner.length, None);
+    assert_eq!(inner.ty.as_ref(), &DataType::Primitive(Primitive::i32));
+
+    let mut types = Types::default();
+    let data_type = smallvec2::SmallVec::<smallvec2::SmallVec<i32, 4>, 4>::definition(&mut types);
     let DataType::List(outer) = data_type else {
         panic!("outer SmallVec should be modeled as a list");
     };

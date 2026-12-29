@@ -1,6 +1,6 @@
 [package]
 name = "specta"
-rust-version = "1.95"
+rust-version = "1.100"
 description = "Easily export your Rust types to other languages"
 version = "2.0.0-rc.29"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
@@ -73,6 +73,8 @@ smol_str03 = ["dep:smol_str"]
 arrayvec = ["dep:arrayvec"]
 ## [smallvec](https://docs.rs/smallvec) 1.x
 smallvec1 = ["dep:smallvec"]
+## [smallvec](https://docs.rs/smallvec) 2.x
+smallvec2 = ["dep:smallvec2"]
 ## [ipnetwork](https://docs.rs/ipnetwork) 0.21.x
 ipnetwork021 = ["dep:ipnetwork"]
 ## [mac_address](https://docs.rs/mac_address) 1.x
@@ -134,6 +136,7 @@ semver = { version = "1", optional = true, default-features = false, features = 
 smol_str = { version = "0.3", optional = true, default-features = false, features = [] }
 arrayvec = { version = ">=0.6, <0.8", optional = true, default-features = false, features = [] }
 smallvec = { version = "1", optional = true, default-features = false, features = [] }
+smallvec2 = { package = "smallvec", version = "2", optional = true, default-features = false, features = [] }
 ipnetwork = { version = "0.21", optional = true, default-features = false, features = [] }
 mac_address = { version = "1", optional = true, default-features = false, features = [] }
 bit-vec = { version = "0.10", optional = true, default-features = false, features = [] }

@@ -11,7 +11,7 @@ path = "tests/mod.rs"
 harness = true
 
 [dependencies]
-specta = { path = "../specta", features = ["std", "derive", "serde_json1", "serde_yaml09", "toml1", "chrono04", "either1", "error-stack08", "ulid3", "glam034", "ordered-float", "heapless", "semver1", "smol_str03", "arrayvec", "smallvec1", "geojson1", "bson3", "uhlc09", "uuid1", "url2", "jiff1", "bit-vec010"] }
+specta = { path = "../specta", features = ["std", "derive", "serde_json1", "serde_yaml09", "toml1", "chrono04", "either1", "error-stack08", "ulid3", "glam034", "ordered-float", "heapless", "semver1", "smol_str03", "arrayvec", "smallvec1", "smallvec2", "geojson1", "bson3", "uhlc09", "uuid1", "url2", "jiff1", "bit-vec010"] }
 specta-go = { path = "../specta-go" }
 specta-jsonschema = { path = "../specta-jsonschema" }
 specta-java = { path = "../specta-java" }
@@ -50,6 +50,7 @@ semver = { version = "1", default-features = false }
 smol_str = { version = "0.3", default-features = false }
 arrayvec = { version = ">=0.6, <0.8", default-features = false }
 smallvec = { version = "1", default-features = false }
+smallvec2 = { package = "smallvec", version = "2", default-features = false }
 geojson = { version = "1.0", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.18"

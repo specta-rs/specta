@@ -123,6 +123,7 @@ External types
 - `smol_str03` - [smol_str](https://docs.rs/smol_str) 0.3.x
 - `arrayvec` - [arrayvec](https://docs.rs/arrayvec) 0.6.x and 0.7.x. The version range is the policy for this crate, so the feature name carries no major.
 - `smallvec1` - [smallvec](https://docs.rs/smallvec) 1.x
+- `smallvec2` - [smallvec](https://docs.rs/smallvec) 2.x
 - `ipnetwork021` - [ipnetwork](https://docs.rs/ipnetwork) 0.21.x
 - `mac_address1` - [mac_address](https://docs.rs/mac_address) 1.x
 - `bit-vec010` - [bit-vec](https://docs.rs/bit-vec) 0.10.x

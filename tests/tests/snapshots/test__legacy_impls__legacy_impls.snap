@@ -20,6 +20,7 @@ export type LegacyImpls = {
 	array_vec: number[],
 	array_string: string,
 	smallvec: number[],
+	smallvec2: number[],
 	toml_datetime: {
 		$__toml_private_datetime: string,
 	},
