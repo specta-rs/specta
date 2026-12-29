@@ -133,7 +133,7 @@ heapless = { version = "0.9", optional = true, default-features = false, feature
 semver = { version = "1", optional = true, default-features = false, features = [] }
 smol_str = { version = "0.3", optional = true, default-features = false, features = [] }
 arrayvec = { version = ">=0.6, <0.8", optional = true, default-features = false, features = [] }
-smallvec = { version = "2", optional = true, default-features = false, features = [] }
+smallvec = { version = "1", optional = true, default-features = false, features = [] }
 ipnetwork = { version = "0.21", optional = true, default-features = false, features = [] }
 mac_address = { version = "1", optional = true, default-features = false, features = [] }
 bit-vec = { version = "0.10", optional = true, default-features = false, features = [] }
