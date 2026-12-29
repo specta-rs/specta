@@ -82,6 +82,46 @@ fn temp_dir() -> TempDir {
     TempDir::new_in(root).unwrap()
 }
 
+fn java_required() -> bool {
+    std::env::var_os("SPECTA_REQUIRE_JAVA").is_some_and(|value| !value.is_empty())
+}
+
+/// Whether the host provides a working `javac` and `java`.
+///
+/// macOS ships `/usr/bin/javac` and `/usr/bin/java` stubs that exit non-zero
+/// when no JDK is installed, so probing must check that the commands succeed
+/// rather than merely spawn. Tests that compile or run generated Java are
+/// skipped without a toolchain (set `SPECTA_REQUIRE_JAVA=1` to fail instead).
+fn java_toolchain_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let available = *AVAILABLE.get_or_init(|| {
+        [("javac", "--version"), ("java", "-version")]
+            .into_iter()
+            .all(|(command, arg)| {
+                Command::new(command).arg(arg).output().is_ok_and(|output| {
+                    output.status.success()
+                        && (!output.stdout.is_empty() || !output.stderr.is_empty())
+                })
+            })
+    });
+    assert!(
+        available || !java_required(),
+        "SPECTA_REQUIRE_JAVA is set but a working `javac`/`java` toolchain was not found on PATH"
+    );
+    available
+}
+
+fn skip_without_java() -> bool {
+    if java_toolchain_available() {
+        return false;
+    }
+    eprintln!(
+        "skipping Java compile/run test: no working `javac`/`java` toolchain on PATH \
+         (set SPECTA_REQUIRE_JAVA=1 to fail instead)"
+    );
+    true
+}
+
 fn compile_java(root: &Path, files: &[&Path]) {
     compile_java_release(root, files, 17);
 }
@@ -146,6 +186,9 @@ fn java_export_raw_and_serde() {
 
 #[test]
 fn tagged_unit_enums_preserve_their_object_shape() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     let path = temp.path().join("Bindings.java");
     Java::default()
@@ -165,6 +208,9 @@ fn tagged_unit_enums_preserve_their_object_shape() {
 
 #[test]
 fn flat_file_compiles_and_supports_configuration() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     let path = temp.path().join("ApiTypes.java");
     Java::default()
@@ -186,6 +232,9 @@ fn flat_file_compiles_and_supports_configuration() {
 
 #[test]
 fn files_layout_writes_public_types_that_compile_together() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     Java::default()
         .package("dev.specta.generated")
@@ -322,6 +371,9 @@ struct RecordMethodNames {
 
 #[test]
 fn forbidden_record_component_names_are_escaped_and_compile() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     let path = temp.path().join("Bindings.java");
     Java::default()
@@ -340,6 +392,9 @@ fn forbidden_record_component_names_are_escaped_and_compile() {
 
 #[test]
 fn module_prefixed_optional_and_inline_apis_are_valid_java() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     let path = temp.path().join("Bindings.java");
     Java::default()
@@ -364,6 +419,9 @@ fn module_prefixed_optional_and_inline_apis_are_valid_java() {
 
 #[test]
 fn java_lang_types_cannot_be_shadowed() {
+    if skip_without_java() {
+        return;
+    }
     #[derive(Type)]
     #[specta(collect = false)]
     struct String;
@@ -403,6 +461,9 @@ fn java_lang_types_cannot_be_shadowed() {
 
 #[test]
 fn enum_type_name_collisions_match_java_rules() {
+    if skip_without_java() {
+        return;
+    }
     #[derive(Type)]
     #[specta(collect = false)]
     enum UnitFoo {
@@ -437,6 +498,9 @@ fn enum_type_name_collisions_match_java_rules() {
 
 #[test]
 fn field_suffixes_skip_existing_normalized_names() {
+    if skip_without_java() {
+        return;
+    }
     #[derive(Type, Serialize)]
     #[specta(collect = false)]
     struct SuffixedFields {
@@ -476,6 +540,9 @@ fn empty_generic_enums_return_an_export_error() {
 
 #[test]
 fn string_enum_backing_fields_do_not_collide_with_constants() {
+    if skip_without_java() {
+        return;
+    }
     #[derive(Type, Serialize)]
     #[specta(collect = false)]
     enum ValueEnum {
@@ -551,6 +618,9 @@ fn definition_less_named_references_return_an_export_error() {
 
 #[test]
 fn genuine_inline_single_variant_enums_remain_enums() {
+    if skip_without_java() {
+        return;
+    }
     #[derive(Type)]
     #[specta(collect = false)]
     enum SingleVariant {
@@ -592,6 +662,9 @@ fn genuine_inline_single_variant_enums_remain_enums() {
 
 #[test]
 fn equal_nested_names_are_allowed_in_separate_scopes() {
+    if skip_without_java() {
+        return;
+    }
     #[derive(Type)]
     #[specta(collect = false)]
     struct Inner {
@@ -634,6 +707,9 @@ fn equal_nested_names_are_allowed_in_separate_scopes() {
 
 #[test]
 fn nested_names_do_not_redeclare_ancestor_types() {
+    if skip_without_java() {
+        return;
+    }
     #[derive(Type)]
     #[specta(collect = false)]
     struct Leaf {
@@ -675,6 +751,9 @@ fn nested_names_do_not_redeclare_ancestor_types() {
 
 #[test]
 fn variant_names_scope_nested_inline_types() {
+    if skip_without_java() {
+        return;
+    }
     #[derive(Type)]
     #[specta(collect = false)]
     struct Leaf {
@@ -797,6 +876,9 @@ enum ExplicitOptionalTupleVariant {
 
 #[test]
 fn normalized_generic_names_are_used_consistently() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     let path = temp.path().join("Bindings.java");
     Java::default()
@@ -814,6 +896,9 @@ fn normalized_generic_names_are_used_consistently() {
 
 #[test]
 fn generic_names_do_not_capture_named_type_references() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     let path = temp.path().join("Bindings.java");
     Java::default()
@@ -834,6 +919,9 @@ fn generic_names_do_not_capture_named_type_references() {
 
 #[test]
 fn inline_declarations_do_not_capture_named_type_references() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     let path = temp.path().join("Bindings.java");
     Java::default()
@@ -854,6 +942,9 @@ fn inline_declarations_do_not_capture_named_type_references() {
 
 #[test]
 fn optional_fields_use_the_configured_optional_representation() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     let path = temp.path().join("Bindings.java");
     Java::default()
@@ -913,6 +1004,9 @@ fn java_11_export_raw_and_serde() {
 
 #[test]
 fn java_11_flat_file_compiles_without_records_or_sealed_types() {
+    if skip_without_java() {
+        return;
+    }
     let mut types = types()
         .register::<TaggedUnitStatus>()
         .register::<RecordMethodNames>()
@@ -948,6 +1042,9 @@ fn java_11_flat_file_compiles_without_records_or_sealed_types() {
 
 #[test]
 fn java_11_files_layout_writes_top_level_classes_that_compile_together() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     java_11()
         .package("dev.specta.generated")
@@ -972,6 +1069,9 @@ fn java_11_files_layout_writes_top_level_classes_that_compile_together() {
 
 #[test]
 fn java_11_classes_behave_like_records() {
+    if skip_without_java() {
+        return;
+    }
     let temp = temp_dir();
     let bindings = temp.path().join("Bindings.java");
     java_11()

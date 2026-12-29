@@ -39,6 +39,9 @@ jobs:
           # needs Swift 6.4 for `@diagnose`. The Ubuntu image ships Swift 6.4,
           # so fail there instead of skipping; macOS's default Xcode is older.
           SPECTA_REQUIRE_SWIFT: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+          # CI installs Java 17, so the Java compile/run tests must not silently
+          # skip when the toolchain is missing.
+          SPECTA_REQUIRE_JAVA: 1
         run: cargo test --all-features
       # The examples' `check()` assertions only run when the binary does, so
       # execute each one instead of only compiling it.
