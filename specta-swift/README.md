@@ -327,7 +327,7 @@ does. A struct variant's payload uses the synthesised `Codable` of its
 | `u8`, `u16`, `u32`, `u64` | `UInt8`, `UInt16`, `UInt32`, `UInt64` | Unsigned integers              |
 | `f32`, `f64`              | `Float`, `Double`                     | Floating point numbers         |
 | `bool`                    | `Bool`                                | Boolean values                 |
-| `char`                    | `Character`                           | Single Unicode character       |
+| `char`                    | `String`                              | `Character` is not `Codable`   |
 | `String`                  | `String`                              | UTF-8 strings                  |
 | `Option<T>`               | `T?` or `Optional<T>`                 | Optional values (configurable) |
 | `Vec<T>`                  | `[T]`                                 | Arrays                         |
