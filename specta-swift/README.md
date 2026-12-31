@@ -30,8 +30,8 @@ Add `specta-swift` and `specta-serde` to your `Cargo.toml`:
 ```toml
 [dependencies]
 specta = { version = "2.0", features = ["derive"] }
-specta-serde = "0.0.16"
-specta-swift = "0.0.7"
+specta-serde = "0.1.0"
+specta-swift = "0.1.0"
 ```
 
 Define your Rust types:

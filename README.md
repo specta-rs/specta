@@ -266,26 +266,20 @@ its own trusted publisher: `specta`, `specta-macros`, `specta-serde`,
 `specta-util`, `specta-typescript`, `specta-swift`, `specta-elm`,
 `specta-openapi`, `specta-jsonschema`, `specta-kotlin`, `specta-csharp`,
 `specta-go`, `specta-python`, `specta-java`, `specta-zod`, `specta-valibot`,
-`specta-effect`,
-`specta-rust` and `specta-rescript`.
+`specta-effect`, `specta-rust` and `specta-rescript`.
 
-A trusted publisher can only be configured once a crate exists on crates.io, and
-the initial publish requires an API token. `specta-valibot`, `specta-effect`,
-`specta-rust` and `specta-rescript` have never been released, so publish each of them once from your
-machine before adding its trusted publisher.
-
-`specta-elm` was published as `0.1.0` from its original repository before it
-moved into this workspace, so it only needs the trusted publisher above. Its
-version must still be bumped for the first release from this repository, because
-Cargo refuses to publish a version which already exists.
+All workspace crates now exist on crates.io, so every crate only needs its
+trusted publisher configured above. `specta-elm` was originally published as
+`0.1.0` from its original repository and is now maintained and released from this
+workspace alongside the other exporters.
 
 Every released crate also has **Require trusted publishing for all new versions**
 enabled in its crates.io settings. That is what makes the workflow the only way
 to publish: a release attempted with an API token is rejected, so if publishing
 breaks, fix the workflow rather than falling back to a manual `cargo publish`.
 
-Adding required reviewers to the `release` GitHub environment is recommended: it
-turns publishing into an approved action rather than something any tag push does.
+The `release` GitHub environment has required reviewers enabled, so publishing is
+an approved action rather than something any tag push does.
 
 **Cutting a release:**
 
@@ -296,8 +290,8 @@ turns publishing into an approved action rather than something any tag push does
 2. Tag the merge commit and push the tag:
 
    ```bash
-   git tag v2.0.0-rc.29
-   git push origin v2.0.0-rc.29
+   git tag v2.0.0
+   git push origin v2.0.0
    ```
 
 The `release` workflow then verifies the release (the tag matches the `specta`

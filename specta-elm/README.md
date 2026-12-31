@@ -44,7 +44,7 @@ module. Rename one of them with `#[specta(rename = "...")]`.
 
 ```toml
 [dependencies]
-specta = { version = "2.0.0-rc.29", features = ["derive"] }
+specta = { version = "2.0.0", features = ["derive"] }
 specta-elm = "0.2"
 ```
 

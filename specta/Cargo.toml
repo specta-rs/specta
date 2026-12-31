@@ -2,7 +2,7 @@
 name = "specta"
 rust-version = "1.100"
 description = "Easily export your Rust types to other languages"
-version = "2.0.0-rc.29"
+version = "2.0.0"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
 license = "MIT"
@@ -112,7 +112,7 @@ geojson1 = ["dep:geojson", "serde_json1", "std"]
 workspace = true
 
 [dependencies]
-specta-macros = { version = "=2.0.0-rc.29", optional = true, path = "../specta-macros" }
+specta-macros = { version = "=2.0.0", optional = true, path = "../specta-macros" }
 
 small_ctor = { version = "0.1.2", optional = true }
 
