@@ -6,7 +6,7 @@ public struct ApiResponse<T: Codable, E: Codable>: Codable {
     public let data: T?
     public let error: E?
     public let statusCode: UInt16
-    public let headers: [(String, String)]
+    public let headers: [String]
 
     private enum CodingKeys: String, CodingKey {
         case data = "data"
@@ -15,7 +15,7 @@ public struct ApiResponse<T: Codable, E: Codable>: Codable {
         case headers = "headers"
     }
 
-    public init(data: T?, error: E?, statusCode: UInt16, headers: [(String, String)]) {
+    public init(data: T?, error: E?, statusCode: UInt16, headers: [String]) {
         self.data = data
         self.error = error
         self.statusCode = statusCode
@@ -27,7 +27,7 @@ public struct ApiResponse<T: Codable, E: Codable>: Codable {
         self.data = try container.decodeIfPresent(T.self, forKey: .data)
         self.error = try container.decodeIfPresent(E.self, forKey: .error)
         self.statusCode = try container.decode(UInt16.self, forKey: .statusCode)
-        self.headers = try container.decode([(String, String)].self, forKey: .headers)
+        self.headers = try container.decode([String].self, forKey: .headers)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -42,10 +42,10 @@ public struct ApiResponse<T: Codable, E: Codable>: Codable {
 extension ApiResponse: Sendable where T: Sendable, E: Sendable {}
 
 /// Comprehensive example showcasing basic Rust types and their Swift equivalents
-/// 
+///
 /// This example demonstrates how specta-swift handles fundamental Rust types
 /// and converts them to appropriate Swift types.
-/// 
+///
 /// Basic primitive types
 public struct Primitives: Codable, Sendable {
     public let smallInt: Int8
@@ -59,14 +59,14 @@ public struct Primitives: Codable, Sendable {
     public let singlePrecision: Float
     public let doublePrecision: Double
     public let isActive: Bool
-    public let singleChar: Character
+    public let singleChar: String
     public let name: String
     public let optionalName: String?
     public let tags: [String]
     public let scores: [Double]
     public let userIds: [UInt32]
     public let matrix: [[Double]]
-    public let stringPairs: [(String, String)]
+    public let stringPairs: [String]
 
     private enum CodingKeys: String, CodingKey {
         case smallInt = "small_int"
@@ -90,7 +90,7 @@ public struct Primitives: Codable, Sendable {
         case stringPairs = "string_pairs"
     }
 
-    public init(smallInt: Int8, unsignedSmall: UInt8, shortInt: Int16, unsignedShort: UInt16, regularInt: Int32, unsignedInt: UInt32, longInt: Int64, unsignedLong: UInt64, singlePrecision: Float, doublePrecision: Double, isActive: Bool, singleChar: Character, name: String, optionalName: String?, tags: [String], scores: [Double], userIds: [UInt32], matrix: [[Double]], stringPairs: [(String, String)]) {
+    public init(smallInt: Int8, unsignedSmall: UInt8, shortInt: Int16, unsignedShort: UInt16, regularInt: Int32, unsignedInt: UInt32, longInt: Int64, unsignedLong: UInt64, singlePrecision: Float, doublePrecision: Double, isActive: Bool, singleChar: String, name: String, optionalName: String?, tags: [String], scores: [Double], userIds: [UInt32], matrix: [[Double]], stringPairs: [String]) {
         self.smallInt = smallInt
         self.unsignedSmall = unsignedSmall
         self.shortInt = shortInt
@@ -125,14 +125,14 @@ public struct Primitives: Codable, Sendable {
         self.singlePrecision = try container.decode(Float.self, forKey: .singlePrecision)
         self.doublePrecision = try container.decode(Double.self, forKey: .doublePrecision)
         self.isActive = try container.decode(Bool.self, forKey: .isActive)
-        self.singleChar = try container.decode(Character.self, forKey: .singleChar)
+        self.singleChar = try container.decode(String.self, forKey: .singleChar)
         self.name = try container.decode(String.self, forKey: .name)
         self.optionalName = try container.decodeIfPresent(String.self, forKey: .optionalName)
         self.tags = try container.decode([String].self, forKey: .tags)
         self.scores = try container.decode([Double].self, forKey: .scores)
         self.userIds = try container.decode([UInt32].self, forKey: .userIds)
         self.matrix = try container.decode([[Double]].self, forKey: .matrix)
-        self.stringPairs = try container.decode([(String, String)].self, forKey: .stringPairs)
+        self.stringPairs = try container.decode([String].self, forKey: .stringPairs)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -161,11 +161,16 @@ public struct Primitives: Codable, Sendable {
 
 /// Enum with different variant types
 public enum Status: Sendable {
+    /// Simple unit variant
     case active
+    /// Tuple variant with single value
     case pending(String)
+    /// Tuple variant with multiple values
     case error(String, UInt32)
+    /// Named field variant
     case loading(StatusLoadingData)
 }
+/// Named field variant
 public struct StatusLoadingData: Codable, Sendable {
     public let progress: Float
     public let message: String?
