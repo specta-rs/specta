@@ -469,7 +469,12 @@ cargo run --example basic_types
 cargo run --example comprehensive_demo
 ```
 
-Generated Swift files are saved to `examples/generated/` for inspection.
+Generated Swift files are saved to `examples/generated/` for inspection. These files are committed, and CI fails if they don't match what the examples generate. After changing the exporter or an example, regenerate them from `specta-swift/` and commit the result:
+
+```bash
+rm examples/generated/*.swift
+for example in examples/*.rs; do cargo run --example "$(basename "$example" .rs)"; done
+```
 
 ## Testing
 

@@ -201,9 +201,10 @@ jobs:
         working-directory: tests/effect-typecheck
         run: bun run test
 
-  # The committed `specta-swift/examples/generated` files are what the Swift
-  # exporter's docs link to. Regenerate them from the examples and fail if the
-  # output differs or no longer compiles, so they can't go stale again.
+  # `specta-swift/examples/README.md` points readers at the committed
+  # `specta-swift/examples/generated` files. Regenerate them from the examples
+  # and fail if the output differs or no longer compiles, so they can't go
+  # stale again.
   swift-examples:
     runs-on: ubuntu-latest
     steps:
@@ -215,12 +216,14 @@ jobs:
       - name: Regenerate the Swift examples
         working-directory: specta-swift
         run: |
+          # Start empty so a file no example writes any more shows as deleted.
+          rm examples/generated/*.swift
           for example in examples/*.rs; do
             cargo run -p specta-swift --example "$(basename "$example" .rs)" > /dev/null
           done
       - name: Check the generated Swift is current
         run: |
-          # `--porcelain` also catches new files the examples started writing.
+          # `--porcelain` also catches files the examples added or stopped writing.
           if [ -n "$(git status --porcelain specta-swift/examples/generated)" ]; then
             git status --short specta-swift/examples/generated
             git diff specta-swift/examples/generated
@@ -229,6 +232,7 @@ jobs:
           fi
       - name: Typecheck the generated Swift
         run: |
+          swiftc --version
           for file in specta-swift/examples/generated/*.swift; do
             swiftc -parse-as-library -typecheck "$file"
           done
