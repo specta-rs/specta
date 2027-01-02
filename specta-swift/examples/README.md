@@ -50,8 +50,15 @@ Comprehensive demonstration of every configuration option:
 - ✅ Combined custom configurations
 
 **Run:** `cargo run --example configuration_options`  
-**Output:** `examples/generated/` (multiple configuration files)
+**Output:** one file per configuration in `examples/generated/`:
 
+- Defaults and header: `DefaultConfig.swift`, `CustomHeader.swift`
+- Naming: `PascalCase.swift`, `CamelCase.swift`, `SnakeCase.swift`
+- Indentation: `Spaces4.swift`, `Spaces2.swift`, `Tabs.swift`
+- Generics: `ProtocolGenerics.swift`, `TypealiasGenerics.swift`
+- Optionals: `QuestionMark.swift`, `OptionalType.swift`
+- Protocols and Serde: `WithProtocols.swift`, `WithSerde.swift`
+- Everything combined: `CombinedConfig.swift`
 ### 4. **`special_types.rs`** - Duration and Special Type Handling
 
 Demonstrates special type conversions and helper generation:
