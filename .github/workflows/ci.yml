@@ -219,7 +219,7 @@ jobs:
           # Start empty so a file no example writes any more shows as deleted.
           rm examples/generated/*.swift
           for example in examples/*.rs; do
-            cargo run -p specta-swift --example "$(basename "$example" .rs)" > /dev/null
+            cargo run --example "$(basename "$example" .rs)" > /dev/null
           done
       - name: Check the generated Swift is current
         run: |
