@@ -210,8 +210,8 @@ an approved action rather than something any tag push does.
 2. Tag the merge commit and push the tag:
 
    ```bash
-   git tag v2.0.0
-   git push origin v2.0.0
+   git tag v2.0.1
+   git push origin v2.0.1
    ```
 
 The `release` workflow then verifies the release (the tag matches the `specta`

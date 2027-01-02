@@ -5,9 +5,9 @@
 //! Add `specta`, `specta-serde`, and `specta-typescript` to your project:
 //!
 //! ```bash
-//! cargo add specta@2.0.0 --features derive,collect
-//! cargo add specta-serde@0.1.0
-//! cargo add specta-typescript@0.1.0
+//! cargo add specta@2.0.1 --features derive,collect
+//! cargo add specta-serde@0.1.1
+//! cargo add specta-typescript@0.1.1
 //! ```
 //!
 //! Next copy the following into your `main.rs` file:

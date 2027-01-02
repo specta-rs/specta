@@ -1,7 +1,7 @@
 [package]
 name = "specta-effect"
 description = "Export your Rust types to Effect Schema for TypeScript"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
 edition = "2024"
 rust-version = "1.95"
@@ -25,10 +25,10 @@ default = []
 serde = ["dep:serde"]
 
 [dependencies]
-specta = { version = "=2.0.0", path = "../specta" }
+specta = { version = "=2.0.1", path = "../specta" }
 serde = { version = "1", default-features = false, optional = true }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
-specta = { version = "=2.0.0", path = "../specta", features = ["derive", "collect"] }
-specta-serde = { version = "=0.1.0", path = "../specta-serde" }
+specta = { version = "=2.0.1", path = "../specta", features = ["derive", "collect"] }
+specta-serde = { version = "=0.1.1", path = "../specta-serde" }
