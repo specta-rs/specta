@@ -1,6 +1,6 @@
 [package]
 name = "specta"
-rust-version = "1.100"
+rust-version = "1.95"
 description = "Easily export your Rust types to other languages"
 version = "2.0.0"
 authors = ["Oscar Beaumont <oscar@otbeaumont.me>"]
@@ -73,7 +73,7 @@ smol_str03 = ["dep:smol_str"]
 arrayvec = ["dep:arrayvec"]
 ## [smallvec](https://docs.rs/smallvec) 1.x
 smallvec1 = ["dep:smallvec"]
-## [smallvec](https://docs.rs/smallvec) 2.x
+## [smallvec](https://docs.rs/smallvec) 2.x, requires Rust 1.100
 smallvec2 = ["dep:smallvec2"]
 ## [ipnetwork](https://docs.rs/ipnetwork) 0.21.x
 ipnetwork021 = ["dep:ipnetwork"]

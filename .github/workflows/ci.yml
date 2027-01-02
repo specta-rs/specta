@@ -93,13 +93,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
-        run: rustup toolchain install 1.100 --profile minimal
+        run: rustup toolchain install 1.95 --profile minimal
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
-      # Every published crate declares `rust-version = "1.100"`. Stable CI alone
-      # would not notice a newer API creeping in.
+      # Every published crate declares `rust-version = "1.95"`. Stable CI alone
+      # would not notice a newer API creeping in. `smallvec2` is left out because
+      # smallvec 2 requires Rust 1.100 (`allocator_api`), and `specta-tests`
+      # enables that feature for its own test suite.
       - name: Check the declared rust-version
-        run: cargo +1.100 check --workspace --lib --all-features --locked
+        run: |
+          cargo +1.95 check --workspace --lib --locked --exclude specta --exclude specta-tests --all-features
+          features=$(sed -n '/^\[features\]/,/^\[/p' specta/Cargo.toml \
+            | sed -nE 's/^([a-zA-Z0-9_-]+) = .*/\1/p' \
+            | grep -vx smallvec2 | paste -sd, -)
+          cargo +1.95 check -p specta --lib --locked --features "$features"
 
   features-docs:
     runs-on: ubuntu-latest
