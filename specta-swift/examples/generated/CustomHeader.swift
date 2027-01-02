@@ -90,7 +90,7 @@ extension ApiResponse: Sendable where T: Sendable {}
 public struct GenericContainer<T: Codable, U: Codable>: Codable {
     public let primary: T
     public let secondary: U
-    public let metadata: [(String, String)]?
+    public let metadata: [String]?
 
     private enum CodingKeys: String, CodingKey {
         case primary = "primary"
@@ -98,7 +98,7 @@ public struct GenericContainer<T: Codable, U: Codable>: Codable {
         case metadata = "metadata"
     }
 
-    public init(primary: T, secondary: U, metadata: [(String, String)]?) {
+    public init(primary: T, secondary: U, metadata: [String]?) {
         self.primary = primary
         self.secondary = secondary
         self.metadata = metadata
@@ -108,7 +108,7 @@ public struct GenericContainer<T: Codable, U: Codable>: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.primary = try container.decode(T.self, forKey: .primary)
         self.secondary = try container.decode(U.self, forKey: .secondary)
-        self.metadata = try container.decodeIfPresent([(String, String)].self, forKey: .metadata)
+        self.metadata = try container.decodeIfPresent([String].self, forKey: .metadata)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -122,10 +122,10 @@ public struct GenericContainer<T: Codable, U: Codable>: Codable {
 extension GenericContainer: Sendable where T: Sendable, U: Sendable {}
 
 /// Comprehensive example showcasing ALL configuration options for specta-swift
-/// 
+///
 /// This example demonstrates every configuration option available in the Swift exporter,
 /// showing how different settings affect the generated Swift code.
-/// 
+///
 /// Sample types for demonstration
 public struct User: Codable, Sendable {
     public let userId: UInt32

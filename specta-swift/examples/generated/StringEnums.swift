@@ -3,11 +3,16 @@ import Foundation
 
 /// Mixed enum with both string-like and data variants
 public enum ApiResult: Sendable {
+    /// Simple success case
     case success
+    /// Success with data
     case successWithData(ApiResultSuccessWithDataData)
+    /// Error case
     case error(ApiResultErrorData)
+    /// Loading state
     case loading
 }
+/// Success with data
 public struct ApiResultSuccessWithDataData: Codable, Sendable {
     public let data: String
     public let statusCode: UInt16
@@ -18,6 +23,7 @@ public struct ApiResultSuccessWithDataData: Codable, Sendable {
     }
 }
 
+/// Error case
 public struct ApiResultErrorData: Codable, Sendable {
     public let message: String
     public let code: UInt32
@@ -90,22 +96,31 @@ extension ApiResult: Codable {
 
 /// String enum with more complex values
 public enum Environment: String, Codable, Sendable {
+    /// Development environment
     case development = "Development"
+    /// Staging environment
     case staging = "Staging"
+    /// Production environment
     case production = "Production"
+    /// Testing environment
     case testing = "Testing"
 }
 
 /// Complex enum with multiple data variants
 public enum EventType: Sendable {
+    /// User created event
     case userCreated
+    /// User updated event
     case userUpdated(EventTypeUserUpdatedData)
+    /// User deleted event
     case userDeleted(EventTypeUserDeletedData)
+    /// System event
     case systemEvent(EventTypeSystemEventData)
 }
+/// User updated event
 public struct EventTypeUserUpdatedData: Codable, Sendable {
     public let userId: UInt32
-    public let changes: [(String, String)]
+    public let changes: [String]
 
     private enum CodingKeys: String, CodingKey {
         case userId = "user_id"
@@ -113,6 +128,7 @@ public struct EventTypeUserUpdatedData: Codable, Sendable {
     }
 }
 
+/// User deleted event
 public struct EventTypeUserDeletedData: Codable, Sendable {
     public let userId: UInt32
     public let reason: String
@@ -123,6 +139,7 @@ public struct EventTypeUserDeletedData: Codable, Sendable {
     }
 }
 
+/// System event
 public struct EventTypeSystemEventData: Codable, Sendable {
     public let component: String
     public let level: String
@@ -194,52 +211,78 @@ extension EventType: Codable {
 
 /// String enum for file types
 public enum FileType: String, Codable, Sendable {
+    /// Image files
     case image = "Image"
+    /// Video files
     case video = "Video"
+    /// Audio files
     case audio = "Audio"
+    /// Document files
     case document = "Document"
+    /// Archive files
     case archive = "Archive"
+    /// Unknown file type
     case unknown = "Unknown"
 }
 
 /// Comprehensive example showcasing string enums and custom Codable implementations
-/// 
+///
 /// This example demonstrates how specta-swift handles string enums, mixed enums,
 /// and generates appropriate Codable implementations for different enum patterns.
-/// 
+///
 /// Simple string enum (will be converted to Swift String enum with Codable)
 public enum HttpStatus: String, Codable, Sendable {
+    /// Request was successful
     case ok = "Ok"
+    /// Resource was created
     case created = "Created"
+    /// Request was accepted
     case accepted = "Accepted"
+    /// No content to return
     case noContent = "NoContent"
+    /// Bad request
     case badRequest = "BadRequest"
+    /// Unauthorized access
     case unauthorized = "Unauthorized"
+    /// Resource not found
     case notFound = "NotFound"
+    /// Internal server error
     case internalServerError = "InternalServerError"
 }
 
 /// String enum for job states
 public enum JobState: String, Codable, Sendable {
+    /// Job is waiting in queue
     case queued = "Queued"
+    /// Job is currently running
     case running = "Running"
+    /// Job is paused
     case paused = "Paused"
+    /// Job completed successfully
     case completed = "Completed"
+    /// Job failed with error
     case failed = "Failed"
+    /// Job was cancelled
     case cancelled = "Cancelled"
 }
 
 /// Mixed enum with complex variants
 public enum NotificationType: Sendable {
+    /// Simple email notification
     case email
+    /// Push notification
     case push
+    /// SMS notification
     case sms
+    /// Webhook notification with payload
     case webhook(NotificationTypeWebhookData)
+    /// In-app notification
     case inApp(NotificationTypeInAppData)
 }
+/// Webhook notification with payload
 public struct NotificationTypeWebhookData: Codable, Sendable {
     public let url: String
-    public let headers: [(String, String)]
+    public let headers: [String]
     public let retryCount: UInt32
 
     private enum CodingKeys: String, CodingKey {
@@ -249,6 +292,7 @@ public struct NotificationTypeWebhookData: Codable, Sendable {
     }
 }
 
+/// In-app notification
 public struct NotificationTypeInAppData: Codable, Sendable {
     public let title: String
     public let message: String
@@ -331,7 +375,9 @@ extension NotificationType: Codable {
 
 /// Enum with generic type parameter
 public enum Result<T: Codable, E: Codable> {
+    /// Success with data
     case ok(T)
+    /// Error with error details
     case err(E)
 }
 // MARK: - Result Codable Implementation
@@ -378,12 +424,18 @@ extension Result: Sendable where T: Sendable, E: Sendable {}
 
 /// Complex mixed enum
 public enum UserAction: Sendable {
+    /// Simple login action
     case login
+    /// Logout action
     case logout
+    /// Update profile with data
     case updateProfile(UserActionUpdateProfileData)
+    /// Change password
     case changePassword(UserActionChangePasswordData)
+    /// Delete account
     case deleteAccount
 }
+/// Update profile with data
 public struct UserActionUpdateProfileData: Codable, Sendable {
     public let name: String
     public let email: String
@@ -396,6 +448,7 @@ public struct UserActionUpdateProfileData: Codable, Sendable {
     }
 }
 
+/// Change password
 public struct UserActionChangePasswordData: Codable, Sendable {
     public let oldPassword: String
     public let newPassword: String

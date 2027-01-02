@@ -2,25 +2,30 @@
 import Foundation
 
 /// Advanced example showcasing complex enum unions and their Swift representations
-/// 
+///
 /// This example demonstrates how specta-swift handles complex enum scenarios
 /// including nested types, generic enums, and custom Codable implementations.
-/// 
+///
 /// Complex enum with mixed variant types
 public enum ApiResult<T: Codable, E: Codable> {
+    /// Success with data and metadata
     case ok(ApiResultOkData<T, E>)
+    /// Error with detailed information
     case err(ApiResultErrData<T, E>)
+    /// Loading state with progress
     case loading(ApiResultLoadingData<T, E>)
 }
+/// Success with data and metadata
 public struct ApiResultOkData<T: Codable, E: Codable>: Codable {
     public let data: T
     public let status: UInt16
-    public let headers: [(String, String)]?
+    public let headers: [String]?
     public let timestamp: String
 }
 
 
 extension ApiResultOkData: Sendable where T: Sendable, E: Sendable {}
+/// Error with detailed information
 public struct ApiResultErrData<T: Codable, E: Codable>: Codable {
     public let error: E
     public let code: UInt32
@@ -37,6 +42,7 @@ public struct ApiResultErrData<T: Codable, E: Codable>: Codable {
 
 
 extension ApiResultErrData: Sendable where T: Sendable, E: Sendable {}
+/// Loading state with progress
 public struct ApiResultLoadingData<T: Codable, E: Codable>: Codable {
     public let progress: Float
     public let estimatedCompletion: String?
@@ -140,7 +146,7 @@ public enum Container<T: Codable> {
     case empty
     case single(T)
     case multiple([T])
-    case keyValue([(String, T)])
+    case keyValue([String])
 }
 // MARK: - Container Codable Implementation
 extension Container: Codable {
@@ -181,7 +187,7 @@ extension Container: Codable {
             let data = try container.decode([T].self, forKey: .multiple)
             self = .multiple(data)
         case .keyValue:
-            let data = try container.decode([(String, T)].self, forKey: .keyValue)
+            let data = try container.decode([String].self, forKey: .keyValue)
             self = .keyValue(data)
         }
     }
@@ -209,10 +215,14 @@ extension Container: Sendable where T: Sendable {}
 
 /// Event system enum
 public enum Event: Sendable {
+    /// User-related events
     case user(EventUserData)
+    /// System events
     case system(EventSystemData)
+    /// Error events
     case error(EventErrorData)
 }
+/// User-related events
 public struct EventUserData: Codable, Sendable {
     public let userId: UInt32
     public let action: String
@@ -225,12 +235,14 @@ public struct EventUserData: Codable, Sendable {
     }
 }
 
+/// System events
 public struct EventSystemData: Codable, Sendable {
     public let component: String
     public let level: String
     public let message: String
 }
 
+/// Error events
 public struct EventErrorData: Codable, Sendable {
     public let code: UInt32
     public let message: String
@@ -292,11 +304,17 @@ extension Event: Codable {
 
 /// String enum (will be converted to Swift String enum with Codable)
 public enum JobStatus: String, Codable, Sendable {
+    /// Job is queued and waiting to start
     case queued = "Queued"
+    /// Job is currently running
     case running = "Running"
+    /// Job is paused (can be resumed)
     case paused = "Paused"
+    /// Job completed successfully
     case completed = "Completed"
+    /// Job failed with an error
     case failed = "Failed"
+    /// Job was cancelled by user
     case cancelled = "Cancelled"
 }
 
@@ -334,14 +352,18 @@ public struct LineStyle: Codable, Sendable {
 
 /// Mixed enum with both string-like and data variants
 public enum MixedEnum: Sendable {
+    /// Simple string-like variant
     case simple(String)
+    /// Complex data variant
     case withFields(MixedEnumWithFieldsData)
+    /// Another simple variant
     case empty
 }
+/// Complex data variant
 public struct MixedEnumWithFieldsData: Codable, Sendable {
     public let id: UInt32
     public let name: String
-    public let metadata: [(String, String)]?
+    public let metadata: [String]?
 }
 
 // MARK: - MixedEnum Codable Implementation
@@ -457,24 +479,33 @@ public struct Rectangle: Codable, Sendable {
 
 /// Enum demonstrating different field patterns
 public enum Shape: Sendable {
+    /// Unit variant
     case none
+    /// Tuple variant
     case point(Double, Double)
+    /// Named fields variant
     case circle(ShapeCircleData)
+    /// Referencing another struct
     case rectangle(Rectangle)
+    /// Complex nested variant
     case line(ShapeLineData)
+    /// Very complex variant with multiple fields
     case complex(ShapeComplexData)
 }
+/// Named fields variant
 public struct ShapeCircleData: Codable, Sendable {
     public let center: Point
     public let radius: Double
 }
 
+/// Complex nested variant
 public struct ShapeLineData: Codable, Sendable {
     public let start: Point
     public let end: Point
     public let style: LineStyle
 }
 
+/// Very complex variant with multiple fields
 public struct ShapeComplexData: Codable, Sendable {
     public let vertices: [Point]
     public let fillColor: Color
@@ -575,7 +606,7 @@ extension Shape: Codable {
 /// Enum with recursive references
 public enum Tree<T: Codable> {
     case leaf(T)
-    case branch(TreeBranchData<T>)
+    indirect case branch(TreeBranchData<T>)
 }
 public struct TreeBranchData<T: Codable>: Codable {
     public let left: Tree<T>

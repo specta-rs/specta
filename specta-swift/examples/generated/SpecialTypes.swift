@@ -16,10 +16,15 @@ public struct RustDuration: Codable, Sendable {
 
 /// API response with timing information
 public struct ApiResponse: Codable, Sendable {
+    /// Response data
     public let data: String
+    /// Processing duration
     public let processingDuration: Duration
+    /// Cache hit duration (if applicable)
     public let cacheDuration: Duration?
+    /// Network transfer duration
     public let transferDuration: Duration
+    /// Status code
     public let statusCode: UInt16
 
     private enum CodingKeys: String, CodingKey {
@@ -86,10 +91,14 @@ public struct Duration: Codable, Sendable {
 
 /// Struct with various timestamp types
 public struct EventLog: Codable, Sendable {
+    /// Event ID
     public let eventId: String
+    /// When the event occurred
     public let timestamp: String
+    /// Event duration
     public let duration: Duration
-    public let metadata: [(String, String)]?
+    /// Additional metadata
+    public let metadata: [String]?
 
     private enum CodingKeys: String, CodingKey {
         case eventId = "event_id"
@@ -98,7 +107,7 @@ public struct EventLog: Codable, Sendable {
         case metadata = "metadata"
     }
 
-    public init(eventId: String, timestamp: String, duration: Duration, metadata: [(String, String)]?) {
+    public init(eventId: String, timestamp: String, duration: Duration, metadata: [String]?) {
         self.eventId = eventId
         self.timestamp = timestamp
         self.duration = duration
@@ -110,7 +119,7 @@ public struct EventLog: Codable, Sendable {
         self.eventId = try container.decode(String.self, forKey: .eventId)
         self.timestamp = try container.decode(String.self, forKey: .timestamp)
         self.duration = try container.decode(Duration.self, forKey: .duration)
-        self.metadata = try container.decodeIfPresent([(String, String)].self, forKey: .metadata)
+        self.metadata = try container.decodeIfPresent([String].self, forKey: .metadata)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -123,18 +132,24 @@ public struct EventLog: Codable, Sendable {
 }
 
 /// Example showcasing special type handling in specta-swift
-/// 
+///
 /// This example demonstrates how specta-swift handles special Rust types
 /// like Duration, UUID, chrono types, and other commonly used types
 /// that need special conversion to Swift equivalents.
-/// 
+///
 /// Struct with Duration fields (will be converted to RustDuration helper)
 public struct IndexerMetrics: Codable, Sendable {
+    /// Total time spent indexing
     public let totalDuration: Duration
+    /// Time spent discovering files
     public let discoveryDuration: Duration
+    /// Time spent processing content
     public let processingDuration: Duration
+    /// Time spent analyzing content
     public let contentDuration: Duration
+    /// Number of files processed
     public let filesProcessed: UInt32
+    /// Average processing time per file
     public let avgTimePerFile: Duration
 
     private enum CodingKeys: String, CodingKey {
@@ -178,11 +193,16 @@ public struct IndexerMetrics: Codable, Sendable {
 
 /// Job status with timing
 public enum JobStatus: Sendable {
+    /// Job is queued
     case queued
+    /// Job is running with timing info
     case running(JobStatusRunningData)
+    /// Job completed successfully
     case completed(JobStatusCompletedData)
+    /// Job failed with error and timing
     case failed(JobStatusFailedData)
 }
+/// Job is running with timing info
 public struct JobStatusRunningData: Codable, Sendable {
     public let startedAt: String
     public let elapsedTime: Duration
@@ -195,6 +215,7 @@ public struct JobStatusRunningData: Codable, Sendable {
     }
 }
 
+/// Job completed successfully
 public struct JobStatusCompletedData: Codable, Sendable {
     public let startedAt: String
     public let completedAt: String
@@ -209,6 +230,7 @@ public struct JobStatusCompletedData: Codable, Sendable {
     }
 }
 
+/// Job failed with error and timing
 public struct JobStatusFailedData: Codable, Sendable {
     public let startedAt: String
     public let failedAt: String
@@ -288,10 +310,15 @@ extension JobStatus: Codable {
 
 /// Performance metrics struct
 public struct PerformanceMetrics: Codable, Sendable {
+    /// Response time
     public let responseTime: Duration
+    /// Processing time
     public let processingTime: Duration
+    /// Database query time
     public let queryTime: Duration
+    /// Network latency
     public let networkLatency: Duration
+    /// Total time
     public let totalTime: Duration
 
     private enum CodingKeys: String, CodingKey {
@@ -331,11 +358,17 @@ public struct PerformanceMetrics: Codable, Sendable {
 
 /// Complex struct mixing Duration with other types
 public struct SystemHealth: Codable, Sendable {
+    /// System uptime
     public let uptime: Duration
+    /// Last health check
     public let lastCheck: Duration
+    /// Average response time
     public let avgResponseTime: Duration
+    /// System status
     public let status: String
+    /// Memory usage percentage
     public let memoryUsage: Double
+    /// CPU usage percentage
     public let cpuUsage: Double
 
     private enum CodingKeys: String, CodingKey {
@@ -379,10 +412,15 @@ public struct SystemHealth: Codable, Sendable {
 
 /// Configuration struct with timing information
 public struct TaskConfig: Codable, Sendable {
+    /// Task name
     public let name: String
+    /// Maximum execution time
     public let timeout: Duration
+    /// Retry interval
     public let retryInterval: Duration
+    /// Backoff duration
     public let backoffDuration: Duration
+    /// Whether task is enabled
     public let enabled: Bool
 
     private enum CodingKeys: String, CodingKey {

@@ -2,38 +2,76 @@
 import Foundation
 
 /// A comprehensive example demonstrating multi-line comment support
-/// 
+///
 /// This example shows how Specta Swift handles complex documentation
 /// including:
 /// - Multi-line type documentation
 /// - Bullet points and formatting
 /// - Complex technical descriptions
-/// 
+///
 /// The generated Swift code will have properly formatted doc comments
 /// that are compatible with Swift's documentation system.
 public enum ApiResponse<T: Codable> {
+    /// Successful response containing the requested data
+    ///
+    /// This variant is returned when the API call completes successfully
+    /// and contains the expected data type. The status code indicates
+    /// the HTTP response status (200, 201, etc.).
     case success(ApiResponseSuccessData<T>)
+    /// Error response indicating a failure
+    ///
+    /// This variant is returned when the API call fails for any reason.
+    /// The error contains detailed information about what went wrong
+    /// and how to potentially resolve the issue.
     case error(ApiResponseErrorData<T>)
+    /// Loading state for asynchronous operations
+    ///
+    /// This variant is used for long-running operations where the client
+    /// needs to show progress to the user. The progress value ranges
+    /// from 0.0 (not started) to 1.0 (completed).
     case loading(ApiResponseLoadingData<T>)
 }
+/// Successful response containing the requested data
+///
+/// This variant is returned when the API call completes successfully
+/// and contains the expected data type. The status code indicates
+/// the HTTP response status (200, 201, etc.).
 public struct ApiResponseSuccessData<T: Codable>: Codable {
+    /// The actual data returned by the API
     public let data: T
+    /// HTTP status code (200, 201, 204, etc.)
     public let status: UInt16
-    public let headers: [(String, String)]?
+    /// Optional response headers
+    public let headers: [String]?
 }
 
 
 extension ApiResponseSuccessData: Sendable where T: Sendable {}
+/// Error response indicating a failure
+///
+/// This variant is returned when the API call fails for any reason.
+/// The error contains detailed information about what went wrong
+/// and how to potentially resolve the issue.
 public struct ApiResponseErrorData<T: Codable>: Codable {
+    /// Human-readable error message
     public let message: String
+    /// Machine-readable error code
     public let code: UInt32
+    /// Optional additional error details
     public let details: String?
 }
 
 
 extension ApiResponseErrorData: Sendable where T: Sendable {}
+/// Loading state for asynchronous operations
+///
+/// This variant is used for long-running operations where the client
+/// needs to show progress to the user. The progress value ranges
+/// from 0.0 (not started) to 1.0 (completed).
 public struct ApiResponseLoadingData<T: Codable>: Codable {
+    /// Progress value between 0.0 and 1.0
     public let progress: Float
+    /// Optional estimated time remaining in seconds
     public let estimatedTime: UInt64?
 
     private enum CodingKeys: String, CodingKey {
@@ -94,20 +132,44 @@ extension ApiResponse: Codable {
 extension ApiResponse: Sendable where T: Sendable {}
 
 /// A user account in the system
-/// 
+///
 /// This struct represents a complete user account with all necessary
 /// information for authentication, authorization, and personalization.
-/// 
+///
 /// # Security Notes
 /// - The `password_hash` field should never be logged or exposed
 /// - The `api_key` is sensitive and should be treated as a secret
 /// - All timestamps are in UTC
 public struct User: Codable, Sendable {
+    /// Unique identifier for the user
+    ///
+    /// This ID is generated when the user first registers and never
+    /// changes throughout the user's lifetime in the system.
     public let id: UInt32
+    /// The user's chosen username
+    ///
+    /// Must be unique across the entire system. Usernames are
+    /// case-insensitive and can contain letters, numbers, and underscores.
     public let username: String
+    /// The user's email address
+    ///
+    /// Used for authentication, password resets, and notifications.
+    /// Must be a valid email format and unique across the system.
     public let email: String
+    /// Whether the user account is currently active
+    ///
+    /// Inactive users cannot log in or perform any actions.
+    /// This is typically set to false when an account is suspended
+    /// or when the user requests account deletion.
     public let isActive: Bool
+    /// When the user account was created
+    ///
+    /// Timestamp in UTC when the user first registered.
     public let createdAt: String
+    /// When the user last logged in
+    ///
+    /// Updated on every successful login. Can be None if the user
+    /// has never logged in (e.g., account created but not activated).
     public let lastLogin: String?
 
     private enum CodingKeys: String, CodingKey {
