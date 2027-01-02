@@ -27,23 +27,24 @@ Specta is designed to be able to export from Rust to any other language.
 | ------------------------------------------------------ | ------------- |
 | [specta-typescript](https://docs.rs/specta-typescript) | **stable**    |
 | [specta-swift](https://docs.rs/specta-swift)           | **stable**    |
-| [specta-rust](https://docs.rs/specta-rust)             | experimental  |
-| [specta-openapi](https://docs.rs/specta-openapi)       | experimental  |
-| [specta-jsonschema](https://docs.rs/specta-jsonschema) | experimental  |
-| [specta-go](https://docs.rs/specta-go)                 | experimental  |
-| [specta-java](https://docs.rs/specta-java)             | experimental  |
-| [specta-kotlin](https://docs.rs/specta-kotlin)         | experimental  |
-| [specta-python](https://docs.rs/specta-python)         | experimental  |
-| [specta-csharp](https://docs.rs/specta-csharp)         | experimental  |
-| [specta-zod](https://docs.rs/specta-zod)               | experimental  |
-| [specta-valibot](https://docs.rs/specta-valibot)       | experimental  |
-| [specta-effect](https://docs.rs/specta-effect)         | experimental  |
-| [specta-elm](https://docs.rs/specta-elm)               | experimental  |
-| [specta-rescript](https://docs.rs/specta-rescript)     | experimental  |
+| [specta-rust](https://docs.rs/specta-rust)             | preview       |
+| [specta-openapi](https://docs.rs/specta-openapi)       | preview       |
+| [specta-jsonschema](https://docs.rs/specta-jsonschema) | preview       |
+| [specta-go](https://docs.rs/specta-go)                 | preview       |
+| [specta-java](https://docs.rs/specta-java)             | preview       |
+| [specta-kotlin](https://docs.rs/specta-kotlin)         | preview       |
+| [specta-python](https://docs.rs/specta-python)         | preview       |
+| [specta-csharp](https://docs.rs/specta-csharp)         | preview       |
+| [specta-zod](https://docs.rs/specta-zod)               | preview       |
+| [specta-valibot](https://docs.rs/specta-valibot)       | preview       |
+| [specta-effect](https://docs.rs/specta-effect)         | preview       |
+| [specta-elm](https://docs.rs/specta-elm)               | preview       |
+| [specta-rescript](https://docs.rs/specta-rescript)     | preview       |
 
-Experimental exporters are pre-1.0 and support different subsets of Rust and
-Serde shapes. Check each crate's documentation for what it supports.
-
+Preview exporters haven't seen much real-world use yet and support different
+subsets of Rust and Serde shapes. Check each crate's documentation for what it
+supports. All exporters are versioned independently of `specta` and are still
+0.x, so minor releases may include breaking changes.
 ## Formats
 
 Specta is format agnostic. Format-specific behavior is handled by companion
@@ -154,7 +155,7 @@ Other Rust crates generate types for other languages, each for a different job:
 | [schemars](https://github.com/GREsau/schemars) | JSON Schema | `#[derive(JsonSchema)]` |
 | [Tsify](https://github.com/madonoharu/tsify) | TypeScript declarations for `wasm-bindgen` | `#[derive(Tsify)]` |
 
-Specta's `#[derive(Type)]` feeds every exporter, so one set of types reaches TypeScript, Swift, OpenAPI, and the experimental targets above. It reads your `#[serde(...)]` attributes, and `specta_serde::PhasesFormat` exports separate serialize and deserialize shapes where they differ. Typeshare also covers several languages, but because it parses source files, it can't see types that macros generate ([1Password/typeshare#74](https://github.com/1Password/typeshare/issues/74)).
+Specta's `#[derive(Type)]` feeds every exporter, so one set of types reaches TypeScript, Swift, OpenAPI, and the preview targets above. It reads your `#[serde(...)]` attributes, and `specta_serde::PhasesFormat` exports separate serialize and deserialize shapes where they differ. Typeshare also covers several languages, but because it parses source files, it can't see types that macros generate ([1Password/typeshare#74](https://github.com/1Password/typeshare/issues/74)).
 
 Specta stops with an error instead of exporting a type that misdescribes the data: two types that would export under the same name stop the export, and so does a 64-bit integer that `JSON.parse` would round ([BigInt Forbidden](https://docs.rs/specta-typescript/latest/specta_typescript/struct.Error.html#bigint-forbidden)).
 

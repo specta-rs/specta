@@ -24,27 +24,25 @@
 | --------------- | ------------------- | ----------------------------------------------------------------- | ------------------------------------------------- |
 | **TypeScript**  | ✅ **Stable**       | [`specta-typescript`](https://crates.io/crates/specta-typescript) | Full type support, generics, unions               |
 | **Swift**       | ✅ **Stable**       | [`specta-swift`](https://crates.io/crates/specta-swift)           | Idiomatic Swift, custom Codable, Duration support |
-| **Elm**         | 🧪 **Experimental** | [`specta-elm`](https://crates.io/crates/specta-elm)               | Single-file modules, structs and Serde enums; no generics or recursion |
-| **Rust**        | 🧪 **Experimental** | [`specta-rust`](https://crates.io/crates/specta-rust)             | Rust source, modules, generics; structural wire-only shapes error |
-| **OpenAPI**     | 🧪 **Experimental** | [`specta-openapi`](https://crates.io/crates/specta-openapi)       | OpenAPI 3.1 schemas by default (3.0 opt-in), generics, JSON and YAML |
-| **Go**          | 🧪 **Experimental** | [`specta-go`](https://crates.io/crates/specta-go)                 | Structs, generics, string enums, layouts, Serde   |
-| **Kotlin**      | 🧪 **Experimental** | [`specta-kotlin`](https://crates.io/crates/specta-kotlin)         | Data/sealed classes, generics, optional Kotlinx   |
-| **JSON Schema** | 🧪 **Experimental** | [`specta-jsonschema`](https://crates.io/crates/specta-jsonschema) | Draft 7/2019-09/2020-12, generics, Serde          |
-| **Zod**         | 🧪 **Experimental** | [`specta-zod`](https://crates.io/crates/specta-zod)               | Zod 4 schemas, inferred types, generics, layouts  |
-| **Valibot**     | 🧪 **Experimental** | [`specta-valibot`](https://crates.io/crates/specta-valibot)       | Valibot schemas, inferred types, generics, layouts |
-| **Effect**      | 🧪 **Experimental** | [`specta-effect`](https://crates.io/crates/specta-effect)         | Effect 4.1 Schema values, generics, Serde, layouts  |
-| **Python**      | 🧪 **Experimental** | [`specta-python`](./specta-python)                                | Python 3.13 TypedDicts and type hints             |
-| **C#**          | 🧪 **Experimental** | `specta-csharp`                                                   | Records, enums, generics, namespaces, file layouts |
-| **Java**        | 🧪 **Experimental** | `specta-java`                                                     | Java 17 records, enums, and sealed interfaces     |
+| **Elm**         | 🌱 **Preview**      | [`specta-elm`](https://crates.io/crates/specta-elm)               | Single-file modules, structs and Serde enums; no generics or recursion |
+| **Rust**        | 🌱 **Preview**      | [`specta-rust`](https://crates.io/crates/specta-rust)             | Rust source, modules, generics; structural wire-only shapes error |
+| **OpenAPI**     | 🌱 **Preview**      | [`specta-openapi`](https://crates.io/crates/specta-openapi)       | OpenAPI 3.1 schemas by default (3.0 opt-in), generics, JSON and YAML |
+| **Go**          | 🌱 **Preview**      | [`specta-go`](https://crates.io/crates/specta-go)                 | Structs, generics, string enums, layouts, Serde   |
+| **Kotlin**      | 🌱 **Preview**      | [`specta-kotlin`](https://crates.io/crates/specta-kotlin)         | Data/sealed classes, generics, optional Kotlinx   |
+| **JSON Schema** | 🌱 **Preview**      | [`specta-jsonschema`](https://crates.io/crates/specta-jsonschema) | Draft 7/2019-09/2020-12, generics, Serde          |
+| **Zod**         | 🌱 **Preview**      | [`specta-zod`](https://crates.io/crates/specta-zod)               | Zod 4 schemas, inferred types, generics, layouts  |
+| **Valibot**     | 🌱 **Preview**      | [`specta-valibot`](https://crates.io/crates/specta-valibot)       | Valibot schemas, inferred types, generics, layouts |
+| **Effect**      | 🌱 **Preview**      | [`specta-effect`](https://crates.io/crates/specta-effect)         | Effect 4.1 Schema values, generics, Serde, layouts  |
+| **Python**      | 🌱 **Preview**      | [`specta-python`](./specta-python)                                | Python 3.13 TypedDicts and type hints             |
+| **C#**          | 🌱 **Preview**      | `specta-csharp`                                                   | Records, enums, generics, namespaces, file layouts |
+| **Java**        | 🌱 **Preview**      | `specta-java`                                                     | Java 17 records, enums, and sealed interfaces     |
 
 ### Legend
 
 - ✅ **Stable**: Production-ready and widely used, with comprehensive test coverage.
-- 🧪 **Experimental**: Pre-1.0 and still evolving. The API and generated output may change, and the range of Rust and Serde shapes each exporter supports differs substantially — check the Features column and the crate's documentation before relying on one.
+- 🌱 **Preview**: Newer exporters that haven't seen much real-world use yet. The API and generated output may change, and the range of Rust and Serde shapes each exporter supports differs substantially — check the Features column and the crate's documentation before relying on one.
 
-## Implementation Status
-
-The Specta exporter crates are pre-1.0 and actively developed, and their maturity varies widely. TypeScript and Swift are stable and production-ready. The remaining exporters are experimental and each supports a different subset of Rust and Serde shapes, so there is no single "completeness" ranking between them — see the Features column above and each crate's documentation and issue tracker for the shapes a given exporter supports.
+Exporter crates are versioned separately from `specta`. They're all still 0.x, so minor releases (e.g. 0.1 → 0.2) may contain breaking changes, even for stable exporters.
 
 ## Ecosystem
 
@@ -68,21 +66,21 @@ Then add the exporter for your target language:
 
 ~~~bash
 # Language exporters (choose one or more)
-cargo add specta-typescript  # TypeScript (stable)
-cargo add specta-swift       # Swift (stable)
-cargo add specta-rust        # Rust (experimental)
+cargo add specta-typescript  # TypeScript
+cargo add specta-swift       # Swift
+cargo add specta-rust        # Rust
 cargo add specta-openapi     # OpenAPI 3.1 by default, 3.0 opt-in (JSON or YAML)
-cargo add specta-jsonschema  # JSON Schema (experimental)
-cargo add specta-go          # Go (experimental)
-cargo add specta-java        # Java 17 (experimental)
-cargo add specta-kotlin      # Kotlin (experimental)
-cargo add specta-python      # Python 3.13 type hints (experimental)
-cargo add specta-csharp      # C# (experimental)
-cargo add specta-zod         # Zod schemas (experimental)
-cargo add specta-valibot     # Valibot schemas (experimental)
-cargo add specta-effect      # Effect Schema values (experimental)
-cargo add specta-elm         # Elm (experimental)
-cargo add specta-rescript    # ReScript (experimental)
+cargo add specta-jsonschema  # JSON Schema
+cargo add specta-go          # Go
+cargo add specta-java        # Java 17
+cargo add specta-kotlin      # Kotlin
+cargo add specta-python      # Python 3.13 type hints
+cargo add specta-csharp      # C#
+cargo add specta-zod         # Zod schemas
+cargo add specta-valibot     # Valibot schemas
+cargo add specta-effect      # Effect Schema values
+cargo add specta-elm         # Elm
+cargo add specta-rescript    # ReScript
 ~~~
 
 ### TypeScript example
