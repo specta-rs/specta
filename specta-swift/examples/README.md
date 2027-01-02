@@ -59,6 +59,7 @@ Comprehensive demonstration of every configuration option:
 - Optionals: `QuestionMark.swift`, `OptionalType.swift`
 - Protocols and Serde: `WithProtocols.swift`, `WithSerde.swift`
 - Everything combined: `CombinedConfig.swift`
+
 ### 4. **`special_types.rs`** - Duration and Special Type Handling
 
 Demonstrates special type conversions and helper generation:
