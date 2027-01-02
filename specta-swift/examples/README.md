@@ -50,7 +50,15 @@ Comprehensive demonstration of every configuration option:
 - ✅ Combined custom configurations
 
 **Run:** `cargo run --example configuration_options`  
-**Output:** `examples/generated/` (multiple configuration files)
+**Output:** one file per configuration in `examples/generated/`:
+
+- Defaults and header: `DefaultConfig.swift`, `CustomHeader.swift`
+- Naming: `PascalCase.swift`, `CamelCase.swift`, `SnakeCase.swift`
+- Indentation: `Spaces4.swift`, `Spaces2.swift`, `Tabs.swift`
+- Generics: `ProtocolGenerics.swift`, `TypealiasGenerics.swift`
+- Optionals: `QuestionMark.swift`, `OptionalType.swift`
+- Protocols and Serde: `WithProtocols.swift`, `WithSerde.swift`
+- Everything combined: `CombinedConfig.swift`
 
 ### 4. **`special_types.rs`** - Duration and Special Type Handling
 
@@ -153,6 +161,13 @@ Each example generates Swift files in the `examples/generated/` directory that y
 - `examples/generated/CommentsExample.swift` - From comments_example
 - `examples/generated/SimpleTypes.swift` & `examples/generated/CustomTypes.swift` - From simple_usage
 - Multiple configuration files from the configuration_options example
+
+These files are committed, and CI fails if they don't match what the examples generate. After changing the exporter or an example, regenerate them from `specta-swift/` and commit the result:
+
+```bash
+rm examples/generated/*.swift
+for example in examples/*.rs; do cargo run --example "$(basename "$example" .rs)"; done
+```
 
 ## 🔍 Key Features Demonstrated
 

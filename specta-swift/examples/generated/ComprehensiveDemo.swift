@@ -692,11 +692,11 @@ public struct SystemMetrics: Codable, Sendable {
 }
 
 /// Comprehensive demonstration of ALL specta-swift functionality
-/// 
+///
 /// This example showcases every feature and capability of specta-swift in a single,
 /// realistic application scenario. It demonstrates complex type relationships,
 /// various enum patterns, special types, and advanced features.
-/// 
+///
 /// Main application types for a task management system
 public struct Task: Codable, Sendable {
     public let id: UInt32
@@ -785,7 +785,7 @@ public struct TaskMetadata: Codable, Sendable {
     public let createdBy: UInt32
     public let lastModifiedBy: UInt32
     public let version: UInt32
-    public let customFields: [(String, String)]
+    public let customFields: [String]
     public let attachments: [Attachment]
     public let watchers: [UInt32]
     public let dependencies: [UInt32]
@@ -800,7 +800,7 @@ public struct TaskMetadata: Codable, Sendable {
         case dependencies = "dependencies"
     }
 
-    public init(createdBy: UInt32, lastModifiedBy: UInt32, version: UInt32, customFields: [(String, String)], attachments: [Attachment], watchers: [UInt32], dependencies: [UInt32]) {
+    public init(createdBy: UInt32, lastModifiedBy: UInt32, version: UInt32, customFields: [String], attachments: [Attachment], watchers: [UInt32], dependencies: [UInt32]) {
         self.createdBy = createdBy
         self.lastModifiedBy = lastModifiedBy
         self.version = version
@@ -815,7 +815,7 @@ public struct TaskMetadata: Codable, Sendable {
         self.createdBy = try container.decode(UInt32.self, forKey: .createdBy)
         self.lastModifiedBy = try container.decode(UInt32.self, forKey: .lastModifiedBy)
         self.version = try container.decode(UInt32.self, forKey: .version)
-        self.customFields = try container.decode([(String, String)].self, forKey: .customFields)
+        self.customFields = try container.decode([String].self, forKey: .customFields)
         self.attachments = try container.decode([Attachment].self, forKey: .attachments)
         self.watchers = try container.decode([UInt32].self, forKey: .watchers)
         self.dependencies = try container.decode([UInt32].self, forKey: .dependencies)
@@ -835,13 +835,20 @@ public struct TaskMetadata: Codable, Sendable {
 
 /// Task status enum with mixed variants
 public enum TaskStatus: Sendable {
+    /// Task is waiting to be started
     case todo
+    /// Task is currently in progress
     case inProgress(TaskStatusInProgressData)
+    /// Task is blocked by dependencies
     case blocked(TaskStatusBlockedData)
+    /// Task is under review
     case review(TaskStatusReviewData)
+    /// Task is completed
     case completed(TaskStatusCompletedData)
+    /// Task was cancelled
     case cancelled(TaskStatusCancelledData)
 }
+/// Task is currently in progress
 public struct TaskStatusInProgressData: Codable, Sendable {
     public let startedAt: String
     public let estimatedCompletion: String?
@@ -854,6 +861,7 @@ public struct TaskStatusInProgressData: Codable, Sendable {
     }
 }
 
+/// Task is blocked by dependencies
 public struct TaskStatusBlockedData: Codable, Sendable {
     public let reason: String
     public let blockedBy: [UInt32]
@@ -866,6 +874,7 @@ public struct TaskStatusBlockedData: Codable, Sendable {
     }
 }
 
+/// Task is under review
 public struct TaskStatusReviewData: Codable, Sendable {
     public let reviewer: String
     public let reviewStartedAt: String
@@ -878,6 +887,7 @@ public struct TaskStatusReviewData: Codable, Sendable {
     }
 }
 
+/// Task is completed
 public struct TaskStatusCompletedData: Codable, Sendable {
     public let completedAt: String
     public let completionTime: Duration
@@ -890,6 +900,7 @@ public struct TaskStatusCompletedData: Codable, Sendable {
     }
 }
 
+/// Task was cancelled
 public struct TaskStatusCancelledData: Codable, Sendable {
     public let reason: String
     public let cancelledAt: String
@@ -1136,16 +1147,22 @@ public struct UserProfile: Codable, Sendable {
 
 /// User role with permissions
 public enum UserRole: Sendable {
+    /// Regular user with basic permissions
     case user
+    /// Moderator with additional permissions
     case moderator(UserRoleModeratorData)
+    /// Administrator with full permissions
     case admin(UserRoleAdminData)
+    /// Super admin with system-wide access
     case superAdmin(UserRoleSuperAdminData)
 }
+/// Moderator with additional permissions
 public struct UserRoleModeratorData: Codable, Sendable {
     public let permissions: [String]
     public let department: String
 }
 
+/// Administrator with full permissions
 public struct UserRoleAdminData: Codable, Sendable {
     public let level: AdminLevel
     public let departments: [String]
@@ -1158,6 +1175,7 @@ public struct UserRoleAdminData: Codable, Sendable {
     }
 }
 
+/// Super admin with system-wide access
 public struct UserRoleSuperAdminData: Codable, Sendable {
     public let systemAccess: Bool
     public let auditLogs: Bool

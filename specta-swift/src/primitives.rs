@@ -1345,7 +1345,7 @@ fn primitive_to_swift(primitive: &Primitive) -> Result<String, Error> {
         Primitive::f32 => "Float".to_string(),
         Primitive::f64 => "Double".to_string(),
         Primitive::bool => "Bool".to_string(),
-        Primitive::char => "Character".to_string(),
+        Primitive::char => "String".to_string(),
         Primitive::str => "String".to_string(),
         Primitive::i128 | Primitive::u128 => {
             return Err(Error::UnsupportedType(

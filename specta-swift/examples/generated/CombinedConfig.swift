@@ -89,7 +89,7 @@ extension apiResponse: Sendable where T: Sendable {}
 public struct genericContainer<T, U>: Codable, Equatable, Hashable where T: Codable & Equatable & Hashable, U: Codable & Equatable & Hashable {
     public let primary: T
     public let secondary: U
-    public let metadata: Optional<[(String, String)]>
+    public let metadata: Optional<[String]>
 
     private enum CodingKeys: String, CodingKey {
         case primary = "primary"
@@ -97,7 +97,7 @@ public struct genericContainer<T, U>: Codable, Equatable, Hashable where T: Coda
         case metadata = "metadata"
     }
 
-    public init(primary: T, secondary: U, metadata: Optional<[(String, String)]>) {
+    public init(primary: T, secondary: U, metadata: Optional<[String]>) {
         self.primary = primary
         self.secondary = secondary
         self.metadata = metadata
@@ -107,7 +107,7 @@ public struct genericContainer<T, U>: Codable, Equatable, Hashable where T: Coda
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.primary = try container.decode(T.self, forKey: .primary)
         self.secondary = try container.decode(U.self, forKey: .secondary)
-        self.metadata = try container.decodeIfPresent([(String, String)].self, forKey: .metadata)
+        self.metadata = try container.decodeIfPresent([String].self, forKey: .metadata)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -121,10 +121,10 @@ public struct genericContainer<T, U>: Codable, Equatable, Hashable where T: Coda
 extension genericContainer: Sendable where T: Sendable, U: Sendable {}
 
 /// Comprehensive example showcasing ALL configuration options for specta-swift
-/// 
+///
 /// This example demonstrates every configuration option available in the Swift exporter,
 /// showing how different settings affect the generated Swift code.
-/// 
+///
 /// Sample types for demonstration
 public struct user: Codable, Sendable, Equatable, Hashable {
     public let userId: UInt32

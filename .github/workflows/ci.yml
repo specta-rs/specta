@@ -195,6 +195,42 @@ jobs:
         working-directory: tests/effect-typecheck
         run: bun run test
 
+  # `specta-swift/examples/README.md` points readers at the committed
+  # `specta-swift/examples/generated` files. Regenerate them from the examples
+  # and fail if the output differs or no longer compiles, so they can't go
+  # stale again.
+  swift-examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+      - name: Regenerate the Swift examples
+        working-directory: specta-swift
+        run: |
+          # Start empty so a file no example writes any more shows as deleted.
+          rm examples/generated/*.swift
+          for example in examples/*.rs; do
+            cargo run --example "$(basename "$example" .rs)" > /dev/null
+          done
+      - name: Check the generated Swift is current
+        run: |
+          # `--porcelain` also catches files the examples added or stopped writing.
+          if [ -n "$(git status --porcelain specta-swift/examples/generated)" ]; then
+            git status --short specta-swift/examples/generated
+            git diff specta-swift/examples/generated
+            echo "::error::specta-swift/examples/generated is stale. Run the specta-swift examples and commit the output."
+            exit 1
+          fi
+      - name: Typecheck the generated Swift
+        run: |
+          swiftc --version
+          for file in specta-swift/examples/generated/*.swift; do
+            swiftc -parse-as-library -typecheck "$file"
+          done
+
   # `tests/tests/typescript_precedence.rs` and `tests/tests/jsdoc_typecheck.rs`
   # shell out to a TypeScript compiler to assert assignability of the generated
   # types. They skip when no compiler is installed, so this job installs one

@@ -327,7 +327,7 @@ does. A struct variant's payload uses the synthesised `Codable` of its
 | `u8`, `u16`, `u32`, `u64` | `UInt8`, `UInt16`, `UInt32`, `UInt64` | Unsigned integers              |
 | `f32`, `f64`              | `Float`, `Double`                     | Floating point numbers         |
 | `bool`                    | `Bool`                                | Boolean values                 |
-| `char`                    | `Character`                           | Single Unicode character       |
+| `char`                    | `String`                              | `Character` is not `Codable`   |
 | `String`                  | `String`                              | UTF-8 strings                  |
 | `Option<T>`               | `T?` or `Optional<T>`                 | Optional values (configurable) |
 | `Vec<T>`                  | `[T]`                                 | Arrays                         |
@@ -469,7 +469,12 @@ cargo run --example basic_types
 cargo run --example comprehensive_demo
 ```
 
-Generated Swift files are saved to `examples/generated/` for inspection.
+Generated Swift files are saved to `examples/generated/` for inspection. These files are committed, and CI fails if they don't match what the examples generate. After changing the exporter or an example, regenerate them from `specta-swift/` and commit the result:
+
+```bash
+rm examples/generated/*.swift
+for example in examples/*.rs; do cargo run --example "$(basename "$example" .rs)"; done
+```
 
 ## Testing
 

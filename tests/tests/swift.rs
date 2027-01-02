@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
@@ -4251,4 +4252,83 @@ fn swift_user_type_named_indirect() {
         &exported,
         &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
     );
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct Chars {
+    grade: char,
+    initial: Option<char>,
+    letters: Vec<char>,
+    counts: BTreeMap<char, u32>,
+}
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+struct CharNewtype(char);
+
+#[derive(Type, Serialize, Deserialize, Debug, PartialEq)]
+#[specta(collect = false)]
+enum CharEnum {
+    Tuple(char),
+    Named { key: char },
+}
+
+/// Swift's `Character` is not `Codable`, and serde writes a `char` as a string.
+#[test]
+fn swift_char_is_codable() {
+    let structs = [
+        (
+            "chars",
+            Chars {
+                grade: 'A',
+                initial: Some('é'),
+                letters: vec!['"', '😀'],
+                counts: BTreeMap::from([('x', 1)]),
+            },
+            r#"Chars(grade: "A", initial: "é", letters: ["\"", "😀"], counts: ["x": 1])"#,
+        ),
+        (
+            "empty chars",
+            Chars {
+                grade: 'A',
+                initial: None,
+                letters: Vec::new(),
+                counts: BTreeMap::new(),
+            },
+            r#"Chars(grade: "A", initial: nil, letters: [], counts: [:])"#,
+        ),
+    ];
+    let newtypes = [("newtype", CharNewtype('A'), r#"CharNewtype(value: "A")"#)];
+    let enums = [
+        ("tuple", CharEnum::Tuple('A'), r#"CharEnum.tuple("A")"#),
+        (
+            "named",
+            CharEnum::Named { key: 'A' },
+            r#"CharEnum.named(CharEnumNamedData(key: "A"))"#,
+        ),
+    ];
+
+    let types = Types::default()
+        .register::<Chars>()
+        .register::<CharNewtype>()
+        .register::<CharEnum>();
+    for (mode, format, types) in phase_collections(types) {
+        let exported = Swift::default().export(&types, format).unwrap();
+        assert!(!exported.contains("Character"), "{mode}: {exported}");
+        assert!(
+            exported.contains("public let grade: String\n"),
+            "{mode}: {exported}"
+        );
+        let checks = [
+            round_trip_checks(&exported, &structs),
+            round_trip_checks(&exported, &newtypes),
+            round_trip_checks(&exported, &enums),
+        ]
+        .concat();
+        run_swift(
+            &exported,
+            &format!("{ROUND_TRIP_HARNESS_PRELUDE}{checks}print(\"SWIFT-OK\")\n"),
+        );
+    }
 }
