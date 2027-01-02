@@ -160,3 +160,60 @@ Before opening a PR, check the items that match the change:
 - `TRYBUILD=overwrite ...` only when intentionally updating compile-fail output
 - New or updated tests for bug fixes and behavior changes
 - Feature-gate docs for new feature-gated public APIs
+
+## Releasing
+
+Publishing to [crates.io](https://crates.io/crates/specta) uses
+[crates.io trusted publishing](https://crates.io/docs/trusted-publishing): the
+`release` workflow exchanges its GitHub OIDC identity for a short-lived crates.io
+token, so **no long-lived `CARGO_REGISTRY_TOKEN` is stored** in this repository or
+in Actions secrets.
+
+**One-time setup** — a crate owner adds a trusted publisher in the crates.io UI
+(the crate's **Settings → Trusted Publishing**) for every crate in the workspace.
+These values must match `.github/workflows/release.yml` exactly, or the token
+exchange is refused:
+
+| Field | Value |
+| --- | --- |
+| Owner | `specta-rs` |
+| Repository | `specta` |
+| Workflow filename | `release.yml` |
+| Environment | `release` |
+
+The workflow publishes the whole workspace, so each of the following crates needs
+its own trusted publisher: `specta`, `specta-macros`, `specta-serde`,
+`specta-util`, `specta-typescript`, `specta-swift`, `specta-elm`,
+`specta-openapi`, `specta-jsonschema`, `specta-kotlin`, `specta-csharp`,
+`specta-go`, `specta-python`, `specta-java`, `specta-zod`, `specta-valibot`,
+`specta-effect`, `specta-rust` and `specta-rescript`.
+
+All workspace crates now exist on crates.io, so every crate only needs its
+trusted publisher configured above. `specta-elm` was originally published as
+`0.1.0` from its original repository and is now maintained and released from this
+workspace alongside the other exporters.
+
+Every released crate also has **Require trusted publishing for all new versions**
+enabled in its crates.io settings. That is what makes the workflow the only way
+to publish: a release attempted with an API token is rejected, so if publishing
+breaks, fix the workflow rather than falling back to a manual `cargo publish`.
+
+The `release` GitHub environment has required reviewers enabled, so publishing is
+an approved action rather than something any tag push does.
+
+**Cutting a release:**
+
+1. Bump the `version` of every workspace crate (the tag names the `specta` crate
+   version) and merge to `main`. The exporters pin `specta` to an exact version,
+   so each one has to be republished whenever `specta` changes, and Cargo refuses
+   to publish a version that already exists on crates.io.
+2. Tag the merge commit and push the tag:
+
+   ```bash
+   git tag v2.0.0
+   git push origin v2.0.0
+   ```
+
+The `release` workflow then verifies the release (the tag matches the `specta`
+crate version, and the workspace builds and tests), publishes every crate to
+crates.io, and creates the GitHub release.

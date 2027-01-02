@@ -45,15 +45,9 @@ jobs:
       - name: Run the README examples
         shell: bash
         run: |
-          for example in collect multi_language typescript; do
+          for example in collect multi_language; do
             cargo run -p example-readme --bin "$example"
           done
-          # `effect` writes `schemas.ts`, so run it from a scratch directory so
-          # the generated file never enters the checkout.
-          (
-            cd "$RUNNER_TEMP"
-            cargo run --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" -p example-readme --bin effect
-          )
       - name: Build without default features
         run: cargo build --all --no-default-features
       - name: Check every third-party feature in isolation

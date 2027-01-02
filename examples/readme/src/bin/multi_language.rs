@@ -1,4 +1,4 @@
-//! The multi-language example from the README. Kept as a compile check.
+//! The main example from the README. Kept as a compile check.
 
 #![allow(missing_docs)]
 
@@ -8,13 +8,22 @@ use specta_swift::Swift;
 use specta_typescript::Typescript;
 
 #[derive(Type, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct User {
     pub id: u32,
-    pub name: String,
+    pub display_name: String,
     pub email: Option<String>,
+    pub role: Role,
+}
+
+#[derive(Type, Serialize)]
+pub enum Role {
+    Admin,
+    Member,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Registering `User` also registers every type it references, like `Role`.
     let types = Types::default().register::<User>();
 
     let typescript = Typescript::default().export(&types, specta_serde::Format)?;
@@ -27,6 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// The README promises this output.
 fn check(typescript: &str, swift: &str) {
+    assert!(typescript.contains("displayName: string"), "{typescript}");
     assert!(typescript.contains("email?: string | null"), "{typescript}");
     assert!(swift.contains("public struct User"), "{swift}");
 }

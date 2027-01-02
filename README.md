@@ -12,225 +12,147 @@
 
 <br>
 
-## Features
-
-- Export structs and enums to multiple languages
-- Supports wide range of common crates in Rust ecosystem
-- Supports type inference - can determine type of `fn demo() -> impl Type`
-
-## Language Support
-
-| Language        | Status              | Exporter                                                          | Features                                          |
-| --------------- | ------------------- | ----------------------------------------------------------------- | ------------------------------------------------- |
-| **TypeScript**  | ✅ **Stable**       | [`specta-typescript`](https://crates.io/crates/specta-typescript) | Full type support, generics, unions               |
-| **Swift**       | ✅ **Stable**       | [`specta-swift`](https://crates.io/crates/specta-swift)           | Idiomatic Swift, custom Codable, Duration support |
-| **Elm**         | 🌱 **Preview**      | [`specta-elm`](https://crates.io/crates/specta-elm)               | Single-file modules, structs and Serde enums; no generics or recursion |
-| **Rust**        | 🌱 **Preview**      | [`specta-rust`](https://crates.io/crates/specta-rust)             | Rust source, modules, generics; structural wire-only shapes error |
-| **OpenAPI**     | 🌱 **Preview**      | [`specta-openapi`](https://crates.io/crates/specta-openapi)       | OpenAPI 3.1 schemas by default (3.0 opt-in), generics, JSON and YAML |
-| **Go**          | 🌱 **Preview**      | [`specta-go`](https://crates.io/crates/specta-go)                 | Structs, generics, string enums, layouts, Serde   |
-| **Kotlin**      | 🌱 **Preview**      | [`specta-kotlin`](https://crates.io/crates/specta-kotlin)         | Data/sealed classes, generics, optional Kotlinx   |
-| **JSON Schema** | 🌱 **Preview**      | [`specta-jsonschema`](https://crates.io/crates/specta-jsonschema) | Draft 7/2019-09/2020-12, generics, Serde          |
-| **Zod**         | 🌱 **Preview**      | [`specta-zod`](https://crates.io/crates/specta-zod)               | Zod 4 schemas, inferred types, generics, layouts  |
-| **Valibot**     | 🌱 **Preview**      | [`specta-valibot`](https://crates.io/crates/specta-valibot)       | Valibot schemas, inferred types, generics, layouts |
-| **Effect**      | 🌱 **Preview**      | [`specta-effect`](https://crates.io/crates/specta-effect)         | Effect 4.1 Schema values, generics, Serde, layouts  |
-| **Python**      | 🌱 **Preview**      | [`specta-python`](./specta-python)                                | Python 3.13 TypedDicts and type hints             |
-| **C#**          | 🌱 **Preview**      | `specta-csharp`                                                   | Records, enums, generics, namespaces, file layouts |
-| **Java**        | 🌱 **Preview**      | `specta-java`                                                     | Java 17 records, enums, and sealed interfaces     |
-
-### Legend
-
-- ✅ **Stable**: Production-ready and widely used, with comprehensive test coverage.
-- 🌱 **Preview**: Newer exporters that haven't seen much real-world use yet. The API and generated output may change, and the range of Rust and Serde shapes each exporter supports differs substantially — check the Features column and the crate's documentation before relying on one.
-
-Exporter crates are versioned separately from `specta`. They're all still 0.x, so minor releases (e.g. 0.1 → 0.2) may contain breaking changes, even for stable exporters.
-
-## Ecosystem
-
-Specta can be used in your application either directly or through a library which simplifies the process of using it.
-
-- [rspc](https://github.com/specta-rs/rspc) - Easily building end-to-end typesafe APIs
-- [tauri-specta](https://github.com/specta-rs/tauri-specta) - Typesafe Tauri commands and events
-- [TauRPC](https://github.com/MatsDK/TauRPC) - Tauri extension to give you a fully-typed IPC layer.
+- **Derive and export**: add `#[derive(Type)]` and export your types to TypeScript, Swift, Go, Kotlin, Zod, OpenAPI and [more](#languages)
+- **Runtime introspection**: `Type::definition` returns a `DataType` you can inspect at runtime, including for `impl Type` return types, which is how libraries like tauri-specta infer types from function signatures
+- **One source of truth**: your frontend, app or API schema stays in sync with your Rust code
+- **Serde-aware**: with [`specta-serde`](https://docs.rs/specta-serde), output follows your `#[serde(...)]` attributes
+- **Format agnostic**: the core crate doesn't depend on Serde, so exporters can support other formats
+- **Generics and references**: generic types stay generic where the target language supports it, and registering a type also registers every type it uses
+- **Ecosystem support**: implements `Type` for types from popular crates like `chrono`, `uuid` and `serde_json`, behind feature flags
 
 ## Usage
 
-Add the [`specta`](https://docs.rs/specta) crate with the derive and, if you
-want Serde-aware export, the Serde formatter:
-
-~~~bash
+```bash
 cargo add specta --features derive
-cargo add specta-serde
-~~~
+cargo add specta-serde specta-typescript
+```
 
-Then add the exporter for your target language:
-
-~~~bash
-# Language exporters (choose one or more)
-cargo add specta-typescript  # TypeScript
-cargo add specta-swift       # Swift
-cargo add specta-rust        # Rust
-cargo add specta-openapi     # OpenAPI 3.1 by default, 3.0 opt-in (JSON or YAML)
-cargo add specta-jsonschema  # JSON Schema
-cargo add specta-go          # Go
-cargo add specta-java        # Java 17
-cargo add specta-kotlin      # Kotlin
-cargo add specta-python      # Python 3.13 type hints
-cargo add specta-csharp      # C#
-cargo add specta-zod         # Zod schemas
-cargo add specta-valibot     # Valibot schemas
-cargo add specta-effect      # Effect Schema values
-cargo add specta-elm         # Elm
-cargo add specta-rescript    # ReScript
-~~~
-
-### TypeScript example
-
-`export` takes the formatter to apply. Use `specta_serde::Format` when the
-types derive Serde, so renames and other Serde behaviour reach the output.
-
-~~~rust
+```rust
 use serde::Serialize;
 use specta::{Type, Types};
 use specta_typescript::Typescript;
 
 #[derive(Type, Serialize)]
-pub struct TypeOne {
-    pub a: String,
-    pub b: GenericType<i32>,
-    #[serde(rename = "cccccc")]
-    pub c: MyEnum,
-}
-
-#[derive(Type, Serialize)]
-pub struct GenericType<A> {
-    pub my_field: String,
-    pub generic: A,
-}
-
-#[derive(Type, Serialize)]
-pub enum MyEnum {
-    A,
-    B,
-    C,
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // GenericType and MyEnum do not need registering: resolving TypeOne
-    // registers every named type it references.
-    let types = Types::default().register::<TypeOne>();
-
-    Typescript::default()
-        .export_to("./bindings.ts", &types, specta_serde::Format)?;
-
-    Ok(())
-}
-~~~
-
-### Effect Schema example
-
-~~~rust
-use serde::Serialize;
-use specta::{Type, Types};
-use specta_effect::Effect;
-
-#[derive(Type, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct User {
     pub id: u32,
-    pub name: String,
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let types = Types::default().register::<User>();
-    Effect::default()
-        .export_to("./schemas.ts", &types, specta_serde::Format)?;
-
-    Ok(())
-}
-~~~
-
-This emits Effect Schema values such as `UserSchema`, without generating a
-separate set of TypeScript type declarations. Infer the TypeScript type with
-`Schema.Schema.Type<typeof UserSchema>` when needed.
-
-### Export the same types to several languages
-
-~~~rust
-use serde::Serialize;
-use specta::{Type, Types};
-use specta_swift::Swift;
-use specta_typescript::Typescript;
-
-#[derive(Type, Serialize)]
-pub struct User {
-    pub id: u32,
-    pub name: String,
+    pub display_name: String,
     pub email: Option<String>,
+    pub role: Role,
+}
+
+#[derive(Type, Serialize)]
+pub enum Role {
+    Admin,
+    Member,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Registering `User` also registers every type it references, like `Role`.
     let types = Types::default().register::<User>();
 
-    Typescript::default()
-        .export_to("./types.ts", &types, specta_serde::Format)?;
-
-    Swift::default()
-        .export_to("./Types.swift", &types, specta_serde::Format)?;
+    Typescript::default().export_to("./bindings.ts", &types, specta_serde::Format)?;
 
     Ok(())
 }
-~~~
+```
+
+This writes `bindings.ts`:
+
+```ts
+export type Role = "Admin" | "Member";
+
+export type User = {
+  id: number;
+  displayName: string;
+  email?: string | null;
+  role: Role;
+};
+```
+
+Other exporters take the same `Types`, so exporting to Swift as well is one more
+call: `Swift::default().export_to("./Types.swift", &types, specta_serde::Format)?`.
 
 ### Export every derived type
 
-Enable the `collect` feature and use `specta::collect()`. Collection is
-opt-out per type with `#[specta(collect = false)]`. It only sees
-non-generic declarations that are linked into the binary, so libraries should
-register the instantiations they export instead.
+With the `collect` feature, `specta::collect()` returns every type that derives
+`Type`, so you don't have to register each one. Use `#[specta(collect = false)]`
+to leave a type out. It only finds non-generic types that are linked into the
+binary, so libraries should register the types they export instead.
 
 ```toml
 specta = { version = "2", features = ["derive", "collect"] }
 ```
 
-~~~rust
+```rust
 use serde::Serialize;
 use specta::Type;
 use specta_typescript::Typescript;
 
 #[derive(Type, Serialize)]
-pub enum MyEither<L, R> {
-    Left(L),
-    Right(R),
-}
-
-#[derive(Type, Serialize)]
-pub struct GenericType<A> {
-    pub my_field: String,
-    pub generic: A,
-}
-
-#[derive(Type, Serialize)]
-pub enum MyEnum {
-    A,
-    B,
-    C,
+pub struct User {
+    pub id: u32,
 }
 
 #[derive(Type, Serialize)]
 #[specta(collect = false)]
-pub struct DontExportMe {
+pub struct Internal {
     field: String,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let types = specta::collect();
-    Typescript::default()
-        .export_to("./bindings.ts", &types, specta_serde::Format)?;
+
+    Typescript::default().export_to("./bindings.ts", &types, specta_serde::Format)?;
 
     Ok(())
 }
-~~~
+```
 
-Check out the [docs](https://docs.rs/specta) for more information.
+See [docs.rs/specta](https://docs.rs/specta) for the full API.
+
+## Languages
+
+| Language    | Status                                                                       | Crate                                                    |
+| ----------- | ---------------------------------------------------------------------------- | -------------------------------------------------------- |
+| TypeScript  | ![Stable](https://img.shields.io/badge/Stable-brightgreen?style=flat-square) | [`specta-typescript`](https://docs.rs/specta-typescript) |
+| Swift       | ![Stable](https://img.shields.io/badge/Stable-brightgreen?style=flat-square) | [`specta-swift`](https://docs.rs/specta-swift)           |
+| C#          | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-csharp`](https://docs.rs/specta-csharp)         |
+| Effect      | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-effect`](https://docs.rs/specta-effect)         |
+| Elm         | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-elm`](https://docs.rs/specta-elm)               |
+| Go          | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-go`](https://docs.rs/specta-go)                 |
+| Java        | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-java`](https://docs.rs/specta-java)             |
+| JSON Schema | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-jsonschema`](https://docs.rs/specta-jsonschema) |
+| Kotlin      | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-kotlin`](https://docs.rs/specta-kotlin)         |
+| OpenAPI     | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-openapi`](https://docs.rs/specta-openapi)       |
+| Python      | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-python`](https://docs.rs/specta-python)         |
+| ReScript    | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-rescript`](https://docs.rs/specta-rescript)     |
+| Rust        | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-rust`](https://docs.rs/specta-rust)             |
+| Valibot     | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-valibot`](https://docs.rs/specta-valibot)       |
+| Zod         | ![Preview](https://img.shields.io/badge/Preview-orange?style=flat-square)    | [`specta-zod`](https://docs.rs/specta-zod)               |
+
+Preview exporters haven't seen much real-world use yet, but are still official supported and tested. We would love you to try them and file issues/PRs to improve them if your more familiar with the language.
+
+## Ecosystem
+
+Libraries built on Specta:
+
+- [tauri-specta](https://github.com/specta-rs/tauri-specta) - Typesafe Tauri commands and events
+- [rspc](https://github.com/specta-rs/rspc) - Typesafe RPC server with a generated TypeScript client
+- [TauRPC](https://github.com/MatsDK/TauRPC) - Typesafe IPC layer for Tauri applications
+- [orpc-rs](https://github.com/ahonn/orpc-rs) - Rust implementation of [oRPC](https://orpc.dev) with first-class Tauri support
+- [tauri-typed-ipc](https://github.com/johncarmack1984/tauri-typed-ipc) - Trait-based, typesafe Tauri IPC
+
+[Tauri](https://github.com/tauri-apps/tauri) also has a `specta` feature that implements `Type` for its own types.
+
+Specta is used in production by apps including
+[Spacedrive](https://github.com/spacedriveapp/spacedrive),
+[Handy](https://github.com/cjpais/Handy),
+[Screenpipe](https://github.com/screenpipe/screenpipe),
+[Firezone](https://github.com/firezone/firezone),
+[Nuclear](https://github.com/nukeop/nuclear),
+[NextAI Translator](https://github.com/nextai-translator/nextai-translator) and
+[Proton Authenticator](https://github.com/ProtonMail/WebClients/tree/main/applications/authenticator).
 
 ## Motivation
 
@@ -239,59 +161,7 @@ but after building it we realized that it could be useful for other projects as 
 
 A huge thanks to [Brendonovich](https://github.com/brendonovich) for doing a heap of early development on this library.
 
-## Releasing
+## Contributing
 
-Publishing to [crates.io](https://crates.io/crates/specta) uses
-[crates.io trusted publishing](https://crates.io/docs/trusted-publishing): the
-`release` workflow exchanges its GitHub OIDC identity for a short-lived crates.io
-token, so **no long-lived `CARGO_REGISTRY_TOKEN` is stored** in this repository or
-in Actions secrets.
-
-**One-time setup** — a crate owner adds a trusted publisher in the crates.io UI
-(the crate's **Settings → Trusted Publishing**) for every crate in the workspace.
-These values must match `.github/workflows/release.yml` exactly, or the token
-exchange is refused:
-
-| Field | Value |
-| --- | --- |
-| Owner | `specta-rs` |
-| Repository | `specta` |
-| Workflow filename | `release.yml` |
-| Environment | `release` |
-
-The workflow publishes the whole workspace, so each of the following crates needs
-its own trusted publisher: `specta`, `specta-macros`, `specta-serde`,
-`specta-util`, `specta-typescript`, `specta-swift`, `specta-elm`,
-`specta-openapi`, `specta-jsonschema`, `specta-kotlin`, `specta-csharp`,
-`specta-go`, `specta-python`, `specta-java`, `specta-zod`, `specta-valibot`,
-`specta-effect`, `specta-rust` and `specta-rescript`.
-
-All workspace crates now exist on crates.io, so every crate only needs its
-trusted publisher configured above. `specta-elm` was originally published as
-`0.1.0` from its original repository and is now maintained and released from this
-workspace alongside the other exporters.
-
-Every released crate also has **Require trusted publishing for all new versions**
-enabled in its crates.io settings. That is what makes the workflow the only way
-to publish: a release attempted with an API token is rejected, so if publishing
-breaks, fix the workflow rather than falling back to a manual `cargo publish`.
-
-The `release` GitHub environment has required reviewers enabled, so publishing is
-an approved action rather than something any tag push does.
-
-**Cutting a release:**
-
-1. Bump the `version` of every workspace crate (the tag names the `specta` crate
-   version) and merge to `main`. The exporters pin `specta` to an exact version,
-   so each one has to be republished whenever `specta` changes, and Cargo refuses
-   to publish a version that already exists on crates.io.
-2. Tag the merge commit and push the tag:
-
-   ```bash
-   git tag v2.0.0
-   git push origin v2.0.0
-   ```
-
-The `release` workflow then verifies the release (the tag matches the `specta`
-crate version, and the workspace builds and tests), publishes every crate to
-crates.io, and creates the GitHub release.
+See [CONTRIBUTORS.md](./CONTRIBUTORS.md) for how the workspace is laid out, how
+to run the tests, and how releases are cut.
